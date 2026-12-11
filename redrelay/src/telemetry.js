@@ -1,0 +1,615 @@
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { exec } = require("child_process");
+const {
+  DATA_DIR,
+  USAGE_FILE,
+  readJsonSafe,
+  writeJsonAtomic,
+  getIstDateKey,
+  getPropAsync,
+  initDeviceProfileAsync,
+  loadConfig
+} = require("./config");
+
+function execAsync(cmd, timeoutMs) {
+  return new Promise((resolve) => {
+    exec(cmd, { timeout: timeoutMs || 3000, maxBuffer: 512 * 1024 }, (err, stdout) => {
+      if (err) return resolve("");
+      resolve(String(stdout || "").trim());
+    });
+  });
+}
+
+function readTextSafe(filePath) {
+  try {
+    if (fs.existsSync(filePath)) return fs.readFileSync(filePath, "utf8").trim();
+  } catch {}
+  return "";
+}
+
+const cache = {
+  battery: { data: null, at: 0 },
+  thermal: { data: null, at: 0 },
+  netInfo: { data: null, at: 0 },
+  storage: { data: null, at: 0 },
+  gpu: { data: null, at: 0 },
+  gps: { data: null, at: 0 }
+};
+
+let inFlightCollection = null;
+let prevCpuSnap = null;
+let staticGpuModel = null;
+
+function readCpuTimes() {
+  const procStat = readTextSafe("/proc/stat");
+  if (procStat) {
+    const line = procStat.split("\n")[0] || "";
+    if (line.startsWith("cpu ")) {
+      const parts = line.trim().split(/\s+/).slice(1).map(Number);
+      const idle = (parts[3] || 0) + (parts[4] || 0);
+      const total = parts.reduce((a, b) => a + (isNaN(b) ? 0 : b), 0);
+      return { idle, total };
+    }
+  }
+  const cpus = os.cpus() || [];
+  let idle = 0, total = 0;
+  for (const c of cpus) {
+    idle += c.times.idle;
+    total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
+  }
+  return { idle, total };
+}
+
+function getCpuMetrics(soc) {
+  const cur = readCpuTimes();
+  let usagePct = null;
+  if (prevCpuSnap && cur.total > prevCpuSnap.total) {
+    const dTotal = cur.total - prevCpuSnap.total;
+    const dIdle = cur.idle - prevCpuSnap.idle;
+    usagePct = Number(Math.max(0, Math.min(100, ((dTotal - dIdle) / dTotal) * 100)).toFixed(1));
+  }
+  prevCpuSnap = cur;
+
+  const cores = (os.cpus() || []).length || 1;
+  const freqsMhz = [];
+  for (let i = 0; i < Math.min(cores, 16); i++) {
+    const khz = Number(readTextSafe("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq"));
+    if (khz > 0) freqsMhz.push(Math.round(khz / 1000));
+  }
+  const avgFreqMhz = freqsMhz.length ? Math.round(freqsMhz.reduce((a, b) => a + b, 0) / freqsMhz.length) : null;
+  const maxFreqMhz = freqsMhz.length ? Math.max.apply(null, freqsMhz) : null;
+  const loads = os.loadavg();
+
+  return {
+    cores,
+    soc: soc || os.arch(),
+    arch: process.arch,
+    usagePct,
+    avgFreqMhz,
+    maxFreqMhz,
+    load1m: Number((loads[0] || 0).toFixed(2)),
+    load5m: Number((loads[1] || 0).toFixed(2)),
+    load15m: Number((loads[2] || 0).toFixed(2))
+  };
+}
+
+async function getGpuMetrics(force) {
+  const now = Date.now();
+  if (!force && cache.gpu.data && now - cache.gpu.at < 15000) return cache.gpu.data;
+
+  if (staticGpuModel === null) {
+    const [egl, vulk, drv] = await Promise.all([
+      getPropAsync("ro.hardware.egl"),
+      getPropAsync("ro.hardware.vulkan"),
+      getPropAsync("ro.gfx.driver.0")
+    ]);
+    const raw = egl || vulk || drv || "";
+    staticGpuModel = raw ? raw.toUpperCase() : "Android GPU";
+  }
+
+  let model = staticGpuModel;
+  let loadPct = null, curFreqMhz = null, maxFreqMhz = null;
+
+  const kgslBusy = readTextSafe("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
+  if (kgslBusy) {
+    const m = kgslBusy.match(/(\d+(?:\.\d+)?)/);
+    if (m) loadPct = Number(m[1]);
+    if (model === "Android GPU") model = "Adreno";
+  } else {
+    const gpubusy = readTextSafe("/sys/class/kgsl/kgsl-3d0/gpubusy");
+    if (gpubusy) {
+      const parts = gpubusy.trim().split(/\s+/).map(Number);
+      if (parts.length >= 2 && parts[1] > 0) loadPct = Number(Math.min(100, (parts[0] / parts[1]) * 100).toFixed(1));
+      if (model === "Android GPU") model = "Adreno";
+    }
+  }
+
+  const kgslClock = Number(readTextSafe("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq") || readTextSafe("/sys/class/kgsl/kgsl-3d0/clock_mhz"));
+  if (kgslClock > 0) curFreqMhz = kgslClock > 10000 ? Math.round(kgslClock / 1000000) : Math.round(kgslClock);
+  const kgslMax = Number(readTextSafe("/sys/class/kgsl/kgsl-3d0/devfreq/max_freq") || readTextSafe("/sys/class/kgsl/kgsl-3d0/max_clock_mhz"));
+  if (kgslMax > 0) maxFreqMhz = kgslMax > 10000 ? Math.round(kgslMax / 1000000) : Math.round(kgslMax);
+
+  if (loadPct === null) {
+    const maliUtil = readTextSafe("/sys/devices/platform/mali/utilization") || readTextSafe("/sys/class/misc/mali0/device/utilization");
+    if (maliUtil) {
+      const n = Number(maliUtil.replace(/[^\d.]/g, ""));
+      if (!isNaN(n)) loadPct = Math.min(100, n);
+      if (model === "Android GPU") model = "Mali";
+    }
+  }
+
+  cache.gpu = {
+    data: { model, loadPct, curFreqMhz, maxFreqMhz, telemetryAvailable: loadPct !== null || curFreqMhz !== null },
+    at: now
+  };
+  return cache.gpu.data;
+}
+
+function getMemoryMetrics() {
+  const meminfo = readTextSafe("/proc/meminfo");
+  if (meminfo) {
+    const map = {};
+    for (const line of meminfo.split("\n")) {
+      const m = line.match(/^([^:]+):\s+(\d+)/);
+      if (m) map[m[1]] = Number(m[2]) * 1024;
+    }
+    const totalBytes = map.MemTotal || os.totalmem();
+    const availBytes = map.MemAvailable || map.MemFree || os.freemem();
+    const usedBytes = Math.max(0, totalBytes - availBytes);
+    return {
+      totalMb: Math.round(totalBytes / 1048576),
+      usedMb: Math.round(usedBytes / 1048576),
+      availableMb: Math.round(availBytes / 1048576),
+      usedPct: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
+      swapTotalMb: Math.round((map.SwapTotal || 0) / 1048576),
+      swapUsedMb: Math.round(Math.max(0, (map.SwapTotal || 0) - (map.SwapFree || 0)) / 1048576)
+    };
+  }
+  const totalBytes = os.totalmem();
+  const freeBytes = os.freemem();
+  const usedBytes = totalBytes - freeBytes;
+  return {
+    totalMb: Math.round(totalBytes / 1048576),
+    usedMb: Math.round(usedBytes / 1048576),
+    availableMb: Math.round(freeBytes / 1048576),
+    usedPct: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
+    swapTotalMb: 0,
+    swapUsedMb: 0
+  };
+}
+
+function getDirSizeBytes(dir) {
+  let total = 0;
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      const st = fs.statSync(path.join(dir, entry));
+      if (st.isFile()) total += st.size;
+    }
+  } catch {}
+  return total;
+}
+
+async function getStorageMetrics(force) {
+  const now = Date.now();
+  if (!force && cache.storage.data && now - cache.storage.at < 300000) {
+    cache.storage.data.redisDataBytes = getDirSizeBytes(DATA_DIR);
+    return cache.storage.data;
+  }
+  const target = fs.existsSync("/data") ? "/data" : os.homedir();
+  const dfOut = await execAsync("df -k " + target + " 2>/dev/null | tail -n 1", 2500);
+  let totalGb = null, usedGb = null, freeGb = null, usedPct = null;
+
+  if (dfOut) {
+    const parts = dfOut.trim().split(/\s+/);
+    if (parts.length >= 5) {
+      const totalKb = Number(parts[1]), usedKb = Number(parts[2]), availKb = Number(parts[3]);
+      if (totalKb > 0) {
+        totalGb = Number((totalKb / 1048576).toFixed(2));
+        usedGb = Number((usedKb / 1048576).toFixed(2));
+        freeGb = Number((availKb / 1048576).toFixed(2));
+        usedPct = Number(((usedKb / totalKb) * 100).toFixed(1));
+      }
+    }
+  }
+
+  cache.storage = {
+    data: { mount: target, totalGb, usedGb, freeGb, usedPct, redisDataBytes: getDirSizeBytes(DATA_DIR) },
+    at: now
+  };
+  return cache.storage.data;
+}
+
+async function getBatteryOnly(force) {
+  const now = Date.now();
+  if (!force && cache.battery.data && now - cache.battery.at < 30000) return cache.battery.data;
+
+  let battery = {
+    percentage: null, charging: false, plugged: "UNKNOWN", status: "UNKNOWN",
+    health: "UNKNOWN", tempC: null, currentMa: null, voltageV: null, source: "none"
+  };
+
+  const apiRaw = await execAsync("termux-battery-status", 3000);
+  if (apiRaw && apiRaw.startsWith("{")) {
+    try {
+      const b = JSON.parse(apiRaw);
+      const status = String(b.status || "UNKNOWN").toUpperCase();
+      const plugged = String(b.plugged || "UNPLUGGED").toUpperCase();
+      const charging = status === "CHARGING" || status === "FULL" || (plugged !== "UNPLUGGED" && plugged !== "UNKNOWN");
+      battery = {
+        percentage: b.percentage !== undefined ? Number(b.percentage) : null,
+        charging, plugged, status,
+        health: String(b.health || "UNKNOWN").toUpperCase(),
+        tempC: b.temperature !== undefined ? Number(Number(b.temperature).toFixed(1)) : null,
+        currentMa: b.current !== undefined ? Math.round(Number(b.current) / 1000) : null,
+        voltageV: null,
+        source: "termux-api"
+      };
+    } catch {}
+  }
+
+  if (battery.percentage === null) {
+    const cap = Number(readTextSafe("/sys/class/power_supply/battery/capacity"));
+    if (!isNaN(cap) && cap > 0) { battery.percentage = cap; battery.source = "sysfs"; }
+  }
+  if (battery.tempC === null) {
+    const rawT = Number(readTextSafe("/sys/class/power_supply/battery/temp"));
+    if (rawT > 0) battery.tempC = Number((rawT / 10).toFixed(1));
+  }
+  const voltUv = Number(readTextSafe("/sys/class/power_supply/battery/voltage_now"));
+  if (voltUv > 100000) battery.voltageV = Number((voltUv / 1000000).toFixed(2));
+  if (battery.status === "UNKNOWN") {
+    const st = readTextSafe("/sys/class/power_supply/battery/status");
+    if (st) {
+      battery.status = st.toUpperCase();
+      battery.charging = battery.status === "CHARGING" || battery.status === "FULL";
+    }
+  }
+
+  cache.battery = { data: battery, at: now };
+  return battery;
+}
+
+function readThermalZones(force) {
+  const now = Date.now();
+  if (!force && cache.thermal.data && now - cache.thermal.at < 12000) return cache.thermal.data;
+
+  const zones = [];
+  let cpuTempC = null;
+  try {
+    const dir = "/sys/class/thermal";
+    if (fs.existsSync(dir)) {
+      const entries = fs.readdirSync(dir).filter((x) => x.startsWith("thermal_zone"));
+      for (const z of entries.slice(0, 24)) {
+        const zType = readTextSafe(path.join(dir, z, "type"));
+        const raw = Number(readTextSafe(path.join(dir, z, "temp")));
+        if (!zType || isNaN(raw) || raw <= 0) continue;
+        const c = raw > 1000 ? Number((raw / 1000).toFixed(1)) : raw > 150 ? Number((raw / 10).toFixed(1)) : Number(raw.toFixed(1));
+        if (c > 5 && c < 115) {
+          zones.push({ type: zType, tempC: c });
+          if (cpuTempC === null && /cpu|soc|tsens|ap_therm|mtktscpu/i.test(zType)) cpuTempC = c;
+        }
+      }
+    }
+  } catch {}
+
+  cache.thermal = { data: { cpuC: cpuTempC, zones: zones.slice(0, 8) }, at: now };
+  return cache.thermal.data;
+}
+
+async function getThermalSnapshot(force) {
+  const battery = await getBatteryOnly(force);
+  const tz = readThermalZones(force);
+  const candidates = [battery.tempC, tz.cpuC].filter((v) => typeof v === "number" && !isNaN(v));
+  const highestReliableC = candidates.length ? Math.max.apply(null, candidates) : null;
+  return {
+    battery,
+    temperature: {
+      batteryC: battery.tempC,
+      cpuC: tz.cpuC,
+      highestReliableC,
+      maxZoneC: tz.zones.length ? Math.max.apply(null, tz.zones.map((z) => z.tempC)) : battery.tempC,
+      zones: tz.zones
+    }
+  };
+}
+
+let prevNetSnap = null;
+let lastUsagePersistAt = 0;
+
+function loadDailyUsage() {
+  const today = getIstDateKey();
+  const saved = readJsonSafe(USAGE_FILE, null);
+  if (saved && saved.date === today) return saved;
+  const fresh = { date: today, agentRxBytes: 0, agentTxBytes: 0, deviceRxBytes: 0, deviceTxBytes: 0, updatedAt: new Date().toISOString() };
+  writeJsonAtomic(USAGE_FILE, fresh, 0o600);
+  return fresh;
+}
+
+let dailyUsage = loadDailyUsage();
+
+function rotateDailyIfNeeded() {
+  const today = getIstDateKey();
+  if (dailyUsage.date !== today) {
+    dailyUsage = { date: today, agentRxBytes: 0, agentTxBytes: 0, deviceRxBytes: 0, deviceTxBytes: 0, updatedAt: new Date().toISOString() };
+    writeJsonAtomic(USAGE_FILE, dailyUsage, 0o600);
+  }
+}
+
+function recordAgentTraffic(rxBytes, txBytes) {
+  rotateDailyIfNeeded();
+  if (rxBytes > 0) dailyUsage.agentRxBytes += rxBytes;
+  if (txBytes > 0) dailyUsage.agentTxBytes += txBytes;
+}
+
+function persistUsage(force) {
+  const now = Date.now();
+  if (force || now - lastUsagePersistAt >= 20000) {
+    dailyUsage.updatedAt = new Date().toISOString();
+    writeJsonAtomic(USAGE_FILE, dailyUsage, 0o600);
+    lastUsagePersistAt = now;
+  }
+}
+
+function readProcNetDev() {
+  const raw = readTextSafe("/proc/net/dev");
+  let rx = 0, tx = 0;
+  if (!raw) return { rx, tx };
+  for (const line of raw.split("\n").slice(2)) {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.includes(":")) continue;
+    const parts = trimmed.split(":");
+    const iface = parts[0].trim();
+    if (iface === "lo" || iface.startsWith("dummy") || iface.startsWith("ip6tnl")) continue;
+    const cols = parts[1].trim().split(/\s+/).map(Number);
+    rx += cols[0] || 0;
+    tx += cols[8] || 0;
+  }
+  return { rx, tx };
+}
+
+function mapNetworkGeneration(rawType) {
+  const s = String(rawType || "").toUpperCase();
+  if (!s || s === "UNKNOWN" || s === "NONE") return "Unknown";
+  if (s.includes("NR") || s.includes("5G")) return "5G NR";
+  if (s.includes("LTE_CA")) return "4G+ LTE";
+  if (s.includes("LTE") || s.includes("4G")) return "4G LTE";
+  if (s.includes("HSPAP") || s.includes("HSPA") || s.includes("UMTS") || s.includes("3G")) return "3G";
+  if (s.includes("EDGE") || s.includes("GPRS") || s.includes("2G")) return "2G";
+  return s;
+}
+
+async function getSlowNetInfo(force, includeSensitiveDetails) {
+  const now = Date.now();
+  if (!force && cache.netInfo.data && now - cache.netInfo.at < 45000) {
+    const base = { ...cache.netInfo.data };
+    if (!includeSensitiveDetails) { base.wifiSsid = null; base.ipAddress = null; }
+    return base;
+  }
+
+  const [teleRaw, wifiRaw, cellRaw] = await Promise.all([
+    execAsync("termux-telephony-deviceinfo", 2500),
+    execAsync("termux-wifi-connectioninfo", 2500),
+    execAsync("termux-telephony-cellinfo", 2500)
+  ]);
+
+  let operator = "", networkTypeRaw = "", generation = "Unknown", signalDbm = null;
+  let wifiConnected = false, wifiSsid = null, wifiLinkMbps = null, ipAddress = null;
+
+  if (teleRaw && teleRaw.startsWith("{")) {
+    try {
+      const t = JSON.parse(teleRaw);
+      operator = t.network_operator_name || t.sim_operator_name || "";
+      networkTypeRaw = t.network_type || "";
+      generation = mapNetworkGeneration(networkTypeRaw);
+    } catch {}
+  }
+
+  if (!operator) {
+    const propOp = await getPropAsync("gsm.operator.alpha");
+    if (propOp) operator = propOp.split(",").filter(Boolean)[0] || "";
+  }
+  if (generation === "Unknown") {
+    const propType = await getPropAsync("gsm.network.type");
+    if (propType) {
+      networkTypeRaw = propType.split(",").filter(Boolean)[0] || "";
+      generation = mapNetworkGeneration(networkTypeRaw);
+    }
+  }
+
+  if (cellRaw && cellRaw.startsWith("[")) {
+    try {
+      const cells = JSON.parse(cellRaw);
+      const reg = cells.find((c) => c && c.registered) || cells[0];
+      if (reg) {
+        if (reg.dbm !== undefined) signalDbm = Number(reg.dbm);
+        if (reg.type && generation === "Unknown") generation = mapNetworkGeneration(reg.type);
+      }
+    } catch {}
+  }
+
+  if (wifiRaw && wifiRaw.startsWith("{")) {
+    try {
+      const w = JSON.parse(wifiRaw);
+      if (w.supplicant_state === "COMPLETED" || (w.ip && w.ip !== "0.0.0.0")) {
+        wifiConnected = true;
+        wifiSsid = w.ssid && w.ssid !== "<unknown ssid>" ? w.ssid : "WiFi";
+        wifiLinkMbps = w.link_speed_mbps || null;
+        ipAddress = w.ip || null;
+        if (w.rssi !== undefined && signalDbm === null) signalDbm = Number(w.rssi);
+      }
+    } catch {}
+  }
+
+  if (!ipAddress) {
+    const nets = os.networkInterfaces();
+    for (const name of Object.keys(nets)) {
+      for (const ni of nets[name] || []) {
+        if (ni.family === "IPv4" && !ni.internal) { ipAddress = ni.address; break; }
+      }
+      if (ipAddress) break;
+    }
+  }
+
+  cache.netInfo = {
+    data: {
+      transport: wifiConnected ? "WiFi" : (generation !== "Unknown" ? generation : "Cellular"),
+      operator: operator || "Unknown",
+      cellularGeneration: generation,
+      cellularRawType: networkTypeRaw || null,
+      wifiConnected, wifiSsid, wifiLinkMbps, signalDbm, ipAddress
+    },
+    at: now
+  };
+
+  const out = { ...cache.netInfo.data };
+  if (!includeSensitiveDetails) { out.wifiSsid = null; out.ipAddress = null; }
+  return out;
+}
+
+async function getNetworkMetrics(force, includeSensitiveDetails) {
+  rotateDailyIfNeeded();
+  const now = Date.now();
+  const curNet = readProcNetDev();
+  let rxBps = 0, txBps = 0;
+
+  if (prevNetSnap && now > prevNetSnap.ts) {
+    const dtSec = (now - prevNetSnap.ts) / 1000;
+    const dRx = Math.max(0, curNet.rx - prevNetSnap.rx);
+    const dTx = Math.max(0, curNet.tx - prevNetSnap.tx);
+    rxBps = Math.round(dRx / dtSec);
+    txBps = Math.round(dTx / dtSec);
+    dailyUsage.deviceRxBytes += dRx;
+    dailyUsage.deviceTxBytes += dTx;
+  }
+  prevNetSnap = { rx: curNet.rx, tx: curNet.tx, ts: now };
+  persistUsage(false);
+
+  const info = await getSlowNetInfo(force, includeSensitiveDetails);
+  return {
+    enabled: true,
+    ...info,
+    speed: { downloadBps: rxBps, uploadBps: txBps, totalBps: rxBps + txBps },
+    dataUsedToday: {
+      date: dailyUsage.date,
+      termuxAgentRxBytes: dailyUsage.agentRxBytes,
+      termuxAgentTxBytes: dailyUsage.agentTxBytes,
+      termuxAgentTotalBytes: dailyUsage.agentRxBytes + dailyUsage.agentTxBytes,
+      deviceRxBytes: dailyUsage.deviceRxBytes,
+      deviceTxBytes: dailyUsage.deviceTxBytes,
+      deviceTotalBytes: dailyUsage.deviceRxBytes + dailyUsage.deviceTxBytes
+    }
+  };
+}
+
+async function getGpsMetrics(enabled, force, intervalMs) {
+  if (!enabled) {
+    return {
+      enabled: false, available: false,
+      latitude: null, longitude: null, altitude: null,
+      accuracyM: null, speedMps: null, provider: null, updatedAt: null
+    };
+  }
+  const now = Date.now();
+  const ttl = intervalMs || 60000;
+  if (!force && cache.gps.data && now - cache.gps.at < ttl) return cache.gps.data;
+
+  cache.gps.at = now;
+  let raw = await execAsync("termux-location -p gps -r last", 4000);
+  if (!raw || !raw.startsWith("{")) {
+    raw = await execAsync("termux-location -p network -r last", 4000);
+  }
+  if (raw && raw.startsWith("{")) {
+    try {
+      const g = JSON.parse(raw);
+      if (typeof g.latitude === "number" && typeof g.longitude === "number") {
+        cache.gps.data = {
+          enabled: true, available: true,
+          latitude: Number(g.latitude.toFixed(6)),
+          longitude: Number(g.longitude.toFixed(6)),
+          altitude: g.altitude !== undefined ? Number(Number(g.altitude).toFixed(1)) : null,
+          accuracyM: g.accuracy !== undefined ? Number(Number(g.accuracy).toFixed(1)) : null,
+          speedMps: g.speed !== undefined ? Number(Number(g.speed).toFixed(2)) : null,
+          provider: g.provider || "gps",
+          updatedAt: new Date().toISOString()
+        };
+        return cache.gps.data;
+      }
+    } catch {}
+  }
+  return cache.gps.data || {
+    enabled: true, available: false,
+    latitude: null, longitude: null, altitude: null,
+    accuracyM: null, speedMps: null, provider: null, updatedAt: null
+  };
+}
+
+// ---------- Single-Flight Collector Respecting EVERY Privacy Toggle ----------
+async function collectTelemetry(opts) {
+  const options = opts || {};
+  if (inFlightCollection && !options.force) return inFlightCollection;
+
+  const task = (async () => {
+    const cfg = options.cfg || loadConfig();
+    const priv = Object.assign(
+      { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
+      cfg.telemetry || {}
+    );
+    const force = Boolean(options.force);
+
+    const [profile, storage, thermalSnap, network, gps, gpu] = await Promise.all([
+      priv.deviceInfo ? initDeviceProfileAsync(false) : Promise.resolve({ redacted: true, deviceName: cfg.deviceName || "Redacted Node" }),
+      getStorageMetrics(force),
+      getThermalSnapshot(force),
+      priv.network
+        ? getNetworkMetrics(force, Boolean(priv.networkDetails))
+        : Promise.resolve({ enabled: false, redacted: true, transport: "Hidden", operator: "Hidden", speed: { downloadBps: 0, uploadBps: 0, totalBps: 0 }, dataUsedToday: null }),
+      getGpsMetrics(Boolean(priv.gps), Boolean(options.forceGps), cfg.gpsIntervalMs),
+      priv.deviceInfo ? getGpuMetrics(force) : Promise.resolve({ redacted: true, model: "Hidden", loadPct: null, curFreqMhz: null })
+    ]);
+
+    const alerts = [];
+    if (storage && storage.usedPct !== null && storage.usedPct >= 90) {
+      alerts.push({ level: "critical", code: "DISK_FULL", message: "Device storage at " + storage.usedPct + "%" });
+    }
+    if (thermalSnap.temperature.highestReliableC !== null && thermalSnap.temperature.highestReliableC >= (cfg.thermalHardCutoffC || 46)) {
+      alerts.push({ level: "critical", code: "THERMAL_CUTOFF", message: "Device temperature " + thermalSnap.temperature.highestReliableC + "C (writes paused)" });
+    }
+
+    return {
+      timestamp: new Date().toISOString(),
+      uptimeSec: Math.floor(process.uptime()),
+      osUptimeSec: Math.floor(os.uptime()),
+      privacy: priv,
+      alerts,
+      device: profile,
+      cpu: getCpuMetrics(priv.deviceInfo ? profile.soc : "Hidden"),
+      gpu,
+      memory: getMemoryMetrics(),
+      storage,
+      battery: priv.battery
+        ? thermalSnap.battery
+        : { enabled: false, redacted: true, percentage: null, charging: null, status: "HIDDEN", health: "HIDDEN", tempC: null },
+      temperature: thermalSnap.temperature,
+      network,
+      gps
+    };
+  })();
+
+  inFlightCollection = task;
+  try {
+    return await task;
+  } finally {
+    if (inFlightCollection === task) inFlightCollection = null;
+  }
+}
+
+module.exports = {
+  collectTelemetry,
+  recordAgentTraffic,
+  persistUsage,
+  getThermalSnapshot
+};

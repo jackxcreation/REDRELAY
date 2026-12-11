@@ -1,0 +1,377 @@
+"use strict";
+
+const crypto = require("crypto");
+const { performance } = require("perf_hooks");
+const WebSocket = require("ws");
+
+const SDK_VERSION = "2.3.0";
+const SAFE_RETRY_READ_CMDS = new Set([
+  "GET", "MGET", "PING", "TTL", "PTTL", "EXISTS", "TYPE", "STRLEN",
+  "HGET", "HMGET", "HGETALL", "HKEYS", "HLEN", "LRANGE", "LLEN", "SMEMBERS", "SCARD", "ZRANGE", "ZCARD"
+]);
+
+function calcPercentiles(vals) {
+  const clean = vals.filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (!clean.length) return null;
+  clean.sort((a, b) => a - b);
+  const pct = (q) => Number((clean[Math.min(clean.length - 1, Math.floor(clean.length * q))] || 0).toFixed(2));
+  const avg = Number((clean.reduce((a, b) => a + b, 0) / clean.length).toFixed(2));
+  return { count: clean.length, avg, p50: pct(0.50), p95: pct(0.95), p99: pct(0.99), max: clean[clean.length - 1] };
+}
+
+class RedRelayClient {
+  constructor(opts) {
+    const o = opts || {};
+    if (!o.url) throw new Error("RedRelayClient: 'url' is required");
+    if (!o.token && !o.ticket) throw new Error("RedRelayClient: 'token' (or 'ticket') is required");
+
+    this.baseUrl = String(o.url).replace(/\/+$/, "");
+    this.token = o.token ? String(o.token).trim() : null;
+    this.useTicketAuth = Boolean(o.useTicketAuth);
+    this.db = Number(o.db || 0);
+    this.app = String(o.app || "app").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "app";
+    this.defaultTimeoutMs = Number(o.timeoutMs || 1500);
+    // Unified with Hub's 64 per-client in-flight limit!
+    this.maxPending = Number(o.maxPending || 64);
+    this.maxBufferedBytes = Number(o.maxBufferedBytes || 2 * 1024 * 1024);
+    this.consistency = o.consistency === "fast" ? "fast" : "strong";
+    this.retryReads = o.retryReads !== false; // Safe 1-time retry ONLY for read-only commands
+    this.autoPipeline = Boolean(o.autoPipeline);
+    this.pingIntervalMs = Number(o.pingIntervalMs || 10000);
+
+    this.ws = null;
+    this.connected = false;
+    this.closed = false;
+    this.reconnectDelayMs = 350;
+    this.reconnectTimer = null;
+    this.pingTimer = null;
+    this.missedPongs = 0;
+    this.pending = new Map();
+    this.connectPromise = null;
+
+    // Auto-pipelining microtask batch queue
+    this._batchQueue = [];
+    this._batchScheduled = false;
+
+    this.resetMetrics();
+  }
+
+  resetMetrics() {
+    this.metrics = {
+      connect_ms: null, cold_start_ms: null, totalRequests: 0, successCount: 0, errorCount: 0,
+      timeoutCount: 0, disconnectedCount: 0, backpressureCount: 0, cancelledCount: 0,
+      retriedReads: 0, fastCacheHits: 0, reconnectCount: 0, samples: []
+    };
+  }
+
+  getWsUrl(ticket) {
+    const base = this.baseUrl.replace(/^http/i, "ws") + "/db/" + this.db + "?app=" + encodeURIComponent(this.app) + "&sdk=" + encodeURIComponent("redrelay-sdk/" + SDK_VERSION);
+    return ticket ? (base + "&ticket=" + encodeURIComponent(ticket)) : base;
+  }
+
+  async fetchWsTicket() {
+    if (!this.token) throw new Error("Bearer token required to issue a short-lived WS ticket");
+    const res = await fetch(this.baseUrl + "/api/v1/ws-ticket", { method: "POST", headers: { Authorization: "Bearer " + this.token } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !data.ticket) throw new Error(data.error || ("Failed to obtain WS ticket (HTTP " + res.status + ")"));
+    return data.ticket;
+  }
+
+  async connectWithTicket() { this.useTicketAuth = true; return this._openSocket({ ticket: await this.fetchWsTicket() }); }
+  connect() { return this.useTicketAuth ? this.connectWithTicket() : this._openSocket({}); }
+
+  _openSocket({ ticket }) {
+    this.closed = false;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return Promise.resolve(this);
+    if (this.connectPromise) return this.connectPromise;
+
+    const tConn0 = performance.now();
+    this.connectPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const wsOpts = { perMessageDeflate: false, handshakeTimeout: 10000, headers: { "x-redrelay-sdk": "redrelay-sdk/" + SDK_VERSION } };
+      if (!ticket && this.token) wsOpts.headers.Authorization = "Bearer " + this.token;
+      const ws = new WebSocket(this.getWsUrl(ticket), wsOpts);
+      this.ws = ws;
+
+      ws.on("open", () => {
+        this.connected = true;
+        this.reconnectDelayMs = 350;
+        this.missedPongs = 0;
+        this.connectPromise = null;
+        this.metrics.connect_ms = Number((performance.now() - tConn0).toFixed(2));
+
+        // Pong watchdog: detects half-open TCP sockets in 2 missed pings!
+        clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          if (this.missedPongs >= 2) {
+            try { this.ws.terminate(); } catch {}
+            return;
+          }
+          this.missedPongs++;
+          try { this.ws.send(JSON.stringify({ id: "hb", type: "ping" })); } catch {}
+        }, this.pingIntervalMs);
+        this.pingTimer.unref();
+
+        if (!settled) { settled = true; resolve(this); }
+      });
+
+      ws.on("message", (raw) => {
+        this.missedPongs = 0;
+        let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
+        if (msg.type === "pong" || msg.type === "session_revoked") return;
+
+        const req = this.pending.get(msg.id); if (!req) return;
+        clearTimeout(req.timer);
+        if (req.signal && req.onAbort) try { req.signal.removeEventListener("abort", req.onAbort); } catch {}
+        this.pending.delete(msg.id);
+
+        const e2eMs = Number((performance.now() - req.t0).toFixed(2)), st = msg.timings || {};
+        const fullTimings = {
+          sdk_serialize_ms: req.serializeMs, e2e_rtt_ms: e2eMs,
+          hub_processing_ms: typeof st.hub_processing_ms === "number" ? st.hub_processing_ms : null,
+          hub_agent_rtt_ms: typeof st.hub_agent_rtt_ms === "number" ? st.hub_agent_rtt_ms : null,
+          agent_queue_wait_ms: typeof st.agent_queue_wait_ms === "number" ? st.agent_queue_wait_ms : null,
+          agent_processing_ms: typeof st.agent_processing_ms === "number" ? st.agent_processing_ms : null,
+          redis_ms: typeof st.redis_ms === "number" ? st.redis_ms : null
+        };
+
+        if (msg.ok) {
+          this._recordSample({ ok: true, opType: req.opType, timings: fullTimings, fromCache: Boolean(msg.cached) });
+          req.resolve({
+            correlationId: msg.correlationId || req.correlationId,
+            result: msg.result, results: msg.results, cached: Boolean(msg.cached),
+            idempotentReplay: Boolean(msg.idempotentReplay),
+            succeeded: msg.succeeded, failed: msg.failed, partialFailure: msg.partialFailure,
+            timings: fullTimings
+          });
+        } else {
+          const failureKind = msg.code === 504 ? "timeout" : msg.code === 429 ? "backpressure" : "error";
+          this._recordSample({ ok: false, failureKind, opType: req.opType, timings: failureKind === "timeout" ? fullTimings : null });
+          req.reject(Object.assign(new Error(msg.error || "RedRelay error"), { statusCode: msg.code || 500, correlationId: req.correlationId }));
+        }
+      });
+
+      ws.on("close", (code) => {
+        this.connected = false; this.connectPromise = null; clearInterval(this.pingTimer);
+        this._rejectAllPending("RedRelay WebSocket closed (code " + code + ")", "disconnected");
+        if (!this.closed && code !== 4401) this._scheduleReconnect();
+      });
+      ws.on("error", (err) => { this.connectPromise = null; if (!settled) { settled = true; reject(err); } });
+    });
+    return this.connectPromise;
+  }
+
+  _scheduleReconnect() {
+    clearTimeout(this.reconnectTimer);
+    const delay = this.reconnectDelayMs + Math.floor(Math.random() * 200);
+    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10000);
+    this.reconnectTimer = setTimeout(() => { if (!this.closed) { this.metrics.reconnectCount++; this.connect().catch(() => {}); } }, delay);
+    this.reconnectTimer.unref();
+  }
+
+  _rejectAllPending(reason, failureKind) {
+    for (const [, req] of this.pending.entries()) {
+      clearTimeout(req.timer);
+      if (req.signal && req.onAbort) try { req.signal.removeEventListener("abort", req.onAbort); } catch {}
+      this._recordSample({ ok: false, failureKind: failureKind || "disconnected", opType: req.opType, timings: null });
+      req.reject(Object.assign(new Error(reason), { transient: true }));
+    }
+    this.pending.clear();
+  }
+
+  close() {
+    this.closed = true; clearTimeout(this.reconnectTimer); clearInterval(this.pingTimer);
+    this._rejectAllPending("Client closed", "disconnected");
+    if (this.ws) { try { this.ws.close(1000, "Client shutdown"); } catch {} this.ws = null; }
+  }
+
+  _recordSample({ ok, failureKind, opType, timings, fromCache }) {
+    this.metrics.totalRequests++;
+    if (ok) {
+      this.metrics.successCount++;
+      if (fromCache) this.metrics.fastCacheHits++;
+      if (this.metrics.cold_start_ms === null && timings && typeof timings.e2e_rtt_ms === "number") this.metrics.cold_start_ms = timings.e2e_rtt_ms;
+    } else {
+      this.metrics.errorCount++;
+      if (failureKind === "timeout") this.metrics.timeoutCount++;
+      else if (failureKind === "disconnected") this.metrics.disconnectedCount++;
+      else if (failureKind === "backpressure") this.metrics.backpressureCount++;
+      else if (failureKind === "cancelled") this.metrics.cancelledCount++;
+    }
+    if (timings && typeof timings.e2e_rtt_ms === "number") {
+      this.metrics.samples.push({ ok: Boolean(ok), isWarm: this.metrics.samples.length > 0, opType: opType || "OTHER", ...timings });
+      if (this.metrics.samples.length > 2000) this.metrics.samples.shift();
+    }
+  }
+
+  getLatencyMetrics() {
+    const m = this.metrics, s = m.samples, ok = s.filter((x) => x.ok);
+    return {
+      measured: s.length > 0, connectionState: this.connected ? "connected" : "disconnected",
+      connect_ms: m.connect_ms, cold_start_ms: m.cold_start_ms, totalRequests: m.totalRequests,
+      successCount: m.successCount, errorCount: m.errorCount, timeoutCount: m.timeoutCount,
+      disconnectedCount: m.disconnectedCount, backpressureCount: m.backpressureCount,
+      cancelledCount: m.cancelledCount, retriedReads: m.retriedReads, fastCacheHits: m.fastCacheHits,
+      reconnectCount: m.reconnectCount,
+      errorRatePct: Number(((m.errorCount / Math.max(1, m.totalRequests)) * 100).toFixed(2)),
+      timeoutRatePct: Number(((m.timeoutCount / Math.max(1, m.totalRequests)) * 100).toFixed(2)),
+      e2e_rtt_ms: calcPercentiles(s.map((x) => x.e2e_rtt_ms)),
+      warm_e2e_rtt_ms: calcPercentiles(s.filter((x) => x.isWarm).map((x) => x.e2e_rtt_ms)),
+      sdk_serialize_ms: calcPercentiles(s.map((x) => x.sdk_serialize_ms)),
+      hub_processing_ms: calcPercentiles(ok.map((x) => x.hub_processing_ms)),
+      hub_agent_rtt_ms: calcPercentiles(ok.map((x) => x.hub_agent_rtt_ms)),
+      agent_queue_wait_ms: calcPercentiles(ok.map((x) => x.agent_queue_wait_ms)),
+      agent_processing_ms: calcPercentiles(ok.map((x) => x.agent_processing_ms)),
+      redis_ms: calcPercentiles(ok.map((x) => x.redis_ms)),
+      byOp: {
+        GET: calcPercentiles(s.filter((x) => x.opType === "GET").map((x) => x.e2e_rtt_ms)),
+        SET: calcPercentiles(s.filter((x) => x.opType === "SET").map((x) => x.e2e_rtt_ms))
+      }
+    };
+  }
+
+  _normalizeExecOpts(t, d) {
+    if (typeof t === "number") return { timeoutMs: t, signal: null, correlationId: null, consistency: this.consistency, idempotencyKey: null };
+    const o = t || {};
+    return {
+      timeoutMs: Number(o.timeoutMs || d || this.defaultTimeoutMs),
+      signal: o.signal || null,
+      correlationId: o.correlationId || null,
+      consistency: o.consistency || this.consistency,
+      idempotencyKey: o.idempotencyKey || null
+    };
+  }
+
+  _inferOpType(p) {
+    if (p.cmd && p.cmd.length) {
+      const cu = String(p.cmd[0]).toUpperCase();
+      return (cu === "GET" || cu === "MGET") ? "GET" : (cu === "SET" || cu === "MSET" || cu === "SETEX") ? "SET" : cu;
+    }
+    return p.atomic ? "MULTI" : "PIPELINE";
+  }
+
+  _sendFrame(payload, opts) {
+    const opType = this._inferOpType(payload);
+    return new Promise((resolve, reject) => {
+      if (opts.signal && opts.signal.aborted) { this._recordSample({ ok: false, failureKind: "cancelled", opType, timings: null }); return reject(Object.assign(new Error("Request aborted by caller signal"), { statusCode: 499 })); }
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) { this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient is disconnected"), { transient: true })); }
+      if (this.pending.size >= this.maxPending) { this._recordSample({ ok: false, failureKind: "backpressure", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient maxPending limit reached (" + this.maxPending + ")"), { statusCode: 429 })); }
+      if (this.ws.bufferedAmount > this.maxBufferedBytes) { this._recordSample({ ok: false, failureKind: "backpressure", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient backpressure limit reached"), { statusCode: 429 })); }
+
+      const id = crypto.randomUUID(), correlationId = opts.correlationId || ("cid_" + id.slice(0, 12));
+      const t0 = performance.now();
+      const wireObj = { ...payload, id, correlationId, timeoutMs: opts.timeoutMs, consistency: opts.consistency };
+      if (opts.idempotencyKey) wireObj.idempotencyKey = opts.idempotencyKey;
+      const wirePayload = JSON.stringify(wireObj);
+      const serializeMs = Number((performance.now() - t0).toFixed(3));
+
+      const timer = setTimeout(() => {
+        const p = this.pending.get(id); if (!p) return;
+        this.pending.delete(id);
+        if (p.signal && p.onAbort) try { p.signal.removeEventListener("abort", p.onAbort); } catch {}
+        this._recordSample({ ok: false, failureKind: "timeout", opType, timings: { sdk_serialize_ms: serializeMs, e2e_rtt_ms: Number((performance.now() - t0).toFixed(2)), hub_processing_ms: null, hub_agent_rtt_ms: null, agent_queue_wait_ms: null, agent_processing_ms: null, redis_ms: null } });
+        reject(Object.assign(new Error("RedRelay request timed out after " + opts.timeoutMs + "ms"), { statusCode: 504, correlationId }));
+      }, opts.timeoutMs);
+
+      const entry = { resolve, reject, timer, t0, serializeMs, opType, correlationId, signal: opts.signal, onAbort: null };
+      if (opts.signal) {
+        entry.onAbort = () => {
+          if (!this.pending.has(id)) return;
+          clearTimeout(timer); this.pending.delete(id);
+          this._recordSample({ ok: false, failureKind: "cancelled", opType, timings: null });
+          reject(Object.assign(new Error("Request cancelled by AbortSignal"), { statusCode: 499, correlationId }));
+        };
+        opts.signal.addEventListener("abort", entry.onAbort, { once: true });
+      }
+      this.pending.set(id, entry);
+      this.ws.send(wirePayload, (err) => {
+        if (err && this.pending.has(id)) {
+          clearTimeout(timer); if (entry.signal && entry.onAbort) try { entry.signal.removeEventListener("abort", entry.onAbort); } catch {}
+          this.pending.delete(id); this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null }); reject(Object.assign(err, { transient: true }));
+        }
+      });
+    });
+  }
+
+  // Same-tick microtask auto-pipelining (batches parallel commands in 1 WS frame!)
+  _enqueueAutoPipeline(cmdArray, opts) {
+    return new Promise((resolve, reject) => {
+      this._batchQueue.push({ cmdArray, opts, resolve, reject });
+      if (!this._batchScheduled) {
+        this._batchScheduled = true;
+        queueMicrotask(() => this._flushAutoPipeline());
+      }
+    });
+  }
+
+  async _flushAutoPipeline() {
+    this._batchScheduled = false;
+    const batch = this._batchQueue.splice(0, 50);
+    if (!batch.length) return;
+    if (this._batchQueue.length) {
+      this._batchScheduled = true;
+      queueMicrotask(() => this._flushAutoPipeline());
+    }
+    if (batch.length === 1) {
+      const item = batch[0];
+      try { item.resolve(await this._sendFrame({ cmd: item.cmdArray }, item.opts)); }
+      catch (err) { item.reject(err); }
+      return;
+    }
+    try {
+      const cmds = batch.map((b) => b.cmdArray);
+      const maxTimeout = Math.max(...batch.map((b) => b.opts.timeoutMs));
+      const out = await this._sendFrame({ pipeline: cmds, atomic: false }, { timeoutMs: maxTimeout, consistency: "strong" });
+      batch.forEach((item, idx) => {
+        const res = out.results ? out.results[idx] : null;
+        if (res && typeof res === "object" && res.ok === false && res.error) {
+          item.reject(new Error(res.error));
+        } else {
+          item.resolve({ correlationId: out.correlationId, result: res, timings: out.timings, autoPipelined: true });
+        }
+      });
+    } catch (err) {
+      for (const item of batch) item.reject(err);
+    }
+  }
+
+  async cmd(cmdArray, timeoutOrOpts) {
+    const opts = this._normalizeExecOpts(timeoutOrOpts, this.defaultTimeoutMs);
+    const cmdUpper = Array.isArray(cmdArray) && cmdArray.length ? String(cmdArray[0]).toUpperCase() : "";
+
+    // Use auto-pipelining when enabled and not requesting Hub fast-cache or explicit idempotencyKey
+    if (this.autoPipeline && opts.consistency !== "fast" && !opts.idempotencyKey && !opts.signal) {
+      return this._enqueueAutoPipeline(cmdArray, opts);
+    }
+
+    try {
+      return await this._sendFrame({ cmd: cmdArray }, opts);
+    } catch (err) {
+      // Safe 1-time automatic retry ONLY for strictly read-only commands on transient socket drop!
+      if (this.retryReads && err && err.transient && SAFE_RETRY_READ_CMDS.has(cmdUpper) && !this.closed) {
+        this.metrics.retriedReads++;
+        await this.connect().catch(() => {});
+        return this._sendFrame({ cmd: cmdArray }, opts);
+      }
+      throw err;
+    }
+  }
+
+  async pipeline(commands, timeoutOrOpts) { return this._sendFrame({ pipeline: commands, atomic: false }, this._normalizeExecOpts(timeoutOrOpts, 8000)); }
+  async multi(commands, timeoutOrOpts) { return this._sendFrame({ pipeline: commands, atomic: true }, this._normalizeExecOpts(timeoutOrOpts, 8000)); }
+
+  async ping(opts) { return (await this.cmd(["PING"], opts)).result; }
+  async get(key, opts) { return (await this.cmd(["GET", String(key)], opts)).result; }
+  async set(key, val, exSec, opts) { return (await this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts)).result; }
+  async del(...keys) { return (await this.cmd(["DEL", ...keys.map(String)])).result; }
+  async mget(...keys) { return (await this.cmd(["MGET", ...keys.map(String)])).result; }
+  async mset(obj) { const flat = ["MSET"]; for (const [k, v] of Object.entries(obj)) flat.push(String(k), String(v)); return (await this.cmd(flat)).result; }
+  async expire(key, seconds) { return (await this.cmd(["EXPIRE", String(key), String(seconds)])).result; }
+  async ttl(key) { return (await this.cmd(["TTL", String(key)])).result; }
+  async incr(key) { return (await this.cmd(["INCR", String(key)])).result; }
+  async decr(key) { return (await this.cmd(["DECR", String(key)])).result; }
+  async exists(...keys) { return (await this.cmd(["EXISTS", ...keys.map(String)])).result; }
+}
+
+module.exports = { RedRelayClient, SDK_VERSION, SAFE_RETRY_READ_CMDS };

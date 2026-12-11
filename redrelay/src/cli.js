@@ -1,0 +1,202 @@
+"use strict";
+
+const fs = require("fs");
+const { spawn, spawnSync } = require("child_process");
+const {
+  PID_FILE, RUNTIME_FILE, AUDIT_LOG_FILE, AGENT_LOG_FILE, REDIS_LOG_FILE,
+  BOOT_SCRIPT, AGENT_VERSION, isTermuxEnv, readJsonSafe, loadConfig,
+  saveConfig, validateConfigPatch, isDaemonRunning
+} = require("./config");
+const { collectTelemetry } = require("./telemetry");
+const { RedisManager } = require("./redis-manager");
+const { runFullSetup, runBrowserPairing, launchDetachedDaemon } = require("./setup");
+
+const C = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", c: "\x1b[36m", m: "\x1b[35m", b: "\x1b[1m", n: "\x1b[0m" };
+const fmtBytes = (b) => { const n = Number(b || 0); return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(2) + " MB" : (n / 1073741824).toFixed(2) + " GB"; };
+
+function stopDaemon() {
+  const pid = isDaemonRunning();
+  if (!pid) { console.log(C.y + "RedRelay daemon is not running." + C.n); return; }
+  console.log(C.c + "Stopping RedRelay daemon (PID: " + pid + ")..." + C.n);
+  try { process.kill(pid, "SIGTERM"); } catch {}
+  for (let i = 0; i < 20; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); if (!isDaemonRunning()) break; }
+  if (isDaemonRunning()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  try { fs.unlinkSync(PID_FILE); } catch {}
+  console.log(C.g + "RedRelay stopped cleanly." + C.n);
+}
+
+async function unlinkDevice() {
+  const cfg = loadConfig(); stopDaemon();
+  if (cfg.linked && cfg.nodeId && cfg.nodeSecret && cfg.hubUrl) {
+    try {
+      const r = await fetch(cfg.hubUrl.replace(/\/+$/, "") + "/api/agent/unlink", {
+        method: "POST", headers: { "x-node-id": cfg.nodeId, "x-node-secret": cfg.nodeSecret, "x-device-id": cfg.deviceId }, signal: AbortSignal.timeout(8000)
+      });
+      console.log(r.ok ? (C.g + "Hub-side node, active WebSockets & all project API tokens revoked!" + C.n) : (C.y + "Hub returned HTTP " + r.status + C.n));
+    } catch (err) { console.log(C.y + "Could not reach Hub (" + err.message + "). Revoke from Dashboard if needed." + C.n); }
+  }
+  cfg.linked = false; cfg.nodeId = null; cfg.nodeSecret = null; cfg.ownerUsername = null; cfg.wsUrl = null; saveConfig(cfg);
+  console.log(C.g + "Local credentials wiped cleanly." + C.n);
+}
+
+async function handleBackupCli(args) {
+  const sub = args[0] || "create";
+  const rm = new RedisManager(loadConfig());
+  try {
+    if (sub === "list") {
+      const st = rm.backupMgr.getStatus();
+      console.log("\nLocal Verified Backups (" + st.count + "/" + st.retentionCount + " retained | dir: " + st.backupDir + "):");
+      if (!st.backups.length) console.log("  (None yet. Run: redrelay backup create)");
+      for (const b of st.backups) console.log("  - " + b.id + " | " + fmtBytes(b.storedSizeBytes) + " | enc=" + b.encrypted + " | verified=" + b.verified + " | " + b.createdAt);
+      console.log(""); return;
+    }
+    if (sub === "verify") {
+      const res = rm.backupMgr.verifyBackup(args[1]);
+      console.log(C.g + "Backup verified OK: " + res.id + " (" + fmtBytes(res.rawSizeBytes) + ", sha256=" + res.sha256.slice(0, 12) + "...)" + C.n); return;
+    }
+    if (sub === "restore") {
+      if (!args[1]) { console.log(C.r + "Usage: redrelay backup restore <backupId>" + C.n); process.exit(1); }
+      const res = await rm.backupMgr.restoreBackup(args[1]);
+      console.log(C.g + "Backup restored cleanly: " + res.backupId + " (pre-restore copy: " + (res.preRestoreSnapshot || "none") + ")" + C.n); return;
+    }
+    const entry = await rm.backupMgr.createBackup({ trigger: "cli" });
+    console.log(C.g + "Local verified backup created: " + entry.id + " (" + fmtBytes(entry.storedSizeBytes) + ")" + C.n);
+  } finally { for (const c of rm.clients.values()) { try { c.disconnect(); } catch {} } }
+}
+
+async function showStatus() {
+  const cfg = loadConfig(), pid = isDaemonRunning(), rt = readJsonSafe(RUNTIME_FILE, null), priv = cfg.telemetry || {};
+  console.log("\n" + C.c + "================ REDRELAY NODE STATUS (v" + AGENT_VERSION + ") ================" + C.n);
+  console.log("  Daemon     : " + (pid ? C.g + "RUNNING (PID " + pid + ")" + C.n : C.r + "STOPPED" + C.n));
+  console.log("  Hub URL    : " + C.c + cfg.hubUrl + C.n);
+  console.log("  Linked     : " + (cfg.linked ? C.g + "YES (" + cfg.nodeId + " | @" + cfg.ownerUsername + ")" + C.n : C.y + "NO (run: redrelay link)" + C.n));
+  console.log("  Durability : AOF=" + (cfg.aofEnabled !== false ? "everysec" : "OFF") + " | Policy=" + cfg.redisEvictionPolicy + " | BackupEvery=" + cfg.backupIntervalMin + "m");
+  console.log("  Privacy    : deviceInfo=" + Boolean(priv.deviceInfo) + " | battery=" + Boolean(priv.battery) + " | network=" + Boolean(priv.network) + " | gps=" + Boolean(priv.gps));
+  if (rt && rt.uplink) {
+    console.log("  WSS Uplink : " + (rt.uplink.connected ? C.g + "CONNECTED" + C.n : C.r + "OFFLINE (" + (rt.uplink.lastError || "reconnecting") + ")" + C.n));
+    console.log("  Power Mode : " + C.m + String(rt.powerMode || "performance").toUpperCase() + C.n + " | Active: " + (rt.guard ? rt.guard.activeOps + "/" + rt.guard.maxConcurrentOps : "0") + " | Cutoff: " + (rt.guard ? rt.guard.hardThermalCutoffC + "C" : "46C"));
+  }
+  console.log(C.c + "=================================================================" + C.n + "\n");
+}
+
+async function showStats() {
+  const cfg = loadConfig();
+  await collectTelemetry({ cfg, force: true });
+  await new Promise((r) => setTimeout(r, 600));
+  const hw = await collectTelemetry({ cfg, force: true, forceGps: Boolean(cfg.telemetry && cfg.telemetry.gps) });
+  const rm = new RedisManager(cfg);
+  const redis = (await rm.isLocalPingOk()) ? await rm.getRedisSummary() : null;
+  for (const c of rm.clients.values()) { try { c.disconnect(); } catch {} }
+  console.log("\n" + C.m + "================= REDRELAY LIVE TELEMETRY =================" + C.n);
+  console.log("  Device      : " + C.b + (hw.device.deviceName || "Hidden") + C.n);
+  console.log("  Battery     : " + (hw.battery.redacted ? "Hidden" : ((hw.battery.percentage ?? "N/A") + "% | " + (hw.battery.charging ? "CHARGING" : "BATTERY"))));
+  console.log("  Temperature : Battery " + (hw.temperature.batteryC ?? "N/A") + "C | CPU " + (hw.temperature.cpuC ?? "N/A") + "C");
+  console.log("  CPU / RAM   : " + (hw.cpu.usagePct ?? "N/A") + "% | RAM " + hw.memory.usedMb + "/" + hw.memory.totalMb + "MB (" + hw.memory.usedPct + "%)");
+  console.log("  Network     : " + (hw.network.redacted ? "Hidden" : (hw.network.operator + " (" + hw.network.transport + ") ↓" + fmtBytes(hw.network.speed.downloadBps) + "/s ↑" + fmtBytes(hw.network.speed.uploadBps) + "/s")));
+  console.log("  GPS         : " + (!hw.gps.enabled ? "OFF (opt-in)" : (hw.gps.available ? hw.gps.latitude + ", " + hw.gps.longitude : "Unavailable")));
+  console.log("  Redis Local : " + (redis ? (C.g + "ONLINE" + C.n + " | AOF=" + (redis.aofEnabled ? "ON" : "OFF") + " | RAM " + redis.usedMemoryHuman + "/" + redis.maxMemoryHuman + " | Keys " + redis.totalKeys) : (C.r + "OFFLINE" + C.n)));
+  console.log(C.m + "===========================================================" + C.n + "\n");
+}
+
+async function runDoctor(args) {
+  const netDiag = Array.isArray(args) && args.includes("--net");
+  const cfg = loadConfig();
+  const check = (ok, label, detail) => console.log("  " + (ok ? C.g + "[PASS]" : C.y + "[WARN]") + C.n + " " + label + (detail ? " — " + detail : ""));
+  console.log("\n" + C.c + "=== RedRelay System Doctor (v" + AGENT_VERSION + ") ===" + C.n);
+  check(isTermuxEnv(), "Termux Environment");
+  check(spawnSync("redis-server", ["--version"], { stdio: "ignore" }).status === 0, "redis-server binary");
+  check(spawnSync("termux-battery-status", [], { timeout: 2500, stdio: "ignore" }).status === 0, "Termux:API companion app");
+  check(fs.existsSync(BOOT_SCRIPT), "Termux:Boot script");
+  check(cfg.aofEnabled !== false, "AOF Durability (everysec)");
+  check(cfg.linked, "Cloud Hub Pairing", cfg.linked ? cfg.nodeId : "Not linked");
+  check(Boolean(isDaemonRunning()), "Background Daemon", isDaemonRunning() ? ("PID " + isDaemonRunning()) : "Stopped");
+  let hubReady = false;
+  try { hubReady = (await fetch(cfg.hubUrl + "/health/ready", { signal: AbortSignal.timeout(5000) })).ok; } catch {}
+  check(hubReady, "Hub Readiness (TLS + DB)", cfg.hubUrl + "/health/ready");
+  if (isTermuxEnv()) {
+    console.log("  " + C.c + "[INFO]" + C.n + " Android 12+ tip: disable Phantom Process Killer (adb shell device_config put activity_manager max_phantom_processes 2147483647) & keep 5GHz Wi-Fi.");
+  }
+  if (netDiag) {
+    console.log("\n  " + C.c + "Running 10-probe network RTT, jitter & packet-loss test -> " + cfg.hubUrl + "/health/live ..." + C.n);
+    const { performance } = require("perf_hooks");
+    const rtts = []; let lost = 0;
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now();
+      try {
+        const r = await fetch(cfg.hubUrl + "/health/live", { signal: AbortSignal.timeout(4000) });
+        if (r.ok) rtts.push(Number((performance.now() - t0).toFixed(2))); else lost++;
+      } catch { lost++; }
+    }
+    if (rtts.length) {
+      const avg = Number((rtts.reduce((a, b) => a + b, 0) / rtts.length).toFixed(2));
+      const sorted = rtts.slice().sort((a, b) => a - b);
+      let jitterSum = 0;
+      for (let i = 1; i < rtts.length; i++) jitterSum += Math.abs(rtts[i] - rtts[i - 1]);
+      const jitter = rtts.length > 1 ? Number((jitterSum / (rtts.length - 1)).toFixed(2)) : 0;
+      console.log("  " + C.g + "[NET]" + C.n + " Min=" + sorted[0] + "ms | Avg=" + avg + "ms | P95=" + sorted[Math.floor(sorted.length * 0.95)] + "ms | Jitter=" + jitter + "ms | Loss=" + (lost * 10) + "%");
+    } else {
+      console.log("  " + C.r + "[NET]" + C.n + " 100% packet loss (Hub unreachable)");
+    }
+  }
+  console.log("");
+}
+
+function tailLogs(which) {
+  const map = { audit: AUDIT_LOG_FILE, agent: AGENT_LOG_FILE, daemon: AGENT_LOG_FILE, redis: REDIS_LOG_FILE };
+  const target = map[which || "agent"] || AGENT_LOG_FILE;
+  if (!fs.existsSync(target)) fs.writeFileSync(target, "");
+  spawn("tail", ["-n", "40", "-f", target], { stdio: "inherit" }).on("exit", () => process.exit(0));
+}
+
+function handleConfig(args) {
+  const cfg = loadConfig(), sub = args[0] || "show";
+  if (sub === "show") { console.log(JSON.stringify({ ...cfg, nodeSecret: cfg.nodeSecret ? "***hidden***" : null, redisPassword: "***hidden***" }, null, 2)); return; }
+  if (sub === "set" && args[1] && args[2] !== undefined) {
+    const key = args[1], validated = validateConfigPatch(key, args[2]);
+    if (["gps", "deviceInfo", "battery", "network", "networkDetails"].includes(key)) {
+      if (!cfg.telemetry) cfg.telemetry = { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false };
+      cfg.telemetry[key] = validated;
+    } else { cfg[key] = validated; if (key === "hubUrl") cfg.wsUrl = null; }
+    saveConfig(cfg);
+    console.log(C.g + "Updated " + key + " = " + validated + ". Run: redrelay restart" + C.n);
+    return;
+  }
+  console.log("Usage: redrelay config show | redrelay config set <key> <value>");
+}
+
+function printHelp() {
+  console.log("\n" + C.g + C.b + "RedRelay CLI v" + AGENT_VERSION + C.n + " — Hardened Termux 24x7 Edge Redis Node\n");
+  console.log("  redrelay setup [--hub <url>]        Guided setup, permissions, boot & Chrome Hub pairing");
+  console.log("  redrelay start | stop | restart     Control detached 24x7 background daemon");
+  console.log("  redrelay status | stats             Daemon status & live hardware/Redis telemetry");
+  console.log("  redrelay link | unlink              Pair device or remotely revoke Hub credentials");
+  console.log("  redrelay backup [create|list|verify|restore <id>]  Verified local encrypted backups");
+  console.log("  redrelay logs [agent|redis|audit]   Stream live logs (Ctrl+C safe)");
+  console.log("  redrelay bench [ops]                Local phone Redis baseline benchmark");
+  console.log("  redrelay doctor [--net]             Diagnose Termux, Redis, Boot & Hub RTT/jitter/loss");
+  console.log("  redrelay config [show|set]          Validated config & privacy toggles\n");
+}
+
+async function runCli(argv) {
+  const cmd = argv[0] || "help", rest = argv.slice(1);
+  const hubIdx = rest.indexOf("--hub"), hubArg = hubIdx >= 0 ? rest[hubIdx + 1] : null;
+  switch (cmd) {
+    case "setup": return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear") });
+    case "start": { const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
+    case "stop": return stopDaemon();
+    case "restart": stopDaemon(); console.log(C.g + "Restarted (PID: " + launchDetachedDaemon() + ")." + C.n); return;
+    case "status": return showStatus();
+    case "stats": return showStats();
+    case "link": { const cfg = loadConfig(); if (hubArg) { cfg.hubUrl = validateConfigPatch("hubUrl", hubArg); cfg.wsUrl = null; saveConfig(cfg); } const r = await runBrowserPairing(cfg); if (r.status === "approved") { stopDaemon(); console.log(C.g + "Connected (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
+    case "unlink": return unlinkDevice();
+    case "logs": return tailLogs(rest[0]);
+    case "backup": return handleBackupCli(rest);
+    case "bench": { const rm = new RedisManager(loadConfig()); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops: Number(rest[0] || 150) }); for (const c of rm.clients.values()) try { c.disconnect(); } catch {} console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); return; }
+    case "doctor": return runDoctor(rest);
+    case "config": return handleConfig(rest);
+    case "update": { const res = spawnSync("npm", ["install", "-g", "redrelay@latest"], { stdio: "inherit", env: { ...process.env, REDRELAY_SKIP_POSTINSTALL: "1" } }); if (res.status === 0 && isDaemonRunning()) { stopDaemon(); console.log(C.g + "Updated & restarted (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
+    default: return printHelp();
+  }
+}
+
+module.exports = { runCli };

@@ -1,0 +1,74 @@
+export interface RedRelayClientOptions {
+  url: string;
+  token?: string;
+  ticket?: string;
+  useTicketAuth?: boolean;
+  db?: number;
+  app?: string;
+  timeoutMs?: number;
+  maxPending?: number;
+  maxBufferedBytes?: number;
+  consistency?: "strong" | "fast";
+  retryReads?: boolean;
+  autoPipeline?: boolean;
+  pingIntervalMs?: number;
+}
+export interface ExecOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  correlationId?: string;
+  consistency?: "strong" | "fast";
+  idempotencyKey?: string;
+}
+export class RedRelayClient {
+  constructor(opts: RedRelayClientOptions);
+  connect(): Promise<this>;
+  connectWithTicket(): Promise<this>;
+  fetchWsTicket(): Promise<string>;
+  close(): void;
+  getLatencyMetrics(): Record<string, unknown>;
+  resetMetrics(): void;
+  cmd<T = unknown>(cmdArray: (string | number)[], timeoutOrOpts?: number | ExecOptions): Promise<any>;
+  pipeline(commands: (string | number)[][], timeoutOrOpts?: number | ExecOptions): Promise<any>;
+  multi(commands: (string | number)[][], timeoutOrOpts?: number | ExecOptions): Promise<any>;
+  ping(opts?: ExecOptions): Promise<string>;
+  get(key: string, opts?: ExecOptions): Promise<string | null>;
+  set(key: string, val: string | number, exSec?: number, opts?: ExecOptions): Promise<string>;
+  del(...keys: string[]): Promise<number>;
+  mget(...keys: string[]): Promise<(string | null)[]>;
+  mset(obj: Record<string, string | number>): Promise<string>;
+  expire(key: string, seconds: number): Promise<number>;
+  ttl(key: string): Promise<number>;
+  incr(key: string): Promise<number>;
+  decr(key: string): Promise<number>;
+  exists(...keys: string[]): Promise<number>;
+}
+export class RedRelayIORedis {
+  constructor(opts: RedRelayClientOptions | RedRelayClient);
+  call(cmd: string, ...args: (string | number)[]): Promise<any>;
+  ping(): Promise<string>;
+  get(key: string): Promise<string | null>;
+  set(key: string, val: string | number, ...extra: (string | number)[]): Promise<string>;
+  del(...keys: string[]): Promise<number>;
+  mget(...keys: string[]): Promise<(string | null)[]>;
+  mset(...args: any[]): Promise<string>;
+  hget(key: string, field: string): Promise<string | null>;
+  hset(key: string, fieldOrObj: any, val?: any): Promise<number>;
+  hgetall(key: string): Promise<Record<string, string>>;
+  lpush(key: string, ...vals: (string | number)[]): Promise<number>;
+  rpush(key: string, ...vals: (string | number)[]): Promise<number>;
+  lrange(key: string, start: number, stop: number): Promise<string[]>;
+  sadd(key: string, ...members: (string | number)[]): Promise<number>;
+  smembers(key: string): Promise<string[]>;
+  zadd(key: string, ...args: (string | number)[]): Promise<number>;
+  zrange(key: string, start: number, stop: number, ...rest: string[]): Promise<string[]>;
+  expire(key: string, sec: number): Promise<number>;
+  ttl(key: string): Promise<number>;
+  incr(key: string): Promise<number>;
+  decr(key: string): Promise<number>;
+  pipeline(): any;
+  multi(): any;
+  getLatencyMetrics(): Record<string, unknown>;
+  disconnect(): void;
+  quit(): Promise<string>;
+}

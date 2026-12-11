@@ -1,0 +1,7 @@
+﻿node_modules/
+.env
+*.env
+*.log
+*.zip
+apply-v*.js
+.DS_Store

@@ -1,0 +1,16 @@
+{
+  "name": "redrelay-sdk",
+  "version": "2.3.0",
+  "description": "Ultra-low-latency persistent WebSocket, Auto-Pipeline & ioredis-compatible client SDK for RedRelay Cloud Hub",
+  "main": "src/index.js",
+  "types": "types/index.d.ts",
+  "scripts": {
+    "bench": "node benchmark.js",
+    "test": "node --test tests/*.test.js"
+  },
+  "keywords": ["redis", "ioredis", "redrelay", "websocket", "sdk", "edge-database"],
+  "license": "MIT",
+  "engines": { "node": ">=20.0.0" },
+  "dependencies": { "ws": "^8.18.0" },
+  "files": ["src/", "types/", "benchmark.js", "LICENSE", "README.md"]
+}
