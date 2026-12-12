@@ -3,24 +3,47 @@
 
 const fs = require("fs");
 const path = require("path");
+const { detectPlatform } = require("../src/platform");
 
-if (process.env.REDRELAY_SKIP_POSTINSTALL === "1" || process.env.CI === "true") process.exit(0);
+function shouldAutoRunSetup(env, fsCheck, platformOverride) {
+  const e = env || process.env;
+  const exists = fsCheck || fs.existsSync;
+  if (e.REDRELAY_SKIP_POSTINSTALL === "1" || e.CI === "true") {
+    return { run: false, mode: null, reason: "skipped_by_env" };
+  }
 
-const binPath = path.join(__dirname, "..", "bin", "redrelay.js");
-try { fs.chmodSync(binPath, 0o755); } catch {}
+  // Avoid auto-running interactive setup during local source development `npm ci` inside repo (where tests/ exists)
+  const isLocalDevRepo = exists(path.join(__dirname, "..", "tests")) && e.npm_config_global !== "true";
+  if (isLocalDevRepo) {
+    return { run: false, mode: null, reason: "local_dev_repo" };
+  }
 
-const isTermux = Boolean(
-  process.env.TERMUX_VERSION ||
-  (process.env.PREFIX && process.env.PREFIX.includes("com.termux")) ||
-  fs.existsSync("/data/data/com.termux/files/usr")
-);
-
-if (isTermux) {
-  console.log("\n========================================================");
-  console.log("  RedRelay v2.3.0 installed on Termux!");
-  console.log("  Run explicit guided setup now:  redrelay setup");
-  console.log("========================================================\n");
-} else {
-  console.log("\n[RedRelay v2.3.0] Installed on non-Termux OS.");
-  console.log("[RedRelay] On Android Termux, run: redrelay setup\n");
+  const plat = detectPlatform({ env: e, platform: platformOverride || process.platform, existsSync: exists });
+  return {
+    run: true,
+    mode: plat.mode, // "termux" or "pc"
+    osFamily: plat.osFamily,
+    reason: plat.isTermux ? "termux_global_install" : "pc_global_install"
+  };
 }
+
+if (require.main === module) {
+  const binPath = path.join(__dirname, "..", "bin", "redrelay.js");
+  try { fs.chmodSync(binPath, 0o755); } catch {}
+
+  const decision = shouldAutoRunSetup(process.env, fs.existsSync, process.platform);
+  if (!decision.run) {
+    process.exit(0);
+  }
+
+  const { runFullSetup } = require("../src/setup");
+  runFullSetup({ fromPostinstall: true, noClear: true })
+    .then(() => process.exit(0))
+    .catch((err) => {
+      console.error("\n[RedRelay Auto-Setup Warning]", err && err.message ? err.message : err);
+      console.error("You can re-run setup anytime with: redrelay setup\n");
+      process.exit(0);
+    });
+}
+
+module.exports = { shouldAutoRunSetup };

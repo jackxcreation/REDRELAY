@@ -35,7 +35,7 @@
       var(--bg);
     background-attachment: fixed;
     color: var(--text);
-    overflow-x: hidden;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -82,7 +82,7 @@
   .dot.amber { background: var(--amber); animation: none; }
 
   /* Auth & Pair Screen */
-  .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .auth-wrap { min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 20px; }
   .auth-card {
     width: 100%; max-width: 465px; background: var(--card); backdrop-filter: blur(20px);
     border: 1px solid var(--border); border-radius: 22px; padding: 34px 30px;
@@ -132,12 +132,12 @@
   .alert-info { background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
 
   /* Layout */
-  .app { display: grid; grid-template-columns: 262px 1fr; min-height: 100vh; }
+  .app { display: grid; grid-template-columns: 262px 1fr; min-height: 100dvh; }
   .sidebar {
     background: rgba(8, 12, 24, 0.94); backdrop-filter: blur(16px);
     border-right: 1px solid var(--border);
     padding: 18px 14px; display: flex; flex-direction: column; gap: 13px;
-    position: sticky; top: 0; height: 100vh; z-index: 40;
+    position: sticky; top: 0; height: 100dvh; z-index: 40;
   }
   .brand { display: flex; align-items: center; gap: 11px; padding: 4px 6px; }
   .brand-title { font-weight: 800; font-size: 15.5px; letter-spacing: 0.4px; }
@@ -297,7 +297,7 @@
   @media (max-width: 900px) {
     .app { grid-template-columns: 1fr; }
     .sidebar {
-      position: fixed; left: -280px; top: 0; width: 266px; height: 100vh;
+      position: fixed; left: -280px; top: 0; width: 266px; height: 100dvh;
       transition: left 0.22s ease; box-shadow: 10px 0 40px rgba(0,0,0,0.7);
     }
     .sidebar.open { left: 0; }
@@ -305,9 +305,50 @@
     .main { padding: 14px 14px 50px; }
     .grid-2, .grid-3 { grid-template-columns: 1fr; }
   }
+
+  /* v3.0.0 Accessibility, Focus Rings, Reduced Motion, Sub-Nav, Waterfall & Mobile-First Breakpoints */
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--cyan); outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .layer-top, .layer-mid, .layer-bot, .dot, .card, .auth-card, .modal, .toast {
+      animation: none !important; transition: none !important;
+    }
+  }
+  .subnav-bar {
+    display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px;
+    padding: 6px; background: rgba(15, 23, 42, 0.65); border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .subnav-bar .chip { border-radius: 8px; padding: 7px 13px; }
+  .wf-list { display: flex; flex-direction: column; gap: 8px; }
+  .wf-row { background: rgba(4,7,16,0.72); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
+  .wf-track { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.06); margin-top: 6px; }
+  .wf-seg-hub { background: var(--purple); }
+  .wf-seg-net { background: var(--cyan); }
+  .wf-seg-ag { background: var(--amber); }
+  .wf-seg-red { background: var(--green); }
+  .step-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); margin-bottom: 8px; }
+  .step-item.done { border-color: rgba(0,229,153,0.35); background: rgba(0,229,153,0.06); }
+  .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  @media (max-width: 768px) {
+    .btn, .chip, .nav button { min-height: 42px; }
+    .btn-xs { min-height: 36px; padding: 6px 11px; font-size: 12px; }
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .topbar h2 { font-size: 17px; }
+    .kpi { font-size: 22px; }
+    table { min-width: 560px; }
+  }
+  @media (max-width: 480px) {
+    .grid-4, .gauge-grid { grid-template-columns: 1fr; }
+    .main { padding: 10px 10px 44px; }
+    .card { padding: 14px; }
+    .topbar-right { width: 100%; justify-content: flex-start; }
+  }
 </style>
 </head>
 <body>
+<div id="hubWakeBanner" class="alert alert-info hidden" role="status" aria-live="polite" style="position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:260;max-width:520px;width:92%;box-shadow:0 12px 32px rgba(0,0,0,0.6);">⏳ Waking up RedRelay Central Hub (free tier cold start takes ~30–60s)... Please wait, your phone is NOT necessarily offline.</div>
 
 <!-- ==================== 1. AUTH VIEW (LOGIN / SIGNUP) ==================== -->
 <div id="authView" class="auth-wrap hidden">
@@ -350,11 +391,11 @@
   </div>
 </div>
 
-<!-- ==================== 2. CHROME DEVICE PAIRING APPROVAL VIEW ==================== -->
-<div id="pairView" class="auth-wrap hidden">
-  <div class="auth-card" style="max-width:520px;">
-    <div class="auth-head">
-      <div class="redis-anim" style="width:58px;height:58px;margin:0 auto;">
+<!-- ==================== 2. DEVICE PAIRING APPROVAL POPUP MODAL ==================== -->
+<div id="pairView" class="modal-bg hidden" style="z-index:160;">
+  <div class="modal" style="max-width:520px;border-color:var(--border-hi);">
+    <div class="auth-head" style="margin-bottom:16px;">
+      <div class="redis-anim" style="width:54px;height:54px;margin:0 auto;">
         <svg viewBox="0 0 64 64" fill="none">
           <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#991b1b" stroke="#ff3b5c" stroke-width="1.5"/></g>
           <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#dc2626" stroke="#fb7185" stroke-width="1.5"/></g>
@@ -362,25 +403,26 @@
           <circle cx="32" cy="20" r="3.5" fill="#00e599"/></g>
         </svg>
       </div>
-      <h1>Approve &amp; Link Device</h1>
-      <p>Verify this phone's hardware details before linking it to your account (<span class="mono" id="pairCodeBadge">RR-XXXX-XXXX</span>)</p>
+      <h1 style="font-size:20px;margin-top:10px;" id="pairPopupHeading">New Edge Node Detected</h1>
+      <p>Review device details and choose whether to add &amp; auto-connect it to your account (<span class="mono badge b-cyan" id="pairCodeBadge">RR-XXXX-XXXX</span>)</p>
     </div>
 
     <div id="pairMsg"></div>
-    <div id="pairSpecsBox" class="card mb-14" style="background:rgba(4,7,16,0.75);padding:14px;"></div>
+    <div id="pairSpecsBox" class="card mb-14" style="background:rgba(4,7,16,0.78);padding:13px;"></div>
 
     <div class="field">
-      <label>Device / Node Display Name</label>
-      <input id="pairNodeName" placeholder="e.g. Samsung Edge Node" />
+      <label>Device / Node Name</label>
+      <input id="pairNodeName" placeholder="e.g. Moto Edge Node" />
     </div>
     <div class="field">
       <label>Existing REDIS_PASSWORD (Optional — blank = auto-generate)</label>
-      <input id="pairRedisPass" type="password" placeholder="Paste your old REDIS_PASSWORD to keep existing apps working" />
+      <input id="pairRedisPass" type="password" placeholder="Leave blank to auto-generate, or paste old password" />
     </div>
 
-    <div class="flex gap-8 mt-14">
-      <button type="button" id="pairLaterBtn" class="btn btn-ghost" style="flex:1;">Add Later</button>
-      <button type="button" id="pairApproveBtn" class="btn" style="flex:2;">✅ Approve &amp; Link Phone</button>
+    <div class="flex gap-8 mt-14 wrap">
+      <button type="button" id="pairRejectBtn" class="btn btn-danger btn-sm" style="flex:1;">✕ Reject</button>
+      <button type="button" id="pairLaterBtn" class="btn btn-ghost btn-sm" style="flex:1;">⏳ Later</button>
+      <button type="button" id="pairApproveBtn" class="btn" style="flex:2;">✅ Add &amp; Connect</button>
     </div>
   </div>
 </div>
@@ -417,18 +459,13 @@
       <span class="kbd">Ctrl+K</span>
     </button>
 
-    <nav class="nav" id="navMenu">
-      <button type="button" data-tab="overview" class="active">⚡ Overview &amp; Monitor</button>
-      <button type="button" data-tab="perf">📈 Latency &amp; Perf</button>
-      <button type="button" data-tab="apps">🔌 App Connections</button>
-      <button type="button" data-tab="alerts">🚨 Alert Center</button>
-      <button type="button" data-tab="backups">💾 Backup &amp; Restore</button>
-      <button type="button" data-tab="devices">📱 Fleet &amp; Telemetry</button>
-      <button type="button" data-tab="dbs">🗄️ Databases &amp; jrt_ (0–31)</button>
-      <button type="button" data-tab="browser">🔍 Data Browser</button>
-      <button type="button" data-tab="cli">💻 Web CLI &amp; Batch</button>
-      <button type="button" data-tab="logs">📜 Live Audit Stream</button>
-      <button type="button" data-tab="settings">⚙️ Settings &amp; Privacy</button>
+    <nav class="nav" id="navMenu" role="tablist" aria-label="Console Navigation">
+      <button type="button" role="tab" aria-selected="true" data-tab="overview" data-group="overview" class="active">⚡ Overview &amp; Live</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="browser" data-group="data">🔍 Data &amp; Web CLI</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="dbs" data-group="connect">🔑 URIs, DBs &amp; Apps</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="alerts" data-group="reliability">🛡️ Reliability &amp; Logs</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="devices" data-group="devices">📱 Devices &amp; Telemetry</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="settings" data-group="settings">⚙️ Settings &amp; Security</button>
     </nav>
 
     <div class="side-foot">
@@ -457,6 +494,18 @@
         <button type="button" class="btn btn-ghost btn-sm" id="backupBtn">💾 Local BGSAVE</button>
         <button type="button" class="btn btn-ghost btn-sm" id="refreshBtn">↻ Refresh</button>
       </div>
+    </div>
+
+    <!-- v3.0 Contextual Group Sub-Navigation (clean 6-group IA) -->
+    <div id="groupSubnav" class="subnav-bar hidden" role="tablist" aria-label="Section Views"></div>
+
+    <!-- v3.0 Guided First-Run Onboarding Checklist -->
+    <div id="onboardingCard" class="card mb-14 hidden">
+      <div class="card-title">
+        <span>🚀 Quickstart Onboarding Checklist <span id="onbPctBadge" class="badge b-cyan">0/4</span></span>
+        <button type="button" class="btn btn-ghost btn-xs" id="dismissOnbBtn">Hide</button>
+      </div>
+      <div id="onbStepsList"></div>
     </div>
 
     <!-- Empty State Banner if 0 devices linked -->
@@ -516,14 +565,22 @@
             <div class="stat-tile"><div class="kpi-sub">Operator / Live Speed</div><div class="stat-tile-v" style="font-size:15px;" id="hwNet">--</div></div>
             <div class="stat-tile"><div class="kpi-sub">Termux Data Today</div><div class="stat-tile-v" id="hwDataToday">0 B</div></div>
           </div>
-          <div class="kpi-sub mb-10">Permanent Drop-In v6.0 Endpoints (Never Change — 1-Click Copy)</div>
+          <div class="flex justify-between items-center mb-10 wrap gap-6">
+            <div class="kpi-sub" style="margin:0;">Single .env Connection URI &amp; Permanent Endpoints</div>
+            <button type="button" class="btn btn-xs" id="quickGenUriBtn">⚡ Generate REDRELAY_URI</button>
+          </div>
+          <div class="endpoint-row" style="border-color:var(--border-hi);">
+            <span class="badge b-green">REDRELAY_URI</span>
+            <span class="endpoint-val" id="epUri">Loading...</span>
+            <button type="button" class="btn btn-cyan btn-xs" data-action="copy-el" data-target="epUri">Copy</button>
+          </div>
           <div class="endpoint-row">
-            <span class="badge b-green">HTTPS</span>
+            <span class="badge b-cyan">HTTPS</span>
             <span class="endpoint-val" id="epHttps">Loading...</span>
             <button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="epHttps">Copy</button>
           </div>
           <div class="endpoint-row">
-            <span class="badge b-cyan">WSS</span>
+            <span class="badge b-purple">WSS</span>
             <span class="endpoint-val" id="epWss">Loading...</span>
             <button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="epWss">Copy</button>
           </div>
@@ -549,9 +606,32 @@
         </div>
       </div>
 
+      <div class="grid grid-2 mb-14">
+        <div class="card">
+          <div class="card-title">
+            <span>🩺 Connection Doctor &amp; Survival Score <span id="docScoreBadge" class="badge b-cyan">--</span></span>
+            <button type="button" class="btn btn-cyan btn-xs" id="runDoctorBtn">⚡ Run Doctor</button>
+          </div>
+          <div id="doctorChecksBox" class="muted" style="font-size:12.5px;">Click <strong>Run Doctor</strong> to verify Hub DB, WSS uplink, live E2E PING, thermal safety, AOF durability &amp; tokens in one click.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">
+            <span>🌊 Live Request Latency Waterfall <span class="badge b-green">REAL STAGES</span></span>
+            <button type="button" class="btn btn-ghost btn-xs" id="refreshWaterfallBtn">↻ Refresh</button>
+          </div>
+          <div class="flex gap-8 wrap mb-10" style="font-size:11px;">
+            <span><span class="badge b-purple">■</span> Hub</span>
+            <span><span class="badge b-cyan">■</span> Network</span>
+            <span><span class="badge b-amber">■</span> Agent</span>
+            <span><span class="badge b-green">■</span> Redis</span>
+          </div>
+          <div id="waterfallListBox" class="wf-list"><div class="muted" style="font-size:12.5px;">Send a command via SDK, Web CLI, or Run Doctor to visualize stage-by-stage latency.</div></div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-title">
-          Redis Slowlog (Slowest Commands)
+          Redis Slowlog (Command Names Only — Values Redacted)
           <button type="button" class="btn btn-ghost btn-xs" id="resetSlowlogBtn">Clear Slowlog</button>
         </div>
         <div style="overflow-x:auto;">
@@ -897,30 +977,96 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 6: LIVE AUDIT STREAM ==================== -->
+    <!-- ==================== TAB 6: LOGS, ERRORS & MONGODB RECORDS ==================== -->
     <section id="tab-logs" class="hidden">
+      <div class="grid grid-4 mb-14" id="mongoStatsBar">
+        <div class="card" style="padding:14px;">
+          <div class="card-title" style="margin-bottom:4px;">MongoDB Users &amp; Sessions</div>
+          <div class="kpi" style="font-size:22px;" id="mdbSessions">--</div>
+          <div class="kpi-sub" id="mdbUserMeta">Last login: --</div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <div class="card-title" style="margin-bottom:4px;">Stored DBs &amp; Tokens</div>
+          <div class="kpi" style="font-size:22px;" id="mdbDbsToks">--</div>
+          <div class="kpi-sub" id="mdbConfigsSub">Saved Configs: 0</div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <div class="card-title" style="margin-bottom:4px;">MongoDB Activity Logs</div>
+          <div class="kpi" style="font-size:22px;color:var(--cyan);" id="mdbAuditCount">0</div>
+          <div class="kpi-sub">90-day indexed audit trail</div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <div class="card-title" style="margin-bottom:4px;">MongoDB Error Logs</div>
+          <div class="kpi" style="font-size:22px;color:var(--red);" id="mdbErrCount">0</div>
+          <div class="kpi-sub">30-day persisted error tracker</div>
+        </div>
+      </div>
+
       <div class="card">
-        <div class="flex justify-between items-center wrap gap-8 mb-10">
-          <div class="chips" id="logCatChips">
-            <button type="button" class="chip active" data-logcat="ALL">ALL</button>
-            <button type="button" class="chip" data-logcat="WRITE_IN">WRITES</button>
-            <button type="button" class="chip" data-logcat="READ_OUT">READS</button>
-            <button type="button" class="chip" data-logcat="DELETE">DELETES</button>
-            <button type="button" class="chip" data-logcat="ERROR">ERRORS</button>
-            <button type="button" class="chip" data-logcat="THERMAL">THERMAL</button>
+        <div class="flex justify-between items-center wrap gap-8 mb-14">
+          <div class="chips" id="logSourceChips">
+            <button type="button" class="chip active" data-logsrc="db">🗄️ MongoDB Activity Logs</button>
+            <button type="button" class="chip" data-logsrc="errors">🐞 MongoDB Error Tracker</button>
+            <button type="button" class="chip" data-logsrc="sse">📡 Live Phone Stream (SSE)</button>
           </div>
           <div class="flex gap-6 wrap items-center">
-            <button type="button" class="btn btn-sm" id="toggleSseBtn">● Live Stream: ON</button>
+            <button type="button" class="btn btn-cyan btn-xs" id="refreshMongoLogsBtn">↻ Refresh MongoDB</button>
+            <button type="button" class="btn btn-danger btn-xs hidden" id="clearMongoErrorsBtn">🗑️ Clear Errors</button>
+            <button type="button" class="btn btn-sm hidden" id="toggleSseBtn">● Live Stream: ON</button>
             <button type="button" class="btn btn-ghost btn-xs" id="downloadLogsBtn">⬇ Download</button>
-            <button type="button" class="btn btn-ghost btn-xs" id="clearAuditBtn">Clear View</button>
+            <button type="button" class="btn btn-ghost btn-xs hidden" id="clearAuditBtn">Clear View</button>
           </div>
         </div>
 
-        <div class="flex gap-8 wrap items-center mb-10">
-          <input id="logSearchInput" placeholder="Filter audit stream (e.g. WRITE_IN, DB:0, ERROR, HTTP)..." style="flex:1;min-width:180px;" />
+        <!-- View A: MongoDB Persistent Activity Logs -->
+        <div id="logsDbPanel">
+          <div class="flex justify-between items-center wrap gap-8 mb-10">
+            <div class="chips" id="dbLogCatChips">
+              <button type="button" class="chip active" data-dbcat="ALL">ALL</button>
+              <button type="button" class="chip" data-dbcat="AUTH">AUTH</button>
+              <button type="button" class="chip" data-dbcat="SESSION">SESSION</button>
+              <button type="button" class="chip" data-dbcat="PASSWORD">PASSWORD</button>
+              <button type="button" class="chip" data-dbcat="TOKEN">TOKEN</button>
+              <button type="button" class="chip" data-dbcat="DB">DB</button>
+              <button type="button" class="chip" data-dbcat="DEVICE">DEVICE</button>
+              <button type="button" class="chip" data-dbcat="CONFIG">CONFIG</button>
+              <button type="button" class="chip" data-dbcat="CLI">CLI</button>
+            </div>
+            <input id="dbLogSearchInput" placeholder="Search MongoDB logs (user, IP, action, DB)..." style="width:280px;max-width:100%;" />
+          </div>
+          <div style="max-height:460px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Timestamp</th><th>Category</th><th>Action</th><th>Actor / IP</th><th>Details</th></tr></thead>
+              <tbody id="dbLogsTableBody"><tr><td colspan="5" class="muted">Loading MongoDB activity logs...</td></tr></tbody>
+            </table>
+          </div>
         </div>
 
-        <div class="cli-box" id="logsViewerBox" style="height:470px;font-size:12px;">Loading live audit logs from phone...</div>
+        <!-- View B: MongoDB Error Tracker -->
+        <div id="logsErrPanel" class="hidden">
+          <div style="max-height:460px;overflow-y:auto;">
+            <table>
+              <thead><tr><th>Timestamp</th><th>Source</th><th>Status</th><th>Path / IP</th><th>Error Message &amp; Correlation ID</th></tr></thead>
+              <tbody id="dbErrorsTableBody"><tr><td colspan="5" class="muted">No errors recorded in MongoDB.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- View C: Live Phone Audit Stream (SSE) -->
+        <div id="logsSsePanel" class="hidden">
+          <div class="flex justify-between items-center wrap gap-8 mb-10">
+            <div class="chips" id="logCatChips">
+              <button type="button" class="chip active" data-logcat="ALL">ALL</button>
+              <button type="button" class="chip" data-logcat="WRITE_IN">WRITES</button>
+              <button type="button" class="chip" data-logcat="READ_OUT">READS</button>
+              <button type="button" class="chip" data-logcat="DELETE">DELETES</button>
+              <button type="button" class="chip" data-logcat="ERROR">ERRORS</button>
+              <button type="button" class="chip" data-logcat="THERMAL">THERMAL</button>
+            </div>
+            <input id="logSearchInput" placeholder="Filter live stream (e.g. WRITE_IN, DB:0, HTTP)..." style="width:280px;max-width:100%;" />
+          </div>
+          <div class="cli-box" id="logsViewerBox" style="height:440px;font-size:12px;">Loading live audit logs from device...</div>
+        </div>
       </div>
     </section>
 
@@ -1094,16 +1240,44 @@
   </div>
 </div>
 
-<!-- One-Time Token Reveal Modal -->
+<!-- One-Time Unified REDRELAY_URI Reveal Modal -->
 <div id="revealTokenModal" class="modal-bg hidden">
-  <div class="modal">
+  <div class="modal modal-lg">
     <div class="modal-head">
-      <h3>Save Your Token Now</h3>
+      <h3>⚡ Your Single .env REDRELAY_URI (Shown Once)</h3>
       <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" data-modal="revealTokenModal">✕</button>
     </div>
-    <div class="alert alert-ok">For security, raw tokens are hashed in MongoDB and shown only once. Copy &amp; save it now!</div>
-    <div class="code-box mb-14" id="revealTokenBox"></div>
-    <button type="button" class="btn btn-block" data-action="copy-el" data-target="revealTokenBox">📋 Copy Token</button>
+    <div class="alert alert-ok">Zero .env hassle! Token, DB index, Hub host &amp; Node ID are all packed into ONE link. Paste it into your project's <strong>.env</strong> file — raw secrets are HMAC-hashed in MongoDB and shown only once.</div>
+
+    <div class="field">
+      <label>1. Paste This Single Line in Your Project's .env File</label>
+      <div class="code-box" id="revealEnvBox" style="color:#00e599;font-weight:700;"></div>
+    </div>
+    <div class="flex gap-8 mb-14 wrap">
+      <button type="button" class="btn" style="flex:2;" data-action="copy-el" data-target="revealEnvBox">📋 Copy .env Line (REDRELAY_URI=...)</button>
+      <button type="button" class="btn btn-cyan" style="flex:1;" data-action="copy-el" data-target="revealUriBox">Copy Raw URI</button>
+    </div>
+
+    <div class="field">
+      <label>2. Raw Unified Connection URI (redrelay://...)</label>
+      <div class="code-box" id="revealUriBox"></div>
+    </div>
+
+    <div class="field">
+      <label>3. Zero-Config Usage in Node.js (npm install redrelay-sdk)</label>
+      <div class="code-box" id="revealQuickCodeBox">const { RedRelayIORedis } = require("redrelay-sdk");
+// Automatically reads process.env.REDRELAY_URI (token + DB + node included!)
+const redis = new RedRelayIORedis();
+await redis.set("hello", "world", "EX", 3600);</div>
+    </div>
+
+    <div class="field" style="margin-bottom:0;">
+      <label>Raw Token (for cURL / HTTP Authorization header)</label>
+      <div class="endpoint-row" style="margin-bottom:0;">
+        <span class="endpoint-val" id="revealTokenBox"></span>
+        <button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="revealTokenBox">Copy Token</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1115,11 +1289,12 @@
       <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" data-modal="connectModal">✕</button>
     </div>
     <div class="chips mb-14" id="connLangChips">
-      <button type="button" class="chip active" data-snip="curl">cURL</button>
-      <button type="button" class="chip" data-snip="js">Node.js / Fetch</button>
+      <button type="button" class="chip active" data-snip="sdk">⚡ 1-Line SDK (.env)</button>
+      <button type="button" class="chip" data-snip="curl">cURL</button>
+      <button type="button" class="chip" data-snip="js">Node Fetch</button>
       <button type="button" class="chip" data-snip="py">Python</button>
       <button type="button" class="chip" data-snip="ws">WebSocket</button>
-      <button type="button" class="chip" data-snip="pipe">Pipeline Batch</button>
+      <button type="button" class="chip" data-snip="pipe">Pipeline</button>
     </div>
     <div class="code-box mb-10" id="connSnipBox" style="min-height:170px;"></div>
     <div class="flex justify-between items-center">
@@ -1224,7 +1399,7 @@
   </div>
 </div>
 
-<div id="toastStack" class="toast-stack"></div>
+<div id="toastStack" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -1253,7 +1428,7 @@ const state = {
   keyActionMode: "rename",
   confirmCallback: null,
   confirmRequiredWord: null,
-  pendingPairCode: new URLSearchParams(location.search).get("code") || null
+  pendingPairCode: (() => { const u = new URLSearchParams(location.search).get("code"); if (u) { try { sessionStorage.setItem("rr_pair_code", u); } catch {} return u; } try { return sessionStorage.getItem("rr_pair_code"); } catch { return null; } })()
 };
 
 const REDIS_CMDS = [
@@ -1339,8 +1514,14 @@ async function copyText(txt) {
 function openModal(id) { $(id).classList.remove("hidden"); }
 function closeModal(id) { $(id).classList.add("hidden"); }
 
-function revealTokenOnce(tokenStr) {
-  $("revealTokenBox").textContent = tokenStr;
+function revealTokenOnce(tokenStr, connectionUri, envLine) {
+  const n = getActiveNode();
+  const host = (n && n.httpBase) ? n.httpBase.replace(/^https?:\/\//i, "") : location.host;
+  const fallbackUri = "redrelay://" + encodeURIComponent(String(tokenStr || "")) + "@" + host + "/0" + (n ? ("?node=" + encodeURIComponent(n.nodeId)) : "");
+  const uri = connectionUri || fallbackUri;
+  $("revealUriBox").textContent = uri;
+  $("revealEnvBox").textContent = envLine || ("REDRELAY_URI=" + uri);
+  $("revealTokenBox").textContent = tokenStr || "";
   openModal("revealTokenModal");
 }
 
@@ -1478,56 +1659,89 @@ $("logoutBtn").addEventListener("click", async () => {
   showAuth();
 });
 
-async function showPairScreen(code) {
-  $("authView").classList.add("hidden");
-  $("consoleView").classList.add("hidden");
+function clearPendingPairCode() {
+  state.pendingPairCode = null;
+  try { sessionStorage.removeItem("rr_pair_code"); } catch {}
+  try { history.replaceState({}, "", "/"); } catch {}
+}
+
+async function showPairPopup(code) {
   $("pairView").classList.remove("hidden");
   $("pairCodeBadge").textContent = code;
   $("pairMsg").innerHTML = "";
+  $("pairApproveBtn").disabled = false;
+  $("pairApproveBtn").textContent = "✅ Add & Connect";
+  $("pairSpecsBox").innerHTML = '<div class="muted" style="font-size:13px;">Loading device details from Termux...</div>';
+
   try {
     const d = await api("/api/pair/details/" + encodeURIComponent(code));
     const p = d.profile || {};
     const hw = d.initialTelemetry || {};
     $("pairNodeName").value = d.deviceName || p.deviceName || "Android Node";
     $("pairSpecsBox").innerHTML =
-      '<div class="spec-row"><span class="muted">Device Model</span><strong>' + esc(d.deviceName) + "</strong></div>" +
-      '<div class="spec-row"><span class="muted">Android / SoC</span><strong class="mono">Android ' + esc(p.androidVersion || "?") + " · " + esc(p.soc || "?") + "</strong></div>" +
+      '<div class="spec-row"><span class="muted">Device Model</span><strong>' + esc(d.deviceName || p.deviceName || "Android") + "</strong></div>" +
+      '<div class="spec-row"><span class="muted">Brand / Model</span><strong class="mono">' + esc((p.brand || "?") + " · " + (p.model || "?")) + "</strong></div>" +
+      '<div class="spec-row"><span class="muted">OS / Processor</span><strong class="mono">' + esc(p.platformType === "pc" ? ("💻 " + (p.osLabel || "PC") + " · " + (p.soc || "?")) : ("📱 Android " + (p.androidVersion || "?") + " · " + (p.soc || "?"))) + "</strong></div>" +
       '<div class="spec-row"><span class="muted">RAM / CPU</span><strong class="mono">' + esc(p.totalRamMb || "?") + " MB · " + esc(p.cpuCores || "?") + " cores</strong></div>" +
-      '<div class="spec-row"><span class="muted">Battery</span><strong class="mono">' + (hw.battery && hw.battery.percentage !== null ? hw.battery.percentage + "%" : "N/A") + "</strong></div>" +
+      '<div class="spec-row"><span class="muted">Battery</span><strong class="mono">' + (hw.battery && hw.battery.percentage !== null ? hw.battery.percentage + "%" + (hw.battery.charging ? " ⚡" : "") : "N/A") + "</strong></div>" +
       '<div class="spec-row"><span class="muted">Network</span><strong class="mono">' + esc((hw.network && hw.network.operator) || "?") + " (" + esc((hw.network && hw.network.transport) || "?") + ")</strong></div>";
 
     $("pairApproveBtn").onclick = async () => {
       $("pairApproveBtn").disabled = true;
+      $("pairApproveBtn").textContent = "⏳ Connecting...";
       try {
         const res = await api("/api/pair/approve", {
           method: "POST",
           body: { pairCode: code, nodeName: $("pairNodeName").value.trim(), redisPassword: $("pairRedisPass").value.trim() }
         });
-        $("pairMsg").innerHTML = '<div class="alert alert-ok">✅ Approved! Phone is connecting automatically...</div>';
-        history.replaceState({}, "", "/");
-        state.pendingPairCode = null;
-        setTimeout(() => showConsole(res.nodeId), 1400);
+        clearPendingPairCode();
+        $("pairMsg").innerHTML = '<div class="alert alert-ok">✅ Saved to database! Waiting for Termux to auto-connect live WSS uplink...</div>';
+
+        // Wait up to 15s for Termux to pick up credentials & establish WSS uplink
+        let isLive = false;
+        for (let i = 0; i < 10; i++) {
+          await new Promise((r) => setTimeout(r, 1500));
+          await loadNodes(res.nodeId);
+          const linked = state.nodes.find((x) => x.nodeId === res.nodeId);
+          if (linked && linked.online) { isLive = true; break; }
+        }
+        $("pairView").classList.add("hidden");
+        selectActiveNode(res.nodeId);
+        switchTab("overview");
+        toast(isLive ? ("🎉 " + res.nodeName + " connected & LIVE!") : ("✅ " + res.nodeName + " approved — connecting in background!"));
       } catch (err) {
         $("pairMsg").innerHTML = '<div class="alert alert-err">' + esc(err.message) + "</div>";
         $("pairApproveBtn").disabled = false;
+        $("pairApproveBtn").textContent = "✅ Add & Connect";
       }
     };
 
     $("pairLaterBtn").onclick = async () => {
       await api("/api/pair/defer", { method: "POST", body: { pairCode: code } }).catch(() => {});
-      history.replaceState({}, "", "/");
-      state.pendingPairCode = null;
-      showConsole();
+      clearPendingPairCode();
+      $("pairView").classList.add("hidden");
+      toast("Pairing deferred — run 'redrelay link' on Termux anytime.");
+    };
+
+    $("pairRejectBtn").onclick = async () => {
+      await api("/api/pair/reject", { method: "POST", body: { pairCode: code } }).catch(() => {});
+      clearPendingPairCode();
+      $("pairView").classList.add("hidden");
+      toast("Device pairing request rejected.");
     };
   } catch (err) {
     $("pairMsg").innerHTML = '<div class="alert alert-err">' + esc(err.message) + "</div>";
     $("pairApproveBtn").disabled = true;
+    $("pairLaterBtn").onclick = () => { clearPendingPairCode(); $("pairView").classList.add("hidden"); };
+    $("pairRejectBtn").onclick = () => { clearPendingPairCode(); $("pairView").classList.add("hidden"); };
   }
 }
 
-function routeAfterAuth() {
-  if (state.pendingPairCode) return showPairScreen(state.pendingPairCode);
-  return showConsole();
+async function routeAfterAuth() {
+  await showConsole();
+  if (state.pendingPairCode) {
+    showPairPopup(state.pendingPairCode);
+  }
 }
 
 async function showConsole(selectNodeId) {
@@ -1675,11 +1889,60 @@ async function adminOp(op, payload) {
 // ==============================================================================
 // NAVIGATION, TOPBAR & COMMAND PALETTE
 // ==============================================================================
+const NAV_GROUPS = {
+  overview: [
+    { tab: "overview", label: "⚡ Live Monitor & Doctor" },
+    { tab: "perf", label: "📈 Latency & E2E Probe" }
+  ],
+  data: [
+    { tab: "browser", label: "🔍 Data Browser" },
+    { tab: "cli", label: "💻 Web CLI & Batch" }
+  ],
+  connect: [
+    { tab: "dbs", label: "🔑 URIs & Databases (0–31)" },
+    { tab: "apps", label: "🔌 Connected Apps" }
+  ],
+  reliability: [
+    { tab: "alerts", label: "🚨 Alert Center" },
+    { tab: "backups", label: "💾 Backup & Restore" },
+    { tab: "logs", label: "🗄️ MongoDB Logs & Errors" }
+  ],
+  devices: [],
+  settings: []
+};
+
+function findGroupForTab(tab) {
+  if (tab === "overview" || tab === "perf") return "overview";
+  if (tab === "browser" || tab === "cli") return "data";
+  if (tab === "dbs" || tab === "apps") return "connect";
+  if (tab === "alerts" || tab === "backups" || tab === "logs") return "reliability";
+  if (tab === "devices") return "devices";
+  return "settings";
+}
+
+function renderGroupSubnav(activeTab) {
+  const grp = findGroupForTab(activeTab);
+  const items = NAV_GROUPS[grp] || [];
+  const bar = $("groupSubnav");
+  if (!bar) return;
+  if (!items.length) { bar.classList.add("hidden"); return; }
+  bar.classList.remove("hidden");
+  bar.innerHTML = items.map((it) =>
+    '<button type="button" role="tab" aria-selected="' + (it.tab === activeTab ? "true" : "false") + '" class="chip ' + (it.tab === activeTab ? "active" : "") + '" data-action="subnav-tab" data-tab="' + it.tab + '">' + it.label + "</button>"
+  ).join("");
+}
+
 function switchTab(tab) {
   state.tab = tab;
-  document.querySelectorAll("#navMenu button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  const grp = findGroupForTab(tab);
+  document.querySelectorAll("#navMenu button").forEach((b) => {
+    const isAct = b.dataset.group === grp;
+    b.classList.toggle("active", isAct);
+    b.setAttribute("aria-selected", isAct ? "true" : "false");
+  });
+  renderGroupSubnav(tab);
   $("pageTitle").textContent = TITLES[tab] || "Console";
-  Object.keys(TITLES).forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== tab));
+  Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
   $("sidebar").classList.remove("open");
   loadTab(tab);
 }
@@ -1879,6 +2142,8 @@ function renderTopbarAndViews() {
   $("hwNet").textContent = (net.operator || "Unknown") + " (" + (net.transport || "--") + ") ↓" + fmtBytes(spd.downloadBps) + "/s";
   $("hwDataToday").textContent = fmtBytes(dat.termuxAgentTotalBytes || 0);
 
+  const epHost = String(n.httpBase || location.origin).replace(/^https?:\/\//i, "");
+  if ($("epUri")) $("epUri").textContent = "redrelay://<YOUR_JRT_TOKEN>@" + epHost + "/0?node=" + n.nodeId + "&app=myapp";
   $("epHttps").textContent = n.httpBase + "/db/0";
   $("epWss").textContent = n.wsBase + "/db/0?app=ecom";
 
@@ -1919,7 +2184,7 @@ function renderTopbarAndViews() {
   $("dDeviceData").textContent = "Total Device Net Today: " + fmtBytes(dat.deviceTotalBytes || 0);
   $("dDataDate").textContent = "IST Date: " + (dat.date || "--");
 
-  $("dModelOs").textContent = (n.profile.deviceName || "Android") + " · Android " + (n.profile.androidVersion || "?");
+  $("dModelOs").textContent = n.profile.platformType === "pc" ? ("💻 " + (n.profile.deviceName || "PC") + " · " + (n.profile.osLabel || "Desktop")) : ("📱 " + (n.profile.deviceName || "Android") + " · Android " + (n.profile.androidVersion || "?"));
   $("dSocArch").textContent = (n.profile.soc || "?") + " (" + (n.profile.arch || "?") + ")";
   $("dRam").textContent = mem.totalMb ? (mem.usedMb + " / " + mem.totalMb + " MB (" + mem.usedPct + "%)") : "N/A";
   $("dStorage").textContent = sto.totalGb ? (sto.usedGb + " / " + sto.totalGb + " GB (" + sto.usedPct + "%)") : "N/A";
@@ -2061,7 +2326,8 @@ function renderDbsGrid() {
             '<button type="button" class="btn btn-danger btn-xs" data-action="del-proj" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '">✕</button>' +
           "</div>" +
         "</div>" +
-        '<div class="mono muted" style="font-size:11px;margin-top:4px;">DBs: [' + p.allowedDbs.join(",") + "] · " + esc(p.tokenPrefix) + "</div>" +
+        '<div class="mono muted" style="font-size:11px;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(p.uriHint || p.tokenPrefix) + '">URI: ' + esc(p.uriHint || p.tokenPrefix) + "</div>" +
+        '<div class="mono muted" style="font-size:10.5px;margin-top:2px;">DBs: [' + p.allowedDbs.join(",") + "] · Hits: " + (p.usageCount || 0) + (p.lastUsedAt ? (" · Last: " + new Date(p.lastUsedAt).toLocaleTimeString()) : "") + "</div>" +
       "</div>"
     ).join("");
 
@@ -2137,7 +2403,7 @@ $("newDbForm").addEventListener("submit", async (e) => {
     if (n && res.dbMeta) { n.dbMeta = res.dbMeta; populateDbSelects(n.dbMeta); }
     closeModal("newDbModal");
     toast("DB " + res.db + " saved!");
-    if (res.rawToken) revealTokenOnce(res.rawToken);
+    if (res.rawToken) revealTokenOnce(res.rawToken, res.connectionUri, res.envLine);
     loadDbsAndTokens();
   } catch (err) { toast(err.message, true); }
 });
@@ -2158,7 +2424,7 @@ $("newTokenForm").addEventListener("submit", async (e) => {
     });
     closeModal("newTokenModal");
     toast("Token saved for " + res.token.name + "!");
-    revealTokenOnce(res.rawToken);
+    revealTokenOnce(res.rawToken, res.connectionUri, res.envLine);
     loadDbsAndTokens();
   } catch (err) { toast(err.message, true); }
 });
@@ -2172,16 +2438,19 @@ function openConnectModal(dbNum) {
   const tok = "<YOUR_JRT_TOKEN_OR_REDIS_PASSWORD>";
 
   $("connModalTitle").textContent = "Connect to DB " + dbNum + " — " + m.name;
-  $("connTokNote").textContent = "Works drop-in with your jrt_ token OR Master REDIS_PASSWORD (no URL change ever!)";
+  const hostOnly = String(base || location.origin).replace(/^https?:\/\//i, "");
+  const singleUri = "redrelay://" + tok + "@" + hostOnly + "/" + dbNum + "?node=" + n.nodeId + "&app=" + encodeURIComponent(m.name.toLowerCase().replace(/[^a-z0-9_-]/g, "_"));
+  $("connTokNote").textContent = "Single .env variable REDRELAY_URI carries your token, DB #" + dbNum + ", Hub host & Node ID!";
   state.connSnips = {
+    sdk: '# 1. Put ONLY this one line in your .env file:\nREDRELAY_URI=' + singleUri + '\n\n// 2. npm install redrelay-sdk  ->  Zero-config Node.js code:\nconst { RedRelayIORedis } = require("redrelay-sdk");\nconst redis = new RedRelayIORedis(); // auto-reads process.env.REDRELAY_URI\n\nawait redis.set("hello", "redrelay", "EX", 3600);\nconsole.log(await redis.get("hello"));',
     curl: 'curl -X POST "' + base + "/db/" + dbNum + '" \\\n  -H "Authorization: Bearer ' + tok + '" \\\n  -H "Content-Type: application/json" \\\n  -d \'["SET","hello","redrelay","EX","3600"]\'',
     js: 'const res = await fetch("' + base + "/db/" + dbNum + '", {\n  method: "POST",\n  headers: {\n    "Authorization": "Bearer ' + tok + '",\n    "Content-Type": "application/json"\n  },\n  body: JSON.stringify(["GET", "hello"])\n});\nconst data = await res.json();\nconsole.log(data);',
     py: 'import requests\n\nres = requests.post(\n    "' + base + "/db/" + dbNum + '",\n    headers={"Authorization": "Bearer ' + tok + '"},\n    json=["SET", "hello", "from-python"]\n)\nprint(res.json())',
     ws: '// WebSocket Ultra-Low-Latency Pipe (Node.js ws)\nimport WebSocket from "ws";\nconst ws = new WebSocket("' + wsBase + "/db/" + dbNum + '?app=ecom", {\n  headers: { Authorization: "Bearer ' + tok + '" }\n});\nws.on("open", () => {\n  ws.send(JSON.stringify({ id: 1, cmd: ["GET", "hello"] }));\n});\nws.on("message", (d) => console.log(JSON.parse(d)));',
     pipe: '// Atomic Pipeline (up to 100 commands in 1 round-trip)\nawait fetch("' + base + "/db/" + dbNum + '/pipeline", {\n  method: "POST",\n  headers: {\n    "Authorization": "Bearer ' + tok + '",\n    "Content-Type": "application/json"\n  },\n  body: JSON.stringify([\n    ["SET", "user:1", "Jack"],\n    ["INCR", "hits"],\n    ["GET", "user:1"]\n  ])\n});'
   };
-  document.querySelectorAll("#connLangChips .chip").forEach((c) => c.classList.toggle("active", c.dataset.snip === "curl"));
-  $("connSnipBox").textContent = state.connSnips.curl;
+  document.querySelectorAll("#connLangChips .chip").forEach((c) => c.classList.toggle("active", c.dataset.snip === "sdk"));
+  $("connSnipBox").textContent = state.connSnips.sdk;
   openModal("connectModal");
 }
 
@@ -2712,7 +2981,8 @@ $("saveMasterPassBtn").addEventListener("click", async () => {
     $("setMasterPassIn").value = "";
     $("mpHint").textContent = r.hint;
     $("masterPassOut").classList.remove("hidden");
-    $("masterPassOut").textContent = "ACTIVE REDIS_PASSWORD (Shown once):\n" + r.redisPassword;
+    $("masterPassOut").textContent = "SINGLE .env LINE (Shown once):\n" + (r.envLine || ("REDRELAY_URI=" + r.connectionUri)) + "\n\nRAW MASTER PASSWORD:\n" + r.redisPassword;
+    if (r.connectionUri) revealTokenOnce(r.redisPassword, r.connectionUri, r.envLine);
     const n = getActiveNode();
     if (n) n.masterPasswordHint = r.hint;
     toast("Master REDIS_PASSWORD saved!");
@@ -2832,7 +3102,7 @@ document.addEventListener("click", async (e) => {
         try {
           const r = await api("/api/nodes/" + encodeURIComponent(state.activeNodeId) + "/tokens/" + encodeURIComponent(id) + "/rotate", { method: "POST" });
           toast("Token rotated!");
-          revealTokenOnce(r.rawToken);
+          revealTokenOnce(r.rawToken, r.connectionUri, r.envLine);
           loadDbsAndTokens();
         } catch (err) { toast(err.message, true); }
       }
@@ -3180,6 +3450,272 @@ document.addEventListener("click", async (e) => {
     });
   }
 });
+
+
+// ==============================================================================
+// v2.7.0 MONGODB PERSISTENT RECORDS, ACTIVITY LOGS, ERROR TRACKER & QUICK URI
+// ==============================================================================
+state.logSource = "db";
+state.dbLogCat = "ALL";
+state.dbLogsCache = [];
+state.dbErrorsCache = [];
+
+if ($("quickGenUriBtn")) {
+  $("quickGenUriBtn").addEventListener("click", () => {
+    $("newTokenForm").reset();
+    $("ntDbs").value = "0";
+    openModal("newTokenModal");
+  });
+}
+
+async function loadMongoDbOverview() {
+  try {
+    const r = await api("/api/db-overview");
+    const c = r.counts || {};
+    if ($("mdbSessions")) $("mdbSessions").textContent = (c.activeSessions || 0) + " active";
+    if ($("mdbUserMeta")) $("mdbUserMeta").textContent = "Logins: " + ((r.user && r.user.loginCount) || 1) + " · Last: " + (r.user && r.user.lastLoginAt ? new Date(r.user.lastLoginAt).toLocaleString() : "Now");
+    if ($("mdbDbsToks")) $("mdbDbsToks").textContent = (c.databases || 0) + " DBs · " + (c.tokens || 0) + " URIs";
+    if ($("mdbConfigsSub")) $("mdbConfigsSub").textContent = "Saved Configs: " + (c.configs || 0) + " · Nodes: " + (c.nodes || 0);
+    if ($("mdbAuditCount")) $("mdbAuditCount").textContent = Number(c.auditLogs || 0).toLocaleString();
+    if ($("mdbErrCount")) $("mdbErrCount").textContent = Number(c.errorLogs || 0).toLocaleString();
+  } catch {}
+}
+
+async function loadMongoAuditLogs() {
+  try {
+    const q = $("dbLogSearchInput") ? $("dbLogSearchInput").value.trim() : "";
+    const params = new URLSearchParams({ category: state.dbLogCat, limit: "100" });
+    if (q) params.set("q", q);
+    const r = await api("/api/logs/db?" + params.toString());
+    state.dbLogsCache = r.logs || [];
+    renderMongoAuditLogs();
+  } catch (e) {
+    if ($("dbLogsTableBody")) $("dbLogsTableBody").innerHTML = '<tr><td colspan="5" class="muted">Failed to load MongoDB logs: ' + esc(e.message) + "</td></tr>";
+  }
+}
+
+function renderMongoAuditLogs() {
+  const tb = $("dbLogsTableBody");
+  if (!tb) return;
+  if (!state.dbLogsCache.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="muted">No MongoDB activity records match this filter.</td></tr>';
+    return;
+  }
+  tb.innerHTML = state.dbLogsCache.map((l) => {
+    const badgeCls = l.level === "error" ? "b-red" : l.level === "warn" ? "b-amber" : l.category === "TOKEN" || l.category === "PASSWORD" ? "b-purple" : "b-cyan";
+    return "<tr>" +
+      '<td class="mono" style="white-space:nowrap;">' + esc(new Date(l.timestamp).toLocaleString()) + "</td>" +
+      '<td><span class="badge ' + badgeCls + '">' + esc(l.category) + "</span></td>" +
+      '<td class="mono">' + esc(l.action) + "</td>" +
+      '<td class="mono muted">' + esc(l.actor || "system") + (l.ip ? (" · " + esc(l.ip)) : "") + "</td>" +
+      '<td style="word-break:break-word;">' + esc(l.message) + "</td>" +
+    "</tr>";
+  }).join("");
+}
+
+async function loadMongoErrorLogs() {
+  try {
+    const r = await api("/api/errors?limit=100");
+    state.dbErrorsCache = r.errors || [];
+    const tb = $("dbErrorsTableBody");
+    if (!tb) return;
+    if (!state.dbErrorsCache.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="muted">Zero errors recorded in MongoDB! System is healthy.</td></tr>';
+      return;
+    }
+    tb.innerHTML = state.dbErrorsCache.map((e) =>
+      "<tr>" +
+        '<td class="mono" style="white-space:nowrap;">' + esc(new Date(e.timestamp).toLocaleString()) + "</td>" +
+        '<td><span class="badge b-amber">' + esc(String(e.source || "hub").toUpperCase()) + "</span></td>" +
+        '<td><span class="badge b-red">' + esc(e.statusCode) + "</span></td>" +
+        '<td class="mono muted">' + esc((e.method ? (e.method + " ") : "") + (e.path || "-")) + (e.ip ? (" · " + esc(e.ip)) : "") + "</td>" +
+        '<td style="word-break:break-word;"><div>' + esc(e.message) + '</div><div class="mono muted" style="font-size:10.5px;">' + esc(e.code || "") + (e.correlationId ? (" · " + esc(e.correlationId)) : "") + "</div></td>" +
+      "</tr>"
+    ).join("");
+  } catch (e) {
+    if ($("dbErrorsTableBody")) $("dbErrorsTableBody").innerHTML = '<tr><td colspan="5" class="muted">Failed to load errors: ' + esc(e.message) + "</td></tr>";
+  }
+}
+
+function switchLogSource(src) {
+  state.logSource = src;
+  document.querySelectorAll("#logSourceChips .chip").forEach((c) => c.classList.toggle("active", c.dataset.logsrc === src));
+  if ($("logsDbPanel")) $("logsDbPanel").classList.toggle("hidden", src !== "db");
+  if ($("logsErrPanel")) $("logsErrPanel").classList.toggle("hidden", src !== "errors");
+  if ($("logsSsePanel")) $("logsSsePanel").classList.toggle("hidden", src !== "sse");
+  if ($("clearMongoErrorsBtn")) $("clearMongoErrorsBtn").classList.toggle("hidden", src !== "errors");
+  if ($("toggleSseBtn")) $("toggleSseBtn").classList.toggle("hidden", src !== "sse");
+  if ($("clearAuditBtn")) $("clearAuditBtn").classList.toggle("hidden", src !== "sse");
+  if (src === "db") loadMongoAuditLogs();
+  else if (src === "errors") loadMongoErrorLogs();
+  else _origLoadLogs();
+}
+
+document.querySelectorAll("#logSourceChips .chip").forEach((c) => {
+  c.addEventListener("click", () => switchLogSource(c.dataset.logsrc));
+});
+document.querySelectorAll("#dbLogCatChips .chip").forEach((c) => {
+  c.addEventListener("click", () => {
+    document.querySelectorAll("#dbLogCatChips .chip").forEach((x) => x.classList.remove("active"));
+    c.classList.add("active");
+    state.dbLogCat = c.dataset.dbcat;
+    loadMongoAuditLogs();
+  });
+});
+if ($("dbLogSearchInput")) $("dbLogSearchInput").addEventListener("input", () => loadMongoAuditLogs());
+if ($("refreshMongoLogsBtn")) $("refreshMongoLogsBtn").addEventListener("click", () => { loadMongoDbOverview(); switchLogSource(state.logSource); toast("MongoDB records refreshed!"); });
+if ($("clearMongoErrorsBtn")) $("clearMongoErrorsBtn").addEventListener("click", () => {
+  askConfirm({
+    title: "Clear MongoDB Error Logs?",
+    message: "Deletes stored error records for your account from MongoDB.",
+    btnText: "Clear Errors",
+    onConfirm: async () => {
+      try { await api("/api/errors", { method: "DELETE" }); toast("MongoDB error logs cleared!"); loadMongoDbOverview(); loadMongoErrorLogs(); }
+      catch (e) { toast(e.message, true); }
+    }
+  });
+});
+
+const _origLoadLogs = loadLogs;
+loadLogs = async function () {
+  await loadMongoDbOverview();
+  switchLogSource(state.logSource || "db");
+};
+
+
+// ==============================================================================
+// v3.0.0 UI/UX OVERHAUL: SUBNAV, ONBOARDING, DOCTOR, WATERFALL, COLD-START & RAF THROTTLE
+// ==============================================================================
+document.addEventListener("click", (e) => {
+  const sub = e.target.closest('[data-action="subnav-tab"]');
+  if (sub && sub.dataset.tab) switchTab(sub.dataset.tab);
+});
+
+// RAF-throttled telemetry rendering so SSE bursts never jank mobile browsers
+let _rafPending = false;
+const _v27RenderTopbar = renderTopbarAndViews;
+renderTopbarAndViews = function () {
+  if (_rafPending) return;
+  _rafPending = true;
+  requestAnimationFrame(() => {
+    _rafPending = false;
+    _v27RenderTopbar();
+    renderOnboardingChecklist();
+    const active = getActiveNode();
+    if (active && active.latency && Array.isArray(active.latency.waterfalls)) {
+      renderLatencyWaterfall(active.latency.waterfalls);
+    }
+  });
+};
+
+function renderOnboardingChecklist() {
+  const card = $("onboardingCard");
+  if (!card) return;
+  try { if (localStorage.getItem("rr_onb_hidden") === "1") { card.classList.add("hidden"); return; } } catch {}
+  const active = getActiveNode();
+  const hasNode = state.nodes.length > 0;
+  const isOnline = Boolean(active && active.online);
+  const hasToken = (state.tokens && state.tokens.length > 0) || Boolean(active && active.activeAppConnections > 0);
+  const hasTraffic = Boolean(active && active.latency && active.latency.totalRequests > 0);
+  const steps = [
+    { done: hasNode, title: "1. Link Android Phone or PC", desc: hasNode ? ("Linked: " + active.nodeName) : "Run: npm install -g redrelay", btn: hasNode ? null : { label: "Guide", fn: "openModal('linkGuideModal')" } },
+    { done: isOnline, title: "2. Edge Node Online (WSS Uplink)", desc: isOnline ? "Live & Connected" : "Start agent: redrelay start", btn: null },
+    { done: hasToken, title: "3. Generate Single REDRELAY_URI", desc: "Create a scoped token for .env", btn: hasToken ? null : { label: "+ Create URI", fn: "$('quickGenUriBtn').click()" } },
+    { done: hasTraffic, title: "4. Verify Live Redis Traffic", desc: hasTraffic ? (active.latency.totalRequests + " commands relayed") : "Run Connection Doctor or send a command", btn: hasTraffic ? null : { label: "Run Doctor", fn: "$('runDoctorBtn').click()" } }
+  ];
+  const doneCount = steps.filter((s) => s.done).length;
+  if (doneCount === 4) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  $("onbPctBadge").textContent = doneCount + "/4";
+  $("onbStepsList").innerHTML = steps.map((s) =>
+    '<div class="step-item ' + (s.done ? "done" : "") + '">' +
+      '<div><strong>' + (s.done ? "✅ " : "○ ") + esc(s.title) + '</strong><div class="muted" style="font-size:12px;">' + esc(s.desc) + "</div></div>" +
+      (s.btn ? '<button type="button" class="btn btn-cyan btn-xs" onclick="' + s.btn.fn + '">' + esc(s.btn.label) + "</button>" : '<span class="badge ' + (s.done ? "b-green" : "b-amber") + '">' + (s.done ? "DONE" : "NEXT") + "</span>") +
+    "</div>"
+  ).join("");
+}
+
+if ($("dismissOnbBtn")) {
+  $("dismissOnbBtn").addEventListener("click", () => {
+    try { localStorage.setItem("rr_onb_hidden", "1"); } catch {}
+    $("onboardingCard").classList.add("hidden");
+  });
+}
+
+function renderLatencyWaterfall(samples) {
+  const box = $("waterfallListBox");
+  if (!box) return;
+  if (!Array.isArray(samples) || !samples.length) {
+    box.innerHTML = '<div class="muted" style="font-size:12.5px;">No recent requests yet — click <strong>Run Doctor</strong> or run a CLI command.</div>';
+    return;
+  }
+  box.innerHTML = samples.slice(0, 5).map((s) => {
+    const total = Math.max(0.5, Number(s.hub_agent_rtt_ms || 0));
+    const hub = Number(s.hub_processing_ms || 0);
+    const red = Number(s.redis_ms || 0);
+    const ag = Math.max(0, Number(s.agent_processing_ms || 0) - red);
+    const net = Math.max(0, total - hub - ag - red);
+    const pHub = Math.max(3, Math.round((hub / total) * 100));
+    const pNet = Math.max(5, Math.round((net / total) * 100));
+    const pAg = Math.max(2, Math.round((ag / total) * 100));
+    const pRed = Math.max(3, 100 - pHub - pNet - pAg);
+    return '<div class="wf-row">' +
+      '<div class="flex justify-between items-center mono" style="font-size:11.5px;">' +
+        '<span><span class="badge ' + (s.ok ? "b-green" : "b-red") + '">' + esc(s.opType) + '</span> ' + (s.fromCache ? '<span class="badge b-cyan">FAST CACHE</span>' : "") + '</span>' +
+        '<strong>' + total.toFixed(1) + 'ms</strong>' +
+      '</div>' +
+      '<div class="wf-track">' +
+        '<div class="wf-seg-hub" style="width:' + pHub + '%" title="Hub: ' + hub + 'ms"></div>' +
+        '<div class="wf-seg-net" style="width:' + pNet + '%" title="Network: ' + net.toFixed(1) + 'ms"></div>' +
+        '<div class="wf-seg-ag" style="width:' + pAg + '%" title="Agent: ' + ag.toFixed(1) + 'ms"></div>' +
+        '<div class="wf-seg-red" style="width:' + pRed + '%" title="Redis: ' + red + 'ms"></div>' +
+      '</div>' +
+      '<div class="muted mono" style="font-size:10.5px;margin-top:4px;">Hub ' + hub.toFixed(1) + 'ms · Net ' + net.toFixed(1) + 'ms · Agent ' + ag.toFixed(1) + 'ms · Redis ' + red.toFixed(1) + 'ms</div>' +
+    '</div>';
+  }).join("");
+}
+
+async function runConnectionDoctor() {
+  if (!state.activeNodeId) return toast("Select or link a node first", true);
+  const btn = $("runDoctorBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Checking..."; }
+  try {
+    const r = await api("/api/nodes/" + encodeURIComponent(state.activeNodeId) + "/doctor", { method: "POST" });
+    if ($("docScoreBadge")) {
+      $("docScoreBadge").textContent = r.score + "% HEALTH";
+      $("docScoreBadge").className = "badge " + (r.score >= 85 ? "b-green" : r.score >= 60 ? "b-amber" : "b-red");
+    }
+    const checksHtml = (r.checks || []).map((c) =>
+      '<div class="spec-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono" style="color:' + (c.ok ? "var(--green)" : "var(--amber)") + ';">' + esc(c.detail) + "</strong></div>"
+    ).join("");
+    const fixHtml = (r.fixes && r.fixes.length)
+      ? '<div class="alert alert-info mt-8" style="margin-bottom:0;font-size:12px;"><strong>Recommended Fixes:</strong><br/>' + r.fixes.map((f) => "• " + esc(f)).join("<br/>") + "</div>"
+      : '<div class="alert alert-ok mt-8" style="margin-bottom:0;font-size:12px;">All checks passed — your edge Redis node is healthy!</div>';
+    $("doctorChecksBox").innerHTML = checksHtml + fixHtml;
+    if (r.latency && r.latency.waterfalls) renderLatencyWaterfall(r.latency.waterfalls);
+  } catch (e) {
+    $("doctorChecksBox").innerHTML = '<div class="alert alert-err">' + esc(e.message) + "</div>";
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "⚡ Run Doctor"; }
+  }
+}
+
+if ($("runDoctorBtn")) $("runDoctorBtn").addEventListener("click", runConnectionDoctor);
+if ($("refreshWaterfallBtn")) $("refreshWaterfallBtn").addEventListener("click", async () => {
+  if (!state.activeNodeId) return;
+  try {
+    const r = await api("/api/nodes/" + encodeURIComponent(state.activeNodeId) + "/performance");
+    renderLatencyWaterfall((r.latency && r.latency.waterfalls) || []);
+  } catch {}
+});
+
+// Honest Hub Cold-Start Detector during initial boot
+const _origInit = init;
+init = async function () {
+  const wakeTimer = setTimeout(() => { if ($("hubWakeBanner")) $("hubWakeBanner").classList.remove("hidden"); }, 2200);
+  try { await _origInit(); }
+  finally { clearTimeout(wakeTimer); if ($("hubWakeBanner")) $("hubWakeBanner").classList.add("hidden"); }
+};
 
 init();
 </script>

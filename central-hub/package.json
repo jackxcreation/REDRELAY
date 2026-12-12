@@ -1,6 +1,6 @@
 {
   "name": "redrelay-central-hub",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "description": "Hardened Multi-tenant Render Cloud Hub & Reverse WebSocket Relay for RedRelay Edge Nodes",
   "main": "src/server.js",
   "scripts": {

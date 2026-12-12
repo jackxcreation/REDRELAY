@@ -4,33 +4,43 @@ const mongoose = require("mongoose");
 const { Schema } = mongoose;
 
 const UserSchema = new Schema({
-  username: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
-  email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
+  username: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   passwordSalt: { type: String, required: true },
   passwordHash: { type: String, required: true },
-  createdAt: { type: Date, default: Date.now }
-});
+  role: { type: String, enum: ["user", "admin"], default: "user" },
+  loginCount: { type: Number, default: 0 },
+  lastLoginAt: { type: Date, default: null },
+  lastLoginIp: { type: String, default: "" },
+  passwordUpdatedAt: { type: Date, default: Date.now },
+  preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
+}, { timestamps: true });
 
 const SessionSchema = new Schema({
-  tokenHash: { type: String, required: true, unique: true, index: true },
+  tokenHash: { type: String, required: true, unique: true },
   userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   ip: { type: String, default: "" },
   userAgent: { type: String, default: "" },
-  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
-  createdAt: { type: Date, default: Date.now }
-});
+  status: { type: String, enum: ["active", "revoked"], default: "active" },
+  lastActiveAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
 
 const NodeSchema = new Schema({
-  nodeId: { type: String, required: true, unique: true, index: true },
+  nodeId: { type: String, required: true, unique: true },
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   deviceId: { type: String, required: true, index: true },
   nodeName: { type: String, required: true },
   nodeSecretHash: { type: String, required: true },
-  masterPasswordHash: { type: String, unique: true, sparse: true, index: true },
+  masterPasswordHash: { type: String, unique: true, sparse: true },
   masterPasswordHint: { type: String, default: "" },
   dbMeta: {
     type: Schema.Types.Mixed,
     default: () => ({ "0": { name: "Default Primary", desc: "Main Redis database", color: "#00e599" } })
+  },
+  configSnapshot: {
+    type: Schema.Types.Mixed,
+    default: () => ({ maxmemory: "384mb", policy: "noeviction", powerOverride: "auto", privacy: { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false } })
   },
   group: { type: String, default: "default", trim: true },
   tags: { type: [String], default: [] },
@@ -49,28 +59,89 @@ const NodeSchema = new Schema({
   lastTelemetry: { type: Schema.Types.Mixed, default: null },
   lastRedisSummary: { type: Schema.Types.Mixed, default: null },
   lastSeenAt: { type: Date, default: null },
-  createdAt: { type: Date, default: Date.now }
-});
+  lastConnectedAt: { type: Date, default: null },
+  lastDisconnectedAt: { type: Date, default: null },
+  connectionCount: { type: Number, default: 0 }
+}, { timestamps: true });
 NodeSchema.index({ ownerId: 1, deviceId: 1 });
 
+const DatabaseRecordSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  nodeId: { type: String, required: true, index: true },
+  dbIndex: { type: Number, required: true, min: 0, max: 31 },
+  name: { type: String, required: true, trim: true },
+  desc: { type: String, default: "", trim: true },
+  color: { type: String, default: "#00e599" },
+  keyCount: { type: Number, default: 0 },
+  expiringCount: { type: Number, default: 0 },
+  lastSyncedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+DatabaseRecordSchema.index({ nodeId: 1, dbIndex: 1 }, { unique: true });
+
 const ApiTokenSchema = new Schema({
-  tokenHash: { type: String, required: true, unique: true, index: true },
+  tokenHash: { type: String, required: true, unique: true },
   tokenPrefix: { type: String, required: true },
+  uriHint: { type: String, default: "" },
+  defaultDb: { type: Number, default: 0 },
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   nodeId: { type: String, required: true, index: true },
   name: { type: String, required: true },
   allowedDbs: { type: [Number], default: [0] },
   role: { type: String, enum: ["readwrite", "readonly"], default: "readwrite" },
   keyPrefix: { type: String, default: "" },
-  rateLimitPerMin: { type: Number, default: 600 },
+  rateLimitPerMin: { type: Number, default: 3000 },
+  usageCount: { type: Number, default: 0 },
   revoked: { type: Boolean, default: false },
-  lastUsedAt: { type: Date, default: null },
-  createdAt: { type: Date, default: Date.now }
+  revokedAt: { type: Date, default: null },
+  lastUsedAt: { type: Date, default: null }
+}, { timestamps: true });
+
+const SystemConfigSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  nodeId: { type: String, default: null, index: true },
+  scope: { type: String, enum: ["node_redis", "node_power", "node_privacy", "node_alerts", "node_fleet", "hub_account"], required: true },
+  config: { type: Schema.Types.Mixed, default: {} },
+  updatedBy: { type: String, default: "system" }
+}, { timestamps: true });
+SystemConfigSchema.index({ ownerId: 1, nodeId: 1, scope: 1 }, { unique: true });
+
+const AuditLogSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  nodeId: { type: String, default: null },
+  category: { type: String, enum: ["AUTH", "SESSION", "PASSWORD", "DB", "TOKEN", "DEVICE", "CONFIG", "CLI", "BACKUP", "SYSTEM"], default: "SYSTEM" },
+  action: { type: String, required: true },
+  level: { type: String, enum: ["info", "warn", "error"], default: "info" },
+  actor: { type: String, default: "system" },
+  ip: { type: String, default: "" },
+  correlationId: { type: String, default: "" },
+  message: { type: String, required: true },
+  meta: { type: Schema.Types.Mixed, default: {} },
+  timestamp: { type: Date, default: Date.now },
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 90 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
 });
+AuditLogSchema.index({ ownerId: 1, timestamp: -1 });
+
+const ErrorLogSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
+  nodeId: { type: String, default: null, index: true },
+  correlationId: { type: String, default: "" },
+  source: { type: String, enum: ["hub", "gateway", "agent", "ws", "auth", "db"], default: "hub", index: true },
+  statusCode: { type: Number, default: 500 },
+  code: { type: String, default: "ERR_INTERNAL" },
+  message: { type: String, required: true },
+  path: { type: String, default: "" },
+  method: { type: String, default: "" },
+  ip: { type: String, default: "" },
+  stack: { type: String, default: "" },
+  resolved: { type: Boolean, default: false },
+  timestamp: { type: Date, default: Date.now, index: true },
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
+});
+ErrorLogSchema.index({ ownerId: 1, timestamp: -1 });
 
 const PairingSessionSchema = new Schema({
-  pairingId: { type: String, required: true, unique: true, index: true },
-  pairCode: { type: String, required: true, unique: true, index: true },
+  pairingId: { type: String, required: true, unique: true },
+  pairCode: { type: String, required: true, unique: true },
   pollSecretHash: { type: String, required: true },
   deviceId: { type: String, required: true },
   deviceName: { type: String, required: true },
@@ -81,9 +152,8 @@ const PairingSessionSchema = new Schema({
   approvedNodeName: { type: String, default: null },
   approvedOwnerUsername: { type: String, default: null },
   approvedNodeSecretEnc: { type: String, default: null },
-  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
-  createdAt: { type: Date, default: Date.now }
-});
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
 
 const AlertSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -100,14 +170,18 @@ const AlertSchema = new Schema({
   acknowledgedAt: { type: Date, default: null },
   resolvedAt: { type: Date, default: null },
   expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
-});
+}, { timestamps: true });
 AlertSchema.index({ ownerId: 1, nodeId: 1, code: 1, status: 1 });
 
 module.exports = {
   User: mongoose.model("User", UserSchema),
   Session: mongoose.model("Session", SessionSchema),
   Node: mongoose.model("Node", NodeSchema),
+  DatabaseRecord: mongoose.model("DatabaseRecord", DatabaseRecordSchema),
   ApiToken: mongoose.model("ApiToken", ApiTokenSchema),
+  SystemConfig: mongoose.model("SystemConfig", SystemConfigSchema),
+  AuditLog: mongoose.model("AuditLog", AuditLogSchema),
+  ErrorLog: mongoose.model("ErrorLog", ErrorLogSchema),
   PairingSession: mongoose.model("PairingSession", PairingSessionSchema),
   Alert: mongoose.model("Alert", AlertSchema)
 };

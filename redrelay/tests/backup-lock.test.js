@@ -25,7 +25,7 @@ test("BackupManager creates encrypted checksummed local backup, verifies integri
   assert.equal(b1.storageType, "local_device_storage");
   assert.equal(b1.encrypted, true);
   assert.equal(b1.verified, true);
-  assert.equal(mgr.verifyBackup(b1.id).verified, true);
+  assert.equal((await mgr.verifyBackup(b1.id)).verified, true);
 
   await new Promise((r) => setTimeout(r, 10));
   const b2 = await mgr.createBackup({ trigger: "test", skipBgsave: true });
@@ -44,7 +44,7 @@ test("BackupManager creates encrypted checksummed local backup, verifies integri
   const corrupt = fs.readFileSync(b3Path);
   corrupt[corrupt.length - 1] ^= 0xff;
   fs.writeFileSync(b3Path, corrupt);
-  assert.throws(() => mgr.verifyBackup(b3.id));
+  await assert.rejects(() => mgr.verifyBackup(b3.id));
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });

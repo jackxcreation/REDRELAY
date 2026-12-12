@@ -5,6 +5,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { exec, execSync } = require("child_process");
+const { detectPlatform } = require("./platform");
 
 const HOME = os.homedir();
 const APP_DIR = path.join(HOME, ".redrelay");
@@ -26,8 +27,8 @@ const REDIS_LOG_FILE = path.join(LOG_DIR, "redis.log");
 const BOOT_DIR = path.join(HOME, ".termux", "boot");
 const BOOT_SCRIPT = path.join(BOOT_DIR, "01-redrelay.sh");
 
-const DEFAULT_HUB_URL = process.env.REDRELAY_HUB_URL || "https://redrelay-hub.onrender.com";
-const AGENT_VERSION = "2.3.0";
+const DEFAULT_HUB_URL = process.env.REDRELAY_HUB_URL || "https://redrelay.onrender.com";
+const AGENT_VERSION = "3.0.0";
 
 const VALID_EVICTION_POLICIES = new Set([
   "noeviction", "allkeys-lru", "volatile-lru", "allkeys-lfu", "volatile-lfu", "volatile-ttl", "allkeys-random"
@@ -69,18 +70,47 @@ async function getPropAsync(name) { return safeExecAsync("getprop " + name, 1500
 
 let cachedProfile = null;
 function buildProfileFromValues(vals) {
-  const brand = vals.brand || os.platform();
+  const platInfo = detectPlatform();
+  const cpus = os.cpus() || [];
+  const cpuModel = (cpus[0] && cpus[0].model) ? String(cpus[0].model).trim() : os.arch();
+  const totalRamMb = Math.round(os.totalmem() / (1024 * 1024));
+  const cpuCores = cpus.length || 1;
+
+  if (platInfo.isPc) {
+    const host = os.hostname() || "Desktop-PC";
+    const osName = platInfo.osFamily === "windows" ? "Windows" : platInfo.osFamily === "macos" ? "macOS" : "Linux";
+    return {
+      platformType: "pc",
+      osFamily: platInfo.osFamily,
+      osLabel: osName + " " + os.release(),
+      deviceName: (host + " (" + osName + " PC)").slice(0, 48),
+      brand: osName + " PC",
+      model: host,
+      androidVersion: null,
+      sdkInt: null,
+      soc: cpuModel.slice(0, 64),
+      arch: process.arch,
+      cpuCores,
+      totalRamMb,
+      nodeVersion: process.version,
+      agentVersion: AGENT_VERSION,
+      termuxVersion: null
+    };
+  }
+
+  const brand = vals.brand || "Android";
   const model = vals.model || os.hostname();
   const marketName = vals.marketName || "";
   const androidVersion = vals.androidVersion || os.release();
   const sdkInt = vals.sdkInt || "";
   const soc = vals.soc || os.arch();
-  const totalRamMb = Math.round(os.totalmem() / (1024 * 1024));
-  const cpuCores = (os.cpus() || []).length || 1;
   const cleanBrand = brand ? brand.charAt(0).toUpperCase() + brand.slice(1) : "Android";
   const displayName = marketName || (model.toLowerCase().includes(brand.toLowerCase()) ? model : cleanBrand + " " + model);
 
   return {
+    platformType: "termux",
+    osFamily: "android",
+    osLabel: "Android " + (androidVersion || "?"),
     deviceName: displayName.trim().slice(0, 48),
     brand: cleanBrand,
     model: model || "Unknown",
@@ -163,6 +193,13 @@ function validateConfigPatch(key, rawValue) {
     if (!VALID_EVICTION_POLICIES.has(clean)) throw new Error("Invalid eviction policy. Allowed: " + Array.from(VALID_EVICTION_POLICIES).join(", "));
     return clean;
   }
+  if (key === "redisBackend") {
+    const clean = String(rawValue || "").trim().toLowerCase();
+    if (!["auto", "native", "docker", "wsl", "external"].includes(clean)) {
+      throw new Error("redisBackend must be auto, native, docker, wsl, or external.");
+    }
+    return clean;
+  }
   if (key === "powerOverride") {
     const clean = String(rawValue || "").trim();
     if (!VALID_POWER_MODES.has(clean)) throw new Error("Invalid powerOverride. Allowed: " + Array.from(VALID_POWER_MODES).join(", "));
@@ -214,6 +251,12 @@ function writeJsonAtomic(filePath, data, mode) {
 
 function migrateConfig(cfg) {
   let dirty = false;
+  // Auto-migrate legacy hub URL to unified central hub
+  if (!cfg.hubUrl || cfg.hubUrl === "https://redrelay-hub.onrender.com" || cfg.hubUrl === "https://redrelay-hub.onrender.com/") {
+    cfg.hubUrl = validateHubUrl(DEFAULT_HUB_URL);
+    cfg.wsUrl = null;
+    dirty = true;
+  }
   if (!cfg.telemetry || typeof cfg.telemetry !== "object") {
     cfg.telemetry = { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false };
     dirty = true;
@@ -232,6 +275,7 @@ function migrateConfig(cfg) {
   if (cfg.backupEncrypt === undefined) { cfg.backupEncrypt = true; dirty = true; }
   if (cfg.redisUseUnixSocket === undefined) { cfg.redisUseUnixSocket = isTermuxEnv(); dirty = true; }
   if (!cfg.maxResponseBytes) { cfg.maxResponseBytes = 4 * 1024 * 1024; dirty = true; }
+  if (!cfg.redisBackend) { cfg.redisBackend = "auto"; dirty = true; }
   if (cfg.wsUrl && cfg.hubUrl) {
     try {
       const h = new URL(cfg.hubUrl), w = new URL(cfg.wsUrl);
@@ -260,7 +304,7 @@ function loadConfig() {
     thermalEcoOn: 39, thermalEcoOff: 36, thermalThrottleOn: 43, thermalThrottleOff: 39, thermalHardCutoffC: 46,
     telemetryIntervalMs: 15000, gpsIntervalMs: 60000,
     backupIntervalMin: 60, backupRetentionCount: 10, backupEncrypt: true,
-    redisUseUnixSocket: isTermuxEnv(), maxResponseBytes: 4 * 1024 * 1024,
+    redisBackend: "auto", redisUseUnixSocket: isTermuxEnv(), maxResponseBytes: 4 * 1024 * 1024,
     telemetry: { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
     auditLogWrites: true, auditLogReads: false, createdAt: new Date().toISOString()
   };
@@ -293,9 +337,22 @@ function verifyProcessIdentity(pid, matchSubstrings) {
       if (cmd && Array.isArray(matchSubstrings) && matchSubstrings.length) {
         return matchSubstrings.some((sub) => cmd.includes(sub));
       }
+      return Boolean(cmd);
     }
   } catch {}
-  return true;
+  // On Windows/macOS (no /proc), verify process image name instead of blindly returning true
+  if (process.platform === "win32") {
+    const out = safeExec('tasklist /FI "PID eq ' + pid + '" /FO CSV /NH', 2000);
+    return Boolean(out && /node\.exe|redis-server\.exe|memurai\.exe/i.test(out));
+  }
+  if (process.platform === "darwin") {
+    const out = safeExec("ps -p " + pid + " -o command=", 2000);
+    if (!out) return false;
+    return Array.isArray(matchSubstrings) && matchSubstrings.length
+      ? matchSubstrings.some((sub) => out.includes(sub))
+      : true;
+  }
+  return false;
 }
 
 function isDaemonRunning() {
@@ -319,7 +376,7 @@ function acquireDaemonLock(lockPath) {
     if (err.code !== "EEXIST") throw err;
     const existing = readJsonSafe(target, null);
     const oldPid = existing && Number(existing.pid);
-    if (oldPid && oldPid !== process.pid && verifyProcessIdentity(oldPid, ["redrelay", "_supervisor", "_daemon", "node"])) return false;
+    if (oldPid && oldPid !== process.pid && verifyProcessIdentity(oldPid, ["redrelay", "_supervisor", "_daemon"])) return false;
     try { fs.unlinkSync(target); } catch {}
     try {
       const fd = fs.openSync(target, "wx", 0o600);

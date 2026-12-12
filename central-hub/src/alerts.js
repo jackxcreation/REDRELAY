@@ -1,6 +1,7 @@
 "use strict";
 
 const { Alert } = require("./models");
+const { assertSafeWebhookUrl, signWebhookPayload } = require("./utils/crypto");
 
 const DEFAULT_ALERT_CONFIG = {
   latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85,
@@ -28,7 +29,7 @@ function evaluateAlertConditions({ telemetry, redis, latency, pendingQueueDepth,
   if (telemetry) {
     const cpu = telemetry.cpu || {}, mem = telemetry.memory || {}, tmp = telemetry.temperature || {}, bat = telemetry.battery || {}, sto = telemetry.storage || {};
     if (typeof cpu.usagePct === "number" && cpu.usagePct >= cfg.cpuPct) {
-      triggered.push({ code: "HIGH_CPU", severity: "warn", title: "High Phone CPU", message: "CPU at " + cpu.usagePct + "% (limit " + cfg.cpuPct + "%)" });
+      triggered.push({ code: "HIGH_CPU", severity: "warn", title: "High Device CPU", message: "CPU at " + cpu.usagePct + "% (limit " + cfg.cpuPct + "%)" });
     }
     if (typeof mem.usedPct === "number" && mem.usedPct >= cfg.memoryPct) {
       triggered.push({ code: "HIGH_MEMORY", severity: "warn", title: "High System RAM", message: "RAM at " + mem.usedPct + "% (limit " + cfg.memoryPct + "%)" });
@@ -61,12 +62,14 @@ function evaluateAlertConditions({ telemetry, redis, latency, pendingQueueDepth,
     }
   }
 
-  if (latency && latency.totalRequests >= 5) {
+  // Use rolling windowed error rate (falls back to errorRatePct if older metrics object)
+  if (latency && latency.totalRequests >= 10) {
+    const winErr = typeof latency.windowErrorRatePct === "number" ? latency.windowErrorRatePct : latency.errorRatePct;
     if (latency.hub_agent_rtt_ms && latency.hub_agent_rtt_ms.p95 >= cfg.latencyP95Ms) {
       triggered.push({ code: "HIGH_LATENCY", severity: "warn", title: "High Hub-Agent P95 RTT", message: "P95 RTT " + latency.hub_agent_rtt_ms.p95 + "ms (limit " + cfg.latencyP95Ms + "ms)" });
     }
-    if (latency.errorRatePct >= cfg.errorRatePct) {
-      triggered.push({ code: "HIGH_ERROR_RATE", severity: "critical", title: "High Error Rate", message: "Error rate " + latency.errorRatePct + "% (limit " + cfg.errorRatePct + "%)" });
+    if (winErr >= cfg.errorRatePct) {
+      triggered.push({ code: "HIGH_ERROR_RATE", severity: "critical", title: "High Error Rate", message: "Recent error rate " + winErr + "% (limit " + cfg.errorRatePct + "%)" });
     }
   }
 
@@ -80,32 +83,72 @@ function evaluateAlertConditions({ telemetry, redis, latency, pendingQueueDepth,
 }
 
 async function dispatchWebhook(webhookUrl, alertObj) {
-  if (!webhookUrl || !/^https:\/\/.+/i.test(webhookUrl)) return false;
+  if (!webhookUrl) return false;
   try {
-    const res = await fetch(webhookUrl, {
+    const safeUrl = await assertSafeWebhookUrl(webhookUrl);
+    const body = JSON.stringify({
+      event: "redrelay_alert", nodeId: alertObj.nodeId, code: alertObj.code,
+      severity: alertObj.severity, title: alertObj.title, message: alertObj.message,
+      at: new Date().toISOString()
+    });
+    const res = await fetch(safeUrl, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": "RedRelay-Alert-Engine/2.2" },
-      body: JSON.stringify({ event: "redrelay_alert", nodeId: alertObj.nodeId, code: alertObj.code, severity: alertObj.severity, title: alertObj.title, message: alertObj.message, at: new Date().toISOString() }),
+      redirect: "error", // Never follow redirects to internal metadata/private IPs!
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "RedRelay-Alert-Engine/3.0",
+        "X-RedRelay-Signature": signWebhookPayload(body)
+      },
+      body,
       signal: AbortSignal.timeout(5000)
     });
     return res.ok;
   } catch { return false; }
 }
 
+// Throttle alert DB writes per (nodeId:code) to max 1 update per 60s to prevent Mongo write storms
+const alertWriteThrottle = new Map();
+
 async function raiseOrUpdateAlert(ownerId, nodeId, alertSpec, webhookUrl, onBroadcast) {
   try {
-    const existing = await Alert.findOne({ ownerId, nodeId, code: alertSpec.code, status: { $in: ["open", "acknowledged"] } });
-    if (existing) {
-      existing.occurrences += 1; existing.message = alertSpec.message; existing.severity = alertSpec.severity; existing.lastSeenAt = new Date();
-      await existing.save(); return existing;
-    }
-    const created = await Alert.create({ ownerId, nodeId, code: alertSpec.code, severity: alertSpec.severity || "warn", title: alertSpec.title, message: alertSpec.message, status: "open" });
+    const tKey = nodeId + ":" + alertSpec.code;
+    const now = Date.now();
+    const lastWrite = alertWriteThrottle.get(tKey) || 0;
+    if (now - lastWrite < 60000) return null;
+    alertWriteThrottle.set(tKey, now);
+
+    const existing = await Alert.findOneAndUpdate(
+      { ownerId, nodeId, code: alertSpec.code, status: { $in: ["open", "acknowledged"] } },
+      { $inc: { occurrences: 1 }, $set: { message: alertSpec.message, severity: alertSpec.severity || "warn", lastSeenAt: new Date() } },
+      { new: true }
+    );
+    if (existing) return existing;
+
+    const created = await Alert.create({
+      ownerId, nodeId, code: alertSpec.code, severity: alertSpec.severity || "warn",
+      title: alertSpec.title, message: alertSpec.message, status: "open"
+    });
     if (webhookUrl) {
-      dispatchWebhook(webhookUrl, created).then((ok) => { if (ok) Alert.updateOne({ _id: created._id }, { $set: { webhookDispatched: true } }).catch(() => {}); }).catch(() => {});
+      dispatchWebhook(webhookUrl, created).catch(() => {});
     }
     if (typeof onBroadcast === "function") onBroadcast(created);
     return created;
   } catch { return null; }
 }
 
-module.exports = { DEFAULT_ALERT_CONFIG, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert };
+// Auto-resolve open alerts when their condition is no longer present in telemetry!
+async function autoResolveClearedAlerts(ownerId, nodeId, activeCodes) {
+  try {
+    const activeSet = Array.from(new Set(activeCodes || []));
+    const resolvableCodes = ["HIGH_CPU", "HIGH_MEMORY", "HIGH_TEMP", "LOW_BATTERY", "DISK_FULL", "REDIS_MEM_HIGH", "HIGH_LATENCY", "HIGH_ERROR_RATE", "QUEUE_CONGESTION", "NODE_OFFLINE"];
+    const toClear = resolvableCodes.filter((c) => !activeSet.includes(c));
+    if (!toClear.length) return 0;
+    const res = await Alert.updateMany(
+      { ownerId, nodeId, code: { $in: toClear }, status: "open" },
+      { $set: { status: "resolved", resolvedAt: new Date() } }
+    );
+    return res.modifiedCount || 0;
+  } catch { return 0; }
+}
+
+module.exports = { DEFAULT_ALERT_CONFIG, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, dispatchWebhook };

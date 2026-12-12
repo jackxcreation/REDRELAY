@@ -8,7 +8,7 @@ const { RedisManager } = require("../src/redis-manager");
 const { resetGuardForTest } = require("../src/security");
 
 test("Config schema validation enforces HTTPS hubUrl and valid bounds", () => {
-  assert.equal(validateConfigPatch("hubUrl", "https://redrelay-hub.onrender.com/"), "https://redrelay-hub.onrender.com");
+  assert.equal(validateConfigPatch("hubUrl", "https://redrelay.onrender.com/"), "https://redrelay.onrender.com");
   assert.equal(validateConfigPatch("hubUrl", "http://localhost:3000"), "http://localhost:3000");
   assert.throws(() => validateConfigPatch("hubUrl", "http://evil.example.com"), /Insecure hubUrl/);
   assert.throws(() => validateConfigPatch("redisMaxMemory", "999tb"), /redisMaxMemory/);

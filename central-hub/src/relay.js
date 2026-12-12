@@ -3,27 +3,32 @@
 const { performance } = require("perf_hooks");
 const { WebSocketServer } = require("ws");
 const { Node, ApiToken } = require("./models");
-const { sha256, hmacTokenHash, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp } = require("./utils/crypto");
+const { sha256, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { HubHotCache } = require("./utils/hot-cache");
-const { evaluateAlertConditions, raiseOrUpdateAlert, mergeAlertConfig } = require("./alerts");
+const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, mergeAlertConfig } = require("./alerts");
+const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
 
 const MAX_PENDING_PER_NODE = 256;
-const FAST_LANE_RESERVE = 32; // Reserved exclusively for small fast commands (GET/SET/PING/DEL)
+const FAST_LANE_RESERVE = 32;
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const AUTH_CACHE_TTL_MS = 60000;
 const AUTH_REFRESH_AHEAD_MS = 45000;
 const MAX_WS_PER_TOKEN = Number(process.env.MAX_WS_PER_TOKEN || 20);
 const DEFAULT_TOKEN_RATE_PER_MIN = 3000;
 const DEFAULT_TOKEN_BURST = 200;
-const MAX_RANGE_ELEMENTS = 1000; // Protects uplink against accidental LRANGE 0 -1 / ZRANGE 0 -1 huge frames
+const MAX_RANGE_ELEMENTS = 1000;
+const MAX_MULTI_KEYS = 100;
+const MAX_SCAN_COUNT = 500;
 
 const activeNodes = new Map();
-const ownerSseStreams = new Map();
+const ownerSseStreams = new Map(); // ownerId -> Set<{ res, nodeId }>
 const authCache = new Map();
 const wsTicketStore = new Map();
 const tokenRateBuckets = new Map();
 const gatewayAuthFailByIp = new Map();
+const agentAuthThrottleByIp = new Map();
+const tokenUsageBuffer = new Map(); // tokenHash -> { count, lastUsedAt }
 const clientSocketsByTokenHash = new Map();
 const clientSocketsByNodeId = new Map();
 const clientSocketsByConnId = new Map();
@@ -31,7 +36,7 @@ const nodeMetricsMap = new Map();
 const nodeReconnectHistory = new Map();
 
 const wsIdempotencyMgr = new IdempotencyManager(30000);
-const hotCache = new HubHotCache({ maxKeysPerNode: 1000, defaultTtlMs: 15000 });
+const hotCache = new HubHotCache({ maxKeysPerNode: 1000, maxTotalBytes: 16 * 1024 * 1024, defaultTtlMs: 15000 });
 
 function calcPercentiles(vals) {
   const clean = vals.filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
@@ -46,7 +51,8 @@ function getNodeMetricsBucket(nodeId) {
   let b = nodeMetricsMap.get(nodeId);
   if (!b) {
     b = {
-      samples: [], history: [], totalRequests: 0, successCount: 0, errorCount: 0,
+      samples: [], recentOutcomes: [], waterfalls: [], history: [],
+      totalRequests: 0, successCount: 0, errorCount: 0,
       timeoutCount: 0, disconnectedCount: 0, backpressureCount: 0, fastCacheHits: 0,
       lastHistoryPushMs: 0, lastTouchedMs: Date.now()
     };
@@ -56,9 +62,12 @@ function getNodeMetricsBucket(nodeId) {
   return b;
 }
 
-function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hubQueueWaitMs, hubAgentRttMs, redisMs, agentMs, fromCache }) {
+function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hubQueueWaitMs, hubAgentRttMs, redisMs, agentMs, fromCache, correlationId }) {
   const b = getNodeMetricsBucket(nodeId);
   b.totalRequests++;
+  b.recentOutcomes.push(ok ? 1 : 0);
+  if (b.recentOutcomes.length > 50) b.recentOutcomes.shift();
+
   if (ok) {
     b.successCount++;
     if (fromCache) b.fastCacheHits++;
@@ -71,16 +80,22 @@ function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hu
 
   const hasRealRtt = typeof hubAgentRttMs === "number" && Number.isFinite(hubAgentRttMs) && (ok || failureKind === "timeout");
   if (hasRealRtt) {
-    b.samples.push({
+    const sample = {
       ok: Boolean(ok), timedOut: failureKind === "timeout", opType: opType || "OTHER",
       hub_processing_ms: typeof hubProcessingMs === "number" ? hubProcessingMs : null,
       hub_queue_wait_ms: typeof hubQueueWaitMs === "number" ? hubQueueWaitMs : null,
       hub_agent_rtt_ms: hubAgentRttMs,
       redis_ms: (ok && typeof redisMs === "number") ? redisMs : null,
       agent_processing_ms: (ok && typeof agentMs === "number") ? agentMs : null,
+      fromCache: Boolean(fromCache),
+      correlationId: correlationId || "",
       ts: Date.now()
-    });
+    };
+    b.samples.push(sample);
     if (b.samples.length > 500) b.samples.shift();
+
+    b.waterfalls.unshift(sample);
+    if (b.waterfalls.length > 15) b.waterfalls.pop();
   }
 
   const now = Date.now();
@@ -89,11 +104,13 @@ function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hu
     const recent = b.samples.slice(-50);
     const rttStats = calcPercentiles(recent.map((x) => x.hub_agent_rtt_ms));
     const redStats = calcPercentiles(recent.filter((x) => x.ok && x.redis_ms !== null).map((x) => x.redis_ms));
+    const winFails = b.recentOutcomes.filter((x) => x === 0).length;
+    const winErrPct = Number(((winFails / Math.max(1, b.recentOutcomes.length)) * 100).toFixed(2));
     b.history.push({
       ts: new Date(now).toTimeString().slice(0, 8),
       p50Rtt: rttStats ? rttStats.p50 : null, p95Rtt: rttStats ? rttStats.p95 : null,
       p50Redis: redStats ? redStats.p50 : null,
-      errRatePct: Number(((b.errorCount / Math.max(1, b.totalRequests)) * 100).toFixed(2))
+      errRatePct: winErrPct
     });
     if (b.history.length > 60) b.history.shift();
   }
@@ -110,17 +127,20 @@ function getLatencyStats(nodeId) {
     return {
       measured: false, healthy, ewmaRttMs, sampleCount: 0, totalRequests: 0, successCount: 0, errorCount: 0,
       timeoutCount: 0, disconnectedCount: 0, backpressureCount: 0, fastCacheHits: 0,
-      errorRatePct: 0, timeoutRatePct: 0, queueDepth,
+      errorRatePct: 0, windowErrorRatePct: 0, timeoutRatePct: 0, queueDepth,
       hub_agent_rtt_ms: null, hub_processing_ms: null, redis_ms: null, agent_processing_ms: null,
-      byOp: { GET: null, SET: null }, history: []
+      byOp: { GET: null, SET: null }, waterfalls: [], history: []
     };
   }
   const okSamples = b.samples.filter((x) => x.ok);
+  const winFails = b.recentOutcomes.filter((x) => x === 0).length;
+  const windowErrorRatePct = Number(((winFails / Math.max(1, b.recentOutcomes.length)) * 100).toFixed(2));
   return {
     measured: b.samples.length > 0, healthy, ewmaRttMs, sampleCount: b.samples.length, totalRequests: b.totalRequests,
     successCount: b.successCount, errorCount: b.errorCount, timeoutCount: b.timeoutCount,
     disconnectedCount: b.disconnectedCount, backpressureCount: b.backpressureCount, fastCacheHits: b.fastCacheHits,
     errorRatePct: Number(((b.errorCount / Math.max(1, b.totalRequests)) * 100).toFixed(2)),
+    windowErrorRatePct,
     timeoutRatePct: Number(((b.timeoutCount / Math.max(1, b.totalRequests)) * 100).toFixed(2)),
     queueDepth,
     hub_agent_rtt_ms: calcPercentiles(b.samples.map((x) => x.hub_agent_rtt_ms)),
@@ -131,40 +151,27 @@ function getLatencyStats(nodeId) {
       GET: calcPercentiles(b.samples.filter((x) => x.opType === "GET").map((x) => x.hub_agent_rtt_ms)),
       SET: calcPercentiles(b.samples.filter((x) => x.opType === "SET").map((x) => x.hub_agent_rtt_ms))
     },
+    waterfalls: b.waterfalls.slice(0, 12),
     history: b.history.slice()
   };
 }
 
 function resetMetricsForTest(nodeId) { if (nodeId) nodeMetricsMap.delete(nodeId); else nodeMetricsMap.clear(); }
 
-// ============================================================================
-// Token Bucket Rate Limiter (Burst-Friendly, Smooth Refill, Auto-Evicted)
-// ============================================================================
 function checkTokenRateLimit(key, limitPerMin, burstOverride) {
   const ratePerMin = Math.max(60, Number(limitPerMin || DEFAULT_TOKEN_RATE_PER_MIN));
   const refillPerMs = ratePerMin / 60000;
   const capacity = Math.max(DEFAULT_TOKEN_BURST, Number(burstOverride || Math.min(2000, Math.ceil(ratePerMin / 6))));
   const now = Date.now();
-
   let b = tokenRateBuckets.get(key);
-  if (!b) {
-    b = { tokens: capacity - 1, lastRefillMs: now };
-    tokenRateBuckets.set(key, b);
-    return true;
-  }
-
+  if (!b) { b = { tokens: capacity - 1, lastRefillMs: now }; tokenRateBuckets.set(key, b); return true; }
   const elapsed = Math.max(0, now - b.lastRefillMs);
   b.tokens = Math.min(capacity, b.tokens + elapsed * refillPerMs);
   b.lastRefillMs = now;
-
-  if (b.tokens >= 1) {
-    b.tokens -= 1;
-    return true;
-  }
+  if (b.tokens >= 1) { b.tokens -= 1; return true; }
   return false;
 }
 
-// Per-IP Gateway Auth Brute-Force Shield (15 failed 401s in 5m -> 429)
 function isGatewayIpBlocked(ip) {
   const e = gatewayAuthFailByIp.get(ip);
   if (!e) return false;
@@ -179,15 +186,23 @@ function recordGatewayAuthFail(ip) {
   else e.count++;
 }
 
+function isAgentIpThrottled(ip) {
+  const now = Date.now();
+  let e = agentAuthThrottleByIp.get(ip);
+  if (!e || now > e.resetAt) { e = { count: 1, resetAt: now + 60000 }; agentAuthThrottleByIp.set(ip, e); return false; }
+  e.count++;
+  return e.count > 25;
+}
+
 // ============================================================================
-// Multi-Key keyPrefix Authorization + Range Bound Safety
+// P0-1 & P1 FIXED: Strict Command Argument Validation, Delimiter-Safe keyPrefix & Range Guards
 // ============================================================================
 const ZERO_KEY_CMDS = new Set(["PING", "ECHO", "DBSIZE", "TIME"]);
 const ALL_ARGS_ARE_KEYS = new Set(["MGET", "DEL", "UNLINK", "EXISTS", "TOUCH", "WATCH", "SDIFF", "SINTER", "SUNION"]);
 const ALTERNATING_KEY_VALUE_CMDS = new Set(["MSET", "MSETNX"]);
 const TWO_KEY_CMDS = new Set(["RENAME", "RENAMENX", "COPY", "SMOVE", "LMOVE", "RPOPLPUSH"]);
 const SINGLE_KEY_CMDS = new Set([
-  "GET", "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "APPEND", "STRLEN",
+  "GET", "GETDEL", "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "SETRANGE", "APPEND", "STRLEN",
   "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST", "TTL", "PTTL", "TYPE",
   "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HEXISTS", "HLEN", "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT", "HSCAN",
   "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE", "LLEN", "LINDEX", "LSET", "LTRIM", "LREM",
@@ -197,14 +212,39 @@ const SINGLE_KEY_CMDS = new Set([
 ]);
 
 const MUTATING_CMDS = new Set([
-  "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "GETSET", "APPEND",
+  "GETDEL", "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "GETSET", "SETRANGE", "APPEND", "COPY",
   "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST",
-  "DEL", "UNLINK", "RENAME", "RENAMENX", "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT",
-  "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM", "LREM", "SADD", "SREM", "SPOP", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK"
+  "DEL", "UNLINK", "RENAME", "RENAMENX", "FLUSHDB", "FLUSHALL",
+  "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT",
+  "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM", "LREM",
+  "SADD", "SREM", "SPOP", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK"
 ]);
 
+function areAllArgsPrimitives(cmdArr) {
+  if (!Array.isArray(cmdArr) || cmdArr.length === 0) return false;
+  for (let i = 0; i < cmdArr.length; i++) {
+    const t = typeof cmdArr[i];
+    if (t !== "string" && t !== "number") return false;
+    if (t === "number" && !Number.isFinite(cmdArr[i])) return false;
+  }
+  return true;
+}
+
+function keyMatchesPrefixStrict(keyRaw, prefixRaw) {
+  if (typeof keyRaw !== "string" && typeof keyRaw !== "number") return false;
+  const key = String(keyRaw);
+  const prefix = String(prefixRaw || "");
+  if (!prefix) return true;
+  // If prefix ends with a delimiter (:, _, -, /), standard startsWith is exact
+  if (/[:_\-/]$/.test(prefix)) return key.startsWith(prefix);
+  // Otherwise require exact match OR a delimiter immediately after prefix (blocks app1 matching app10:x!)
+  if (key === prefix) return true;
+  if (!key.startsWith(prefix)) return false;
+  return /[:_\-/]/.test(key.charAt(prefix.length));
+}
+
 function extractCommandKeys(cmdArr) {
-  if (!Array.isArray(cmdArr) || cmdArr.length < 2) return [];
+  if (!areAllArgsPrimitives(cmdArr) || cmdArr.length < 2) return [];
   const cu = String(cmdArr[0]).toUpperCase();
   if (ALL_ARGS_ARE_KEYS.has(cu)) return cmdArr.slice(1).map(String);
   if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { const out = []; for (let i = 1; i < cmdArr.length; i += 2) out.push(String(cmdArr[i])); return out; }
@@ -213,15 +253,72 @@ function extractCommandKeys(cmdArr) {
   return [];
 }
 
+function parseSetTtlMs(cmdArr) {
+  if (!Array.isArray(cmdArr)) return null;
+  const cu = String(cmdArr[0] || "").toUpperCase();
+  if (cu === "SETEX" && cmdArr.length >= 3) { const s = Number(cmdArr[2]); return Number.isFinite(s) && s > 0 ? s * 1000 : null; }
+  if (cu === "PSETEX" && cmdArr.length >= 3) { const ms = Number(cmdArr[2]); return Number.isFinite(ms) && ms > 0 ? ms : null; }
+  if (cu === "SET" && cmdArr.length >= 5) {
+    for (let i = 3; i < cmdArr.length - 1; i++) {
+      const opt = String(cmdArr[i]).toUpperCase();
+      const val = Number(cmdArr[i + 1]);
+      if (!Number.isFinite(val) || val <= 0) continue;
+      if (opt === "EX") return val * 1000;
+      if (opt === "PX") return val;
+    }
+  }
+  return null;
+}
+
 function checkCommandRangeSafety(cmdArr) {
-  if (!Array.isArray(cmdArr) || !cmdArr.length) return { ok: true };
+  if (!areAllArgsPrimitives(cmdArr)) {
+    return { ok: false, error: "All Redis command arguments must be plain strings or finite numbers (nested arrays/objects blocked)" };
+  }
   const cu = String(cmdArr[0]).toUpperCase();
+
+  // 1. Block unbounded & negative-end LRANGE/ZRANGE/ZREVRANGE (e.g. LRANGE k 0 -1)
   if ((cu === "LRANGE" || cu === "ZRANGE" || cu === "ZREVRANGE") && cmdArr.length >= 4) {
     const start = Number(cmdArr[2]), stop = Number(cmdArr[3]);
-    if (Number.isFinite(start) && Number.isFinite(stop) && stop >= 0 && start >= 0 && (stop - start + 1) > MAX_RANGE_ELEMENTS) {
+    if (!Number.isFinite(start) || !Number.isFinite(stop)) {
+      return { ok: false, error: cu + " start/stop must be numeric" };
+    }
+    if ((start >= 0 && stop < 0) || (start < 0 && stop >= 0)) {
+      return { ok: false, error: cu + " unbounded negative range (e.g. 0 -1) is blocked; paginate with explicit bounds <= " + MAX_RANGE_ELEMENTS };
+    }
+    const span = stop - start + 1;
+    if (span > MAX_RANGE_ELEMENTS) {
       return { ok: false, error: cu + " range exceeds max " + MAX_RANGE_ELEMENTS + " elements per call" };
     }
   }
+
+  // 2. Cap multi-key fanout commands (MGET/DEL/UNLINK/EXISTS)
+  if (ALL_ARGS_ARE_KEYS.has(cu) && (cmdArr.length - 1) > MAX_MULTI_KEYS) {
+    return { ok: false, error: cu + " exceeds max " + MAX_MULTI_KEYS + " keys per call" };
+  }
+
+  // 3. Cap SCAN/HSCAN/SSCAN/ZSCAN COUNT parameter
+  if (cu === "SCAN" || cu === "HSCAN" || cu === "SSCAN" || cu === "ZSCAN") {
+    for (let i = 2; i < cmdArr.length - 1; i++) {
+      if (String(cmdArr[i]).toUpperCase() === "COUNT") {
+        const cnt = Number(cmdArr[i + 1]);
+        if (!Number.isFinite(cnt) || cnt < 1 || cnt > MAX_SCAN_COUNT) {
+          return { ok: false, error: cu + " COUNT must be between 1 and " + MAX_SCAN_COUNT };
+        }
+      }
+    }
+  }
+
+  // 4. Require bounded LIMIT on ZRANGEBYSCORE
+  if (cu === "ZRANGEBYSCORE") {
+    let limitCount = null;
+    for (let i = 4; i < cmdArr.length - 2; i++) {
+      if (String(cmdArr[i]).toUpperCase() === "LIMIT") { limitCount = Number(cmdArr[i + 2]); break; }
+    }
+    if (limitCount === null || !Number.isFinite(limitCount) || limitCount < 0 || limitCount > MAX_RANGE_ELEMENTS) {
+      return { ok: false, error: "ZRANGEBYSCORE requires LIMIT offset count (max " + MAX_RANGE_ELEMENTS + ")" };
+    }
+  }
+
   return { ok: true };
 }
 
@@ -230,25 +327,25 @@ function checkScanPrefixScope(cmdArr, prefix) {
   for (let i = 2; i < cmdArr.length; i++) {
     if (String(cmdArr[i]).toUpperCase() === "MATCH" && i + 1 < cmdArr.length) { matchPattern = String(cmdArr[i + 1]); break; }
   }
-  if (!matchPattern || !matchPattern.startsWith(prefix)) return false;
+  if (!matchPattern || !keyMatchesPrefixStrict(matchPattern, prefix)) return false;
   return !/[*?\[\]\\]/.test(matchPattern.slice(0, prefix.length));
 }
 
 function checkKeyPrefixScope(principal, cmdArr) {
+  if (!areAllArgsPrimitives(cmdArr)) return false;
   if (!principal || principal.isAdmin || !principal.keyPrefix) return true;
-  if (!Array.isArray(cmdArr) || cmdArr.length === 0) return false;
   const prefix = String(principal.keyPrefix), cu = String(cmdArr[0]).toUpperCase();
   if (ZERO_KEY_CMDS.has(cu)) return true;
   if (cu === "SCAN") return checkScanPrefixScope(cmdArr, prefix);
-  if (ALL_ARGS_ARE_KEYS.has(cu)) { if (cmdArr.length < 2) return false; for (let i = 1; i < cmdArr.length; i++) if (!String(cmdArr[i]).startsWith(prefix)) return false; return true; }
-  if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { if (cmdArr.length < 3 || (cmdArr.length - 1) % 2 !== 0) return false; for (let i = 1; i < cmdArr.length; i += 2) if (!String(cmdArr[i]).startsWith(prefix)) return false; return true; }
-  if (TWO_KEY_CMDS.has(cu)) return cmdArr.length >= 3 && String(cmdArr[1]).startsWith(prefix) && String(cmdArr[2]).startsWith(prefix);
-  if (SINGLE_KEY_CMDS.has(cu)) return cmdArr.length >= 2 && String(cmdArr[1]).startsWith(prefix);
+  if (ALL_ARGS_ARE_KEYS.has(cu)) { if (cmdArr.length < 2) return false; for (let i = 1; i < cmdArr.length; i++) if (!keyMatchesPrefixStrict(cmdArr[i], prefix)) return false; return true; }
+  if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { if (cmdArr.length < 3 || (cmdArr.length - 1) % 2 !== 0) return false; for (let i = 1; i < cmdArr.length; i += 2) if (!keyMatchesPrefixStrict(cmdArr[i], prefix)) return false; return true; }
+  if (TWO_KEY_CMDS.has(cu)) return cmdArr.length >= 3 && keyMatchesPrefixStrict(cmdArr[1], prefix) && keyMatchesPrefixStrict(cmdArr[2], prefix);
+  if (SINGLE_KEY_CMDS.has(cu)) return cmdArr.length >= 2 && keyMatchesPrefixStrict(cmdArr[1], prefix);
   return false;
 }
 
 // ============================================================================
-// Client Socket Tracking & Revocation
+// Client Socket Tracking & Revocation (4401 = fatal revoke, 4408 = reconnectable kick)
 // ============================================================================
 function trackClientSocket(ws, tokenHash, nodeId) {
   if (!clientSocketsByTokenHash.has(tokenHash)) clientSocketsByTokenHash.set(tokenHash, new Set());
@@ -291,14 +388,15 @@ function disconnectClientConnection(connId, ownerId, reason) {
   const ws = clientSocketsByConnId.get(connId);
   if (!ws || !ws.tokenMeta || String(ws.tokenMeta.ownerId) !== String(ownerId)) return false;
   try {
-    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_revoked", reason: reason || "Disconnected by admin" }));
-    ws.close(4401, reason || "Disconnected by admin");
+    // 4408 = non-fatal admin disconnect (SDK can reconnect cleanly instead of permanent silent outage)
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_disconnected", reason: reason || "Disconnected by admin" }));
+    ws.close(4408, reason || "Disconnected by admin");
   } catch {}
   untrackClientSocket(ws);
   return true;
 }
 
-function revokeTokenSessions(tokenHash, reason) {
+function revokeTokenSessions(tokenHash, reason, closeCode) {
   if (!tokenHash) return 0;
   authCache.delete(tokenHash);
   for (const [ticket, entry] of wsTicketStore.entries()) {
@@ -306,11 +404,12 @@ function revokeTokenSessions(tokenHash, reason) {
   }
   const set = clientSocketsByTokenHash.get(tokenHash);
   if (!set || !set.size) return 0;
+  const code = closeCode || 4401;
   let closed = 0;
   for (const ws of Array.from(set)) {
     try {
       if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_revoked", reason: reason || "Token revoked" }));
-      ws.close(4401, reason || "Token revoked"); closed++;
+      ws.close(code, reason || "Token revoked"); closed++;
     } catch {}
     untrackClientSocket(ws);
   }
@@ -332,14 +431,20 @@ function invalidateAuthCache() { authCache.clear(); }
 function issueWsTicket(principal) { const ticket = "rrt_" + randomHex(20); wsTicketStore.set(ticket, { principal, expiresAt: Date.now() + 30000 }); return ticket; }
 function consumeWsTicket(ticket) { const e = wsTicketStore.get(ticket); if (!e) return null; wsTicketStore.delete(ticket); return Date.now() > e.expiresAt ? null : e.principal; }
 
+function noteTokenUsageInMemory(tokenHash) {
+  if (!tokenHash) return;
+  const cur = tokenUsageBuffer.get(tokenHash);
+  if (cur) { cur.count++; cur.lastUsedAt = new Date(); }
+  else tokenUsageBuffer.set(tokenHash, { count: 1, lastUsedAt: new Date() });
+}
+
 // ============================================================================
-// Refresh-Ahead Non-Blocking Auth Cache (Eliminates MongoDB RTT from Hot Path!)
+// Refresh-Ahead Non-Blocking Auth Cache (Zero Per-Refresh Mongo Write Storms!)
 // ============================================================================
 async function fetchPrincipalFromDb(candidateHashes) {
   const hashes = Array.isArray(candidateHashes) ? candidateHashes : [candidateHashes];
   const tokDoc = await ApiToken.findOne({ tokenHash: { $in: hashes }, revoked: false }).lean();
   if (tokDoc) {
-    ApiToken.updateOne({ _id: tokDoc._id }, { $set: { lastUsedAt: new Date() } }).catch(() => {});
     return {
       isAdmin: false, cacheKey: tokDoc.tokenHash, tokenPrefix: tokDoc.tokenPrefix,
       ownerId: String(tokDoc.ownerId), nodeId: tokDoc.nodeId, name: tokDoc.name, role: tokDoc.role,
@@ -367,7 +472,7 @@ async function resolveGatewayBearer(rawToken) {
   for (const h of candidates) {
     const c = authCache.get(h);
     if (c && now < c.expiresAt) {
-      // Refresh-ahead asynchronously in background when close to expiry — ZERO latency hit to live request!
+      if (!c.principal.isAdmin) noteTokenUsageInMemory(c.principal.cacheKey);
       if (!c.refreshing && now >= c.refreshAt) {
         c.refreshing = true;
         fetchPrincipalFromDb([c.principal.cacheKey]).then((fresh) => {
@@ -385,23 +490,36 @@ async function resolveGatewayBearer(rawToken) {
 
   const principal = await fetchPrincipalFromDb(candidates);
   if (!principal) return null;
+  if (!principal.isAdmin) noteTokenUsageInMemory(principal.cacheKey);
   const entry = { principal, refreshAt: now + AUTH_REFRESH_AHEAD_MS, expiresAt: now + AUTH_CACHE_TTL_MS, refreshing: false };
   for (const ch of candidates) authCache.set(ch, entry);
   authCache.set(principal.cacheKey, entry);
   return principal;
 }
 
-function broadcastToOwner(ownerId, eventName, payload) {
-  const set = ownerSseStreams.get(String(ownerId)); if (!set || !set.size) return;
-  const frame = "event: " + eventName + "\ndata: " + JSON.stringify(payload) + "\n\n";
-  for (const res of set) { try { res.write(frame); } catch { set.delete(res); } }
+function hasSseViewers(ownerId, nodeId) {
+  const set = ownerSseStreams.get(String(ownerId));
+  if (!set || !set.size) return false;
+  if (!nodeId) return true;
+  for (const sub of set) if (!sub.nodeId || sub.nodeId === nodeId) return true;
+  return false;
 }
 
-function registerOwnerSse(ownerId, res) {
+function broadcastToOwner(ownerId, eventName, payload, filterNodeId) {
+  const set = ownerSseStreams.get(String(ownerId)); if (!set || !set.size) return;
+  const frame = "event: " + eventName + "\ndata: " + JSON.stringify(payload) + "\n\n";
+  for (const sub of set) {
+    if (filterNodeId && sub.nodeId && sub.nodeId !== filterNodeId && eventName !== "node_status") continue;
+    try { sub.res.write(frame); } catch { set.delete(sub); }
+  }
+}
+
+function registerOwnerSse(ownerId, res, nodeId) {
   const key = String(ownerId);
   if (!ownerSseStreams.has(key)) ownerSseStreams.set(key, new Set());
-  ownerSseStreams.get(key).add(res);
-  return () => { const s = ownerSseStreams.get(key); if (s) { s.delete(res); if (!s.size) ownerSseStreams.delete(key); } };
+  const sub = { res, nodeId: nodeId || null };
+  ownerSseStreams.get(key).add(sub);
+  return () => { const s = ownerSseStreams.get(key); if (s) { s.delete(sub); if (!s.size) ownerSseStreams.delete(key); } };
 }
 
 function getActiveNodeForOwner(nodeId, ownerId) {
@@ -415,15 +533,16 @@ function cleanupNodeRecord(record, reason) {
   for (const [, p] of record.pending.entries()) {
     clearTimeout(p.timer);
     recordNodeMetric(record.nodeId, { ok: false, failureKind: "disconnected", opType: p.opType });
-    p.reject(Object.assign(new Error(reason || "Phone node disconnected"), { statusCode: 503 }));
+    p.reject(Object.assign(new Error(reason || "Edge node disconnected"), { statusCode: 503 }));
   }
   record.pending.clear();
   if (activeNodes.get(record.nodeId) === record) {
     activeNodes.delete(record.nodeId);
-    Node.updateOne({ nodeId: record.nodeId }, { $set: { status: "offline", lastSeenAt: new Date() } }).catch(() => {});
+    Node.updateOne({ nodeId: record.nodeId }, { $set: { status: "offline", lastSeenAt: new Date(), lastDisconnectedAt: new Date() } }).catch(() => {});
+    recordAuditLog({ ownerId: record.ownerId, nodeId: record.nodeId, category: "DEVICE", action: "node_disconnected", level: record.intentionalDisconnect ? "info" : "warn", actor: "agent", message: "Edge node went offline (" + (reason || "disconnected") + ")" });
     broadcastToOwner(record.ownerId, "node_status", { nodeId: record.nodeId, status: "offline" });
     if (!record.intentionalDisconnect) {
-      raiseOrUpdateAlert(record.ownerId, record.nodeId, { code: "NODE_OFFLINE", severity: "critical", title: "Phone Node Offline", message: "Agent uplink disconnected (" + (reason || "lost") + ")" }, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(record.ownerId, "alert", a));
+      raiseOrUpdateAlert(record.ownerId, record.nodeId, { code: "NODE_OFFLINE", severity: "critical", title: "Edge Node Offline", message: "Agent uplink disconnected (" + (reason || "lost") + ")" }, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(record.ownerId, "alert", a, record.nodeId));
     }
   }
 }
@@ -431,7 +550,7 @@ function cleanupNodeRecord(record, reason) {
 function disconnectNode(nodeId, code, reason) {
   const rec = activeNodes.get(nodeId); if (!rec) return;
   rec.intentionalDisconnect = true;
-  try { rec.ws.close(code || 4401, reason || "Revoked"); } catch {}
+  try { rec.ws.close(code || 4410, reason || "Revoked"); } catch {}
   cleanupNodeRecord(rec, reason || "Disconnected");
 }
 
@@ -458,48 +577,58 @@ function isBulkMessage(m) {
   return false;
 }
 
-// Execute command with optional consistency="fast" Hub Hot Cache + Priority Lanes + Fail-Fast Circuit Breaker
+// Execute command with optional consistency="fast" Hub Hot Cache (generation-safe + TTL-clamped!)
 async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) {
   const o = opts || {};
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
+  let readKey = null;
+  let readStartGen = null;
 
-  // Fast-path Hub hot cache read (<5ms) when consistency="fast"
-  if (consistency === "fast" && messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
+  if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd) && messageObj.cmd.length >= 2) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
-    if (cu === "GET" && messageObj.cmd.length >= 2) {
-      const t0 = performance.now();
-      const cached = hotCache.get(nodeId, db, messageObj.cmd[1]);
-      if (cached.hit) {
-        const ms = Number((performance.now() - t0).toFixed(2));
-        recordNodeMetric(nodeId, { ok: true, opType: "GET", hubProcessingMs: ms, hubAgentRttMs: ms, redisMs: 0, agentMs: 0, fromCache: true });
-        return {
-          result: cached.value, cached: true, consistency: "fast", version: cached.version,
-          correlationId: messageObj.correlationId || ("cid_" + randomHex(6)), ms,
-          timings: { redis_ms: 0, agent_queue_wait_ms: 0, agent_processing_ms: 0, hub_processing_ms: ms, hub_agent_rtt_ms: ms }
-        };
+    if (cu === "GET") {
+      readKey = String(messageObj.cmd[1]);
+      readStartGen = hotCache.getGeneration(nodeId, db, readKey);
+      if (consistency === "fast") {
+        const t0 = performance.now();
+        const cached = hotCache.get(nodeId, db, readKey);
+        if (cached.hit) {
+          const ms = Number((performance.now() - t0).toFixed(2));
+          recordNodeMetric(nodeId, { ok: true, opType: "GET", hubProcessingMs: ms, hubAgentRttMs: ms, redisMs: 0, agentMs: 0, fromCache: true, correlationId: messageObj.correlationId });
+          return {
+            result: cached.value, cached: true, consistency: "fast", version: cached.version,
+            correlationId: messageObj.correlationId || ("cid_" + randomHex(6)), ms,
+            timings: { redis_ms: 0, agent_queue_wait_ms: 0, agent_processing_ms: 0, hub_processing_ms: ms, hub_agent_rtt_ms: ms }
+          };
+        }
       }
-    }
-  }
-
-  // Forward to phone node
-  const out = await sendToNode(nodeId, ownerId, messageObj, o.timeoutMs, o.onReqId);
-
-  // Maintain Hub Hot Cache consistency on reads and mutations
-  if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
-    const cu = String(messageObj.cmd[0]).toUpperCase();
-    if (cu === "GET" && messageObj.cmd.length >= 2) {
-      hotCache.set(nodeId, db, messageObj.cmd[1], out.result);
-    } else if (cu === "SET" && messageObj.cmd.length >= 3 && out.result === "OK") {
-      hotCache.set(nodeId, db, messageObj.cmd[1], String(messageObj.cmd[2]));
     } else if (MUTATING_CMDS.has(cu)) {
-      hotCache.invalidateKeys(nodeId, db, extractCommandKeys(messageObj.cmd));
+      // Pre-invalidate BEFORE sending to node so any concurrent in-flight GET sees bumped generation!
+      if (cu === "FLUSHDB" || cu === "FLUSHALL") hotCache.invalidateDb(nodeId, db);
+      else hotCache.invalidateKeys(nodeId, db, extractCommandKeys(messageObj.cmd));
     }
   } else if (messageObj.type === "redis_pipeline" && Array.isArray(messageObj.commands)) {
     for (const c of messageObj.commands) {
       if (Array.isArray(c) && MUTATING_CMDS.has(String(c[0]).toUpperCase())) {
         hotCache.invalidateKeys(nodeId, db, extractCommandKeys(c));
       }
+    }
+  }
+
+  const out = await sendToNode(nodeId, ownerId, messageObj, o.timeoutMs, o.onReqId);
+
+  if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
+    const cu = String(messageObj.cmd[0]).toUpperCase();
+    if (cu === "GET" && readKey !== null) {
+      hotCache.set(nodeId, db, readKey, out.result, undefined, readStartGen);
+    } else if ((cu === "SET" || cu === "SETEX" || cu === "PSETEX") && messageObj.cmd.length >= 3 && out.result === "OK") {
+      const ttlMs = parseSetTtlMs(messageObj.cmd);
+      const valArg = cu === "SET" ? String(messageObj.cmd[2]) : String(messageObj.cmd[3]);
+      hotCache.set(nodeId, db, String(messageObj.cmd[1]), valArg, ttlMs || undefined);
+    } else if (MUTATING_CMDS.has(cu)) {
+      if (cu === "FLUSHDB" || cu === "FLUSHALL") hotCache.invalidateDb(nodeId, db);
+      else hotCache.invalidateKeys(nodeId, db, extractCommandKeys(messageObj.cmd));
     }
   } else if (messageObj.type === "admin_op" && ["db_flush", "db_import", "key_set", "key_delete", "key_rename", "backup_restore"].includes(messageObj.op)) {
     hotCache.invalidateDb(nodeId, db);
@@ -517,14 +646,12 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
     const rec = getActiveNodeForOwner(nodeId, ownerId);
     if (!rec) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
-      return reject(Object.assign(new Error("Phone node is currently offline"), { statusCode: 503 }));
+      return reject(Object.assign(new Error("Edge node is currently offline"), { statusCode: 503 }));
     }
-    // Fail-fast circuit breaker (<5ms) when node missed recent 5s heartbeat!
     if (rec.healthy === false) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
-      return reject(Object.assign(new Error("Phone node uplink unhealthy (fast-fail circuit open)"), { statusCode: 503 }));
+      return reject(Object.assign(new Error("Edge node uplink unhealthy (fast-fail circuit open)"), { statusCode: 503 }));
     }
-    // Priority lane enforcement: bulk requests cannot consume the last FAST_LANE_RESERVE slots!
     const effectiveLimit = bulk ? (MAX_PENDING_PER_NODE - FAST_LANE_RESERVE) : MAX_PENDING_PER_NODE;
     if (rec.pending.size >= effectiveLimit) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "backpressure", opType });
@@ -543,16 +670,17 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
     const timer = setTimeout(() => {
       rec.pending.delete(reqId);
       const rtt = Number((performance.now() - tHubSend).toFixed(2));
-      recordNodeMetric(nodeId, { ok: false, failureKind: "timeout", opType, hubProcessingMs: hubPreSendMs, hubAgentRttMs: rtt });
+      recordNodeMetric(nodeId, { ok: false, failureKind: "timeout", opType, hubProcessingMs: hubPreSendMs, hubAgentRttMs: rtt, correlationId });
       try { if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "cancel_req", reqId, correlationId })); } catch {}
-      reject(Object.assign(new Error("Phone node request timed out (" + effectiveTimeout + "ms)"), { statusCode: 504 }));
+      recordErrorLog({ ownerId, nodeId, correlationId, source: "agent", statusCode: 504, code: "AGENT_TIMEOUT", message: "Edge node request timed out (" + effectiveTimeout + "ms)" });
+      reject(Object.assign(new Error("Edge node request timed out (" + effectiveTimeout + "ms)"), { statusCode: 504 }));
     }, effectiveTimeout);
 
     rec.pending.set(reqId, { resolve, reject, timer, tHubSend, hubPreSendMs, nodeId, opType, correlationId });
     rec.ws.send(JSON.stringify({ ...messageObj, reqId, correlationId, timeoutMs: effectiveTimeout }), (err) => {
       if (err) {
         const p = rec.pending.get(reqId);
-        if (p) { clearTimeout(p.timer); rec.pending.delete(reqId); recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType }); reject(Object.assign(new Error("Failed to transmit to phone node"), { statusCode: 502 })); }
+        if (p) { clearTimeout(p.timer); rec.pending.delete(reqId); recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType }); reject(Object.assign(new Error("Failed to transmit to edge node"), { statusCode: 502 })); }
       }
     });
   });
@@ -565,10 +693,13 @@ function isOriginAllowed(req) {
   return allowed.split(",").map((s) => s.trim()).filter(Boolean).includes(req.headers.origin);
 }
 
-// Prometheus text format /metrics
+function escPromLabel(val) {
+  return String(val || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+}
+
 function renderPrometheusMetrics() {
   const lines = [
-    "# HELP redrelay_hub_online_nodes Currently connected Android edge nodes",
+    "# HELP redrelay_hub_online_nodes Currently connected edge nodes",
     "# TYPE redrelay_hub_online_nodes gauge",
     "redrelay_hub_online_nodes " + activeNodes.size,
     "# HELP redrelay_hub_client_connections Currently connected SDK/WS application clients",
@@ -577,13 +708,13 @@ function renderPrometheusMetrics() {
     "# HELP redrelay_hub_hotcache_hits_total Total Hub hot cache read hits (fast mode)",
     "# TYPE redrelay_hub_hotcache_hits_total counter",
     "redrelay_hub_hotcache_hits_total " + hotCache.stats.hits,
-    "# HELP redrelay_hub_hotcache_misses_total Total Hub hot cache misses",
-    "# TYPE redrelay_hub_hotcache_misses_total counter",
-    "redrelay_hub_hotcache_misses_total " + hotCache.stats.misses
+    "# HELP redrelay_hub_hotcache_bytes Current Hub hot cache memory bytes",
+    "# TYPE redrelay_hub_hotcache_bytes gauge",
+    "redrelay_hub_hotcache_bytes " + hotCache.totalBytes
   ];
   for (const [nodeId, b] of nodeMetricsMap.entries()) {
     const st = getLatencyStats(nodeId);
-    const lbl = '{node="' + nodeId.replace(/"/g, "") + '"}';
+    const lbl = '{node="' + escPromLabel(nodeId) + '"}';
     lines.push("redrelay_node_requests_total" + lbl + " " + b.totalRequests);
     lines.push("redrelay_node_errors_total" + lbl + " " + b.errorCount);
     lines.push("redrelay_node_timeouts_total" + lbl + " " + b.timeoutCount);
@@ -600,9 +731,24 @@ function renderPrometheusMetrics() {
 let shutdownInProgress = false;
 async function gracefulShutdownRelay() {
   shutdownInProgress = true;
-  for (const [, ws] of clientSocketsByConnId.entries()) { try { ws.close(1001, "Hub shutting down"); } catch {} }
-  for (const [, rec] of activeNodes.entries()) { rec.intentionalDisconnect = true; try { rec.ws.close(1001, "Hub shutting down"); } catch {} cleanupNodeRecord(rec, "Hub shutting down"); }
-  for (const [, set] of ownerSseStreams.entries()) { for (const res of set) { try { res.end(); } catch {} } }
+  // Send jittered reconnect hints before closing to avoid reconnect storms on deploy!
+  for (const [, ws] of clientSocketsByConnId.entries()) {
+    try {
+      const jitter = 500 + Math.floor(Math.random() * 4500);
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "reconnect", afterMs: jitter, reason: "Hub restarting" }));
+      ws.close(1001, "Hub shutting down");
+    } catch {}
+  }
+  for (const [, rec] of activeNodes.entries()) {
+    rec.intentionalDisconnect = true;
+    try {
+      const jitter = 800 + Math.floor(Math.random() * 5000);
+      if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "reconnect", afterMs: jitter, reason: "Hub restarting" }));
+      rec.ws.close(1001, "Hub shutting down");
+    } catch {}
+    cleanupNodeRecord(rec, "Hub shutting down");
+  }
+  for (const [, set] of ownerSseStreams.entries()) { for (const sub of set) { try { sub.res.end(); } catch {} } }
   ownerSseStreams.clear();
 }
 
@@ -611,46 +757,66 @@ function attachWebSockets(httpServer) {
   const clientWss = new WebSocketServer({ noServer: true, maxPayload: 5 * 1024 * 1024, perMessageDeflate: false });
 
   httpServer.on("upgrade", async (req, socket, head) => {
-    if (shutdownInProgress) { socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n"); socket.destroy(); return; }
-    let urlObj; try { urlObj = new URL(req.url, "http://127.0.0.1"); } catch { socket.write("HTTP/1.1 400 Bad Request\r\n\r\n"); socket.destroy(); return; }
+    // P0-2 FIXED: attach socket error handler IMMEDIATELY before any await!
+    let socketClosed = false;
+    socket.on("error", () => { socketClosed = true; try { socket.destroy(); } catch {} });
+    socket.on("close", () => { socketClosed = true; });
+
+    const safeFail = (statusLine) => {
+      if (socketClosed || socket.destroyed) return;
+      try { socket.write("HTTP/1.1 " + statusLine + "\r\n\r\n"); socket.destroy(); } catch {}
+    };
+
+    if (shutdownInProgress) return safeFail("503 Service Unavailable");
+    let urlObj; try { urlObj = new URL(req.url, "http://127.0.0.1"); } catch { return safeFail("400 Bad Request"); }
 
     if (urlObj.pathname === "/_agent/uplink") {
+      const ip = extractClientIp(req);
+      if (isAgentIpThrottled(ip)) return safeFail("429 Too Many Requests");
       const nodeId = String(req.headers["x-node-id"] || "").trim(), nodeSecret = String(req.headers["x-node-secret"] || "").trim(), deviceId = String(req.headers["x-device-id"] || "").trim();
-      if (!nodeId || !nodeSecret || !deviceId) { socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); socket.destroy(); return; }
+      if (!nodeId || !nodeSecret || !deviceId) return safeFail("401 Unauthorized");
       try {
         const nodeDoc = await Node.findOne({ nodeId }).lean();
+        if (socketClosed || socket.destroyed) return;
         if (!nodeDoc || nodeDoc.revoked || nodeDoc.deviceId !== deviceId || !safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash)) {
-          agentWss.handleUpgrade(req, socket, head, (ws) => ws.close(4401, "Invalid or revoked node credentials")); return;
+          agentWss.handleUpgrade(req, socket, head, (ws) => {
+            ws.on("error", () => {});
+            ws.close(nodeDoc && nodeDoc.revoked ? 4410 : 4401, nodeDoc && nodeDoc.revoked ? "Revoked by owner" : "Invalid node credentials");
+          });
+          return;
         }
         agentWss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on("error", () => {});
           ws.nodeId = nodeDoc.nodeId; ws.ownerId = String(nodeDoc.ownerId); ws.deviceId = nodeDoc.deviceId;
           ws.alertConfig = mergeAlertConfig(nodeDoc.alertConfig); ws.agentVersion = String(req.headers["x-agent-version"] || "unknown");
-          ws.agentIp = extractClientIp(req); agentWss.emit("connection", ws, req);
+          ws.agentIp = ip; agentWss.emit("connection", ws, req);
         });
-      } catch { socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n"); socket.destroy(); }
+      } catch { safeFail("500 Internal Server Error"); }
       return;
     }
 
     const directMatch = urlObj.pathname.match(/^\/db\/(\d+)$/), v1Match = urlObj.pathname.match(/^\/v1\/([a-zA-Z0-9_-]+)\/db\/(\d+)$/);
     if (directMatch || v1Match) {
       const ip = extractClientIp(req);
-      if (isGatewayIpBlocked(ip)) { socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n"); socket.destroy(); return; }
-      if (!isOriginAllowed(req)) { socket.write("HTTP/1.1 403 Forbidden\r\n\r\n"); socket.destroy(); return; }
+      if (isGatewayIpBlocked(ip)) return safeFail("429 Too Many Requests");
+      if (!isOriginAllowed(req)) return safeFail("403 Forbidden");
       const explicitNodeId = v1Match ? v1Match[1] : null, db = Number(v1Match ? v1Match[2] : directMatch[1]);
-      if (isNaN(db) || db < 0 || db > 31) { socket.write("HTTP/1.1 400 Bad Request\r\n\r\n"); socket.destroy(); return; }
+      if (isNaN(db) || db < 0 || db > 31) return safeFail("400 Bad Request");
       const authHeader = req.headers.authorization || "", ticketParam = String(urlObj.searchParams.get("ticket") || "").trim();
       const rawToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
 
       try {
         let principal = ticketParam ? consumeWsTicket(ticketParam) : null;
         if (!principal && rawToken) principal = await resolveGatewayBearer(rawToken);
-        if (!principal) { recordGatewayAuthFail(ip); socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n"); socket.destroy(); return; }
-        if (explicitNodeId && principal.nodeId !== explicitNodeId) { socket.write("HTTP/1.1 403 Forbidden\r\n\r\n"); socket.destroy(); return; }
-        if (!principal.isAdmin && !principal.allowedDbs.includes(db)) { socket.write("HTTP/1.1 403 Forbidden\r\n\r\n"); socket.destroy(); return; }
+        if (socketClosed || socket.destroyed) return;
+        if (!principal) { recordGatewayAuthFail(ip); return safeFail("401 Unauthorized"); }
+        if (explicitNodeId && principal.nodeId !== explicitNodeId) return safeFail("403 Forbidden");
+        if (!principal.isAdmin && !principal.allowedDbs.includes(db)) return safeFail("403 Forbidden");
         const existingSet = clientSocketsByTokenHash.get(principal.cacheKey);
-        if (existingSet && existingSet.size >= MAX_WS_PER_TOKEN) { socket.write("HTTP/1.1 429 Too Many Requests\r\n\r\n"); socket.destroy(); return; }
+        if (existingSet && existingSet.size >= MAX_WS_PER_TOKEN) return safeFail("429 Too Many Requests");
 
         clientWss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on("error", () => {});
           const nowMs = Date.now();
           ws.tokenMeta = {
             connId: "conn_" + randomHex(6), principal, tokenHash: principal.cacheKey, tokenPrefix: principal.tokenPrefix || "",
@@ -663,14 +829,16 @@ function attachWebSockets(httpServer) {
           trackClientSocket(ws, principal.cacheKey, principal.nodeId);
           clientWss.emit("connection", ws, req);
         });
-      } catch { socket.write("HTTP/1.1 500 Internal Server Error\r\n\r\n"); socket.destroy(); }
+      } catch { safeFail("500 Internal Server Error"); }
       return;
     }
-    socket.write("HTTP/1.1 404 Not Found\r\n\r\n"); socket.destroy();
+    safeFail("404 Not Found");
   });
 
-  // --- Agent Socket Lifecycle ---
-  agentWss.on("connection", async (ws) => {
+  // --- Agent Socket Lifecycle (P0-2 FIXED: SYNCHRONOUS listeners BEFORE any DB work!) ---
+  agentWss.on("connection", (ws) => {
+    ws.on("error", () => {});
+
     const prev = activeNodes.get(ws.nodeId);
     if (prev && prev.ws && prev.ws !== ws) { prev.intentionalDisconnect = true; cleanupNodeRecord(prev, "Replaced by newer uplink"); try { prev.ws.close(1000, "Replaced"); } catch {} }
 
@@ -686,16 +854,19 @@ function attachWebSockets(httpServer) {
     };
     activeNodes.set(ws.nodeId, record);
 
-    await Node.updateOne({ nodeId: ws.nodeId }, { $set: { status: "online", agentVersion: ws.agentVersion, lastSeenAt: new Date() } }).catch(() => {});
-    broadcastToOwner(ws.ownerId, "node_status", { nodeId: ws.nodeId, status: "online", agentVersion: ws.agentVersion });
+    // Attach ALL event listeners synchronously FIRST so zero early frames or errors are ever missed!
+    ws.on("pong", () => {
+      record.missedPongs = 0; record.healthy = true; record.lastHeartbeatAt = new Date().toISOString();
+      if (record.pingSentAtMs !== null) {
+        const sampleRtt = Math.max(0.1, performance.now() - record.pingSentAtMs);
+        record.pingSentAtMs = null;
+        record.ewmaRttMs = record.ewmaRttMs === null ? sampleRtt : (0.3 * sampleRtt + 0.7 * record.ewmaRttMs);
+      }
+    });
 
-    if (recTimes.length >= 4) {
-      raiseOrUpdateAlert(ws.ownerId, ws.nodeId, { code: "RECONNECT_SPIKE", severity: "warn", title: "Reconnection Spike", message: recTimes.length + " uplink reconnects in 5m" }, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a));
-    }
+    ws.on("close", () => cleanupNodeRecord(record, "Edge node disconnected"));
 
-    ws.on("pong", () => { record.missedPongs = 0; record.healthy = true; record.lastHeartbeatAt = new Date().toISOString(); });
-
-    ws.on("message", async (raw) => {
+    ws.on("message", (raw) => {
       record.missedPongs = 0; record.healthy = true; record.lastHeartbeatAt = new Date().toISOString();
       let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
 
@@ -720,11 +891,11 @@ function attachWebSockets(httpServer) {
           const rMs = typeof t.redis_ms === "number" ? t.redis_ms : (typeof data.ms === "number" ? data.ms : null);
           const aMs = typeof t.agent_processing_ms === "number" ? t.agent_processing_ms : null;
           const qMs = typeof t.agent_queue_wait_ms === "number" ? t.agent_queue_wait_ms : null;
-          recordNodeMetric(ws.nodeId, { ok: true, opType: p.opType, hubProcessingMs: p.hubPreSendMs, hubQueueWaitMs: qMs, hubAgentRttMs, redisMs: rMs, agentMs: aMs });
+          recordNodeMetric(ws.nodeId, { ok: true, opType: p.opType, hubProcessingMs: p.hubPreSendMs, hubQueueWaitMs: qMs, hubAgentRttMs, redisMs: rMs, agentMs: aMs, correlationId: p.correlationId });
           p.resolve({ ...data, correlationId: p.correlationId, timings: { redis_ms: rMs, agent_queue_wait_ms: qMs, agent_processing_ms: aMs, hub_processing_ms: p.hubPreSendMs, hub_agent_rtt_ms: hubAgentRttMs } });
         } else {
           const isTimeout = msg.code === 504;
-          recordNodeMetric(ws.nodeId, { ok: false, failureKind: isTimeout ? "timeout" : "error", opType: p.opType, hubAgentRttMs: isTimeout ? hubAgentRttMs : null });
+          recordNodeMetric(ws.nodeId, { ok: false, failureKind: isTimeout ? "timeout" : "error", opType: p.opType, hubAgentRttMs: isTimeout ? hubAgentRttMs : null, correlationId: p.correlationId });
           p.reject(Object.assign(new Error(msg.error || "Node error"), { statusCode: msg.code || 500 }));
         }
         return;
@@ -732,32 +903,53 @@ function attachWebSockets(httpServer) {
 
       if (msg.type === "agent_hello") {
         if (msg.agentVersion) record.agentVersion = msg.agentVersion;
-        if (msg.profile) await Node.updateOne({ nodeId: ws.nodeId }, { $set: { profile: msg.profile, agentVersion: record.agentVersion, lastSeenAt: new Date() } }).catch(() => {});
+        if (msg.profile) Node.updateOne({ nodeId: ws.nodeId }, { $set: { profile: msg.profile, agentVersion: record.agentVersion, lastSeenAt: new Date() } }).catch(() => {});
         return;
       }
 
       if (msg.type === "telemetry") {
         record.lastTelemetry = msg.hardware || null; record.lastRedis = msg.redis || null;
-        const latStats = getLatencyStats(ws.nodeId);
-        broadcastToOwner(ws.ownerId, "telemetry", { nodeId: ws.nodeId, hardware: record.lastTelemetry, redis: record.lastRedis, latency: latStats, lastHeartbeatAt: record.lastHeartbeatAt });
-        const triggered = evaluateAlertConditions({ telemetry: record.lastTelemetry, redis: record.lastRedis, latency: latStats, pendingQueueDepth: record.pending.size, reconnectsIn5m: (nodeReconnectHistory.get(ws.nodeId) || []).length, alertConfig: record.alertConfig });
-        for (const spec of triggered) raiseOrUpdateAlert(ws.ownerId, ws.nodeId, spec, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a));
+        const viewerOnline = hasSseViewers(ws.ownerId, ws.nodeId);
+        const latStats = viewerOnline ? getLatencyStats(ws.nodeId) : null;
+        if (viewerOnline) {
+          broadcastToOwner(ws.ownerId, "telemetry", { nodeId: ws.nodeId, hardware: record.lastTelemetry, redis: record.lastRedis, latency: latStats, lastHeartbeatAt: record.lastHeartbeatAt }, ws.nodeId);
+        }
+        const evalLat = latStats || getLatencyStats(ws.nodeId);
+        const triggered = evaluateAlertConditions({ telemetry: record.lastTelemetry, redis: record.lastRedis, latency: evalLat, pendingQueueDepth: record.pending.size, reconnectsIn5m: (nodeReconnectHistory.get(ws.nodeId) || []).length, alertConfig: record.alertConfig });
+        for (const spec of triggered) raiseOrUpdateAlert(ws.ownerId, ws.nodeId, spec, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a, ws.nodeId));
+        autoResolveClearedAlerts(ws.ownerId, ws.nodeId, triggered.map((t) => t.code)).catch(() => {});
+
         const nowMs = Date.now();
-        if (nowMs - record.lastDbPersistMs >= 45000) {
+        if (nowMs - record.lastDbPersistMs >= 60000) {
           record.lastDbPersistMs = nowMs;
           Node.updateOne({ nodeId: ws.nodeId }, { $set: { lastTelemetry: record.lastTelemetry, lastRedisSummary: record.lastRedis, lastSeenAt: new Date(), status: "online" } }).catch(() => {});
+          if (record.lastRedis && Array.isArray(record.lastRedis.dbs)) {
+            for (const dbItem of record.lastRedis.dbs) {
+              if (dbItem.keys > 0 || dbItem.db === 0) syncDatabaseRecord({ ownerId: ws.ownerId, nodeId: ws.nodeId, dbIndex: dbItem.db, keyCount: dbItem.keys, expiringCount: dbItem.expires });
+            }
+          }
         }
         return;
       }
 
-      if (msg.type === "audit_event" && msg.line) broadcastToOwner(ws.ownerId, "audit", { nodeId: ws.nodeId, line: msg.line });
+      if (msg.type === "audit_event" && msg.line) broadcastToOwner(ws.ownerId, "audit", { nodeId: ws.nodeId, line: msg.line }, ws.nodeId);
     });
 
-    ws.on("close", () => cleanupNodeRecord(record, "Phone node disconnected"));
-    ws.on("error", () => {});
+    // Perform async DB status update AFTER listeners are attached!
+    Node.updateOne({ nodeId: ws.nodeId }, { $set: { status: "online", agentVersion: ws.agentVersion, lastSeenAt: new Date(), lastConnectedAt: new Date() }, $inc: { connectionCount: 1 } }).catch(() => {});
+    if (recTimes.length <= 2) {
+      // Sample connect audit logs when a phone is flapping to prevent Mongo write bloat
+      recordAuditLog({ ownerId: ws.ownerId, nodeId: ws.nodeId, category: "DEVICE", action: "node_connected", level: "info", actor: "agent", ip: ws.agentIp, message: "Edge node connected online (agent v" + ws.agentVersion + ")" });
+    }
+    broadcastToOwner(ws.ownerId, "node_status", { nodeId: ws.nodeId, status: "online", agentVersion: ws.agentVersion });
+    autoResolveClearedAlerts(ws.ownerId, ws.nodeId, []).catch(() => {});
+
+    if (recTimes.length >= 4) {
+      raiseOrUpdateAlert(ws.ownerId, ws.nodeId, { code: "RECONNECT_SPIKE", severity: "warn", title: "Reconnection Spike", message: recTimes.length + " uplink reconnects in 5m" }, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a, ws.nodeId));
+    }
   });
 
-  // --- Persistent Client App WebSocket Proxy (ZERO MongoDB RTT in hot path!) ---
+  // --- Persistent Client App WebSocket Proxy ---
   clientWss.on("connection", (ws) => {
     const meta = ws.tokenMeta;
     ws.on("message", async (raw) => {
@@ -777,7 +969,7 @@ function attachWebSockets(httpServer) {
       try {
         if (Array.isArray(pipeline) && pipeline.length) {
           for (const item of pipeline) {
-            if (!checkKeyPrefixScope(meta.principal, item)) throw Object.assign(new Error("Pipeline violates token keyPrefix policy"), { statusCode: 403 });
+            if (!checkKeyPrefixScope(meta.principal, item)) throw Object.assign(new Error("Pipeline violates token keyPrefix policy or invalid args"), { statusCode: 403 });
             const rng = checkCommandRangeSafety(item); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
           }
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
@@ -785,7 +977,7 @@ function attachWebSockets(httpServer) {
           }, { consistency, timeoutMs: Math.min(30000, Number(timeoutMs || 8000)), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.name + ":wspipe:" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
@@ -796,7 +988,7 @@ function attachWebSockets(httpServer) {
         if (Array.isArray(cmd) && cmd.length) {
           const cu = String(cmd[0]).toUpperCase();
           if (cu === "GET" || cu === "MGET") meta.getCount++; else if (cu === "SET" || cu === "MSET" || cu === "SETEX") meta.setCount++;
-          if (!checkKeyPrefixScope(meta.principal, cmd)) throw Object.assign(new Error("Command violates token keyPrefix policy"), { statusCode: 403 });
+          if (!checkKeyPrefixScope(meta.principal, cmd)) throw Object.assign(new Error("Command violates token keyPrefix policy or invalid args"), { statusCode: 403 });
           const rng = checkCommandRangeSafety(cmd); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
 
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
@@ -804,7 +996,7 @@ function attachWebSockets(httpServer) {
           }, { consistency, timeoutMs: Math.min(15000, Number(timeoutMs || 4000)), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.name + ":ws:" + String(idempotencyKey).slice(0, 80), cmd, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:" + String(idempotencyKey).slice(0, 80), cmd, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
@@ -826,7 +1018,7 @@ function attachWebSockets(httpServer) {
     ws.on("error", () => {});
   });
 
-  // 1. Fast 5-second app-level ping -> detects dead phone in ~10s (2 misses) + measures live EWMA RTT!
+  // 1. Single lightweight WS protocol ping every 5s (removes duplicate JSON hub_ping overhead!)
   setInterval(() => {
     for (const [, rec] of activeNodes.entries()) {
       if (rec.missedPongs >= 2) {
@@ -834,43 +1026,45 @@ function attachWebSockets(httpServer) {
         cleanupNodeRecord(rec, "Agent 5s heartbeat timeout (2 misses)");
         continue;
       }
-      if (rec.missedPongs >= 1) {
-        // Mark unhealthy after 1 missed 5s ping -> enables <5ms fail-fast circuit breaker
-        rec.healthy = false;
-      }
+      if (rec.missedPongs >= 1) rec.healthy = false;
       rec.missedPongs++;
       rec.pingSentAtMs = performance.now();
-      try {
-        rec.ws.ping();
-        if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "hub_ping", pingId: randomHex(4), ts: Date.now() }));
-      } catch {}
+      try { rec.ws.ping(); } catch {}
     }
   }, 5000).unref();
 
-  // 2. Background 60s revalidation for active WS sockets (OFF hot path!) + stale memory eviction
+  // 2. Background 60s housekeeping + non-blocking token revalidation + batched token usage flush
+  let tickCount = 0;
   setInterval(async () => {
+    tickCount++;
     const now = Date.now();
     wsIdempotencyMgr.cleanup();
     for (const [k, v] of wsTicketStore.entries()) if (now > v.expiresAt) wsTicketStore.delete(k);
     for (const [k, v] of authCache.entries()) if (now > v.expiresAt) authCache.delete(k);
     for (const [k, v] of gatewayAuthFailByIp.entries()) if (now > v.resetAt) gatewayAuthFailByIp.delete(k);
-    // Evict stale rate buckets (>10m idle) and dead nodeMetricsMap (>1h idle)
+    for (const [k, v] of agentAuthThrottleByIp.entries()) if (now > v.resetAt) agentAuthThrottleByIp.delete(k);
     for (const [k, v] of tokenRateBuckets.entries()) if (now - v.lastRefillMs > 600000) tokenRateBuckets.delete(k);
     for (const [nid, b] of nodeMetricsMap.entries()) if (!activeNodes.has(nid) && now - b.lastTouchedMs > 3600000) nodeMetricsMap.delete(nid);
 
-    // Background-revalidate active WS tokens without blocking live frames
+    // Flush batched token usage counts every 5 minutes (cuts Mongo writes by >95%!)
+    if (tickCount % 5 === 0 && tokenUsageBuffer.size > 0) {
+      const batch = Array.from(tokenUsageBuffer.entries());
+      tokenUsageBuffer.clear();
+      const ops = batch.map(([tokenHash, info]) => ({
+        updateOne: { filter: { tokenHash }, update: { $inc: { usageCount: info.count }, $set: { lastUsedAt: info.lastUsedAt } } }
+      }));
+      ApiToken.bulkWrite(ops, { ordered: false }).catch(() => {});
+    }
+
     for (const [tokHash, sockSet] of Array.from(clientSocketsByTokenHash.entries())) {
       if (!sockSet || !sockSet.size) continue;
       const fresh = await fetchPrincipalFromDb([tokHash]).catch(() => undefined);
-      if (fresh === undefined) continue; // Transient DB issue — don't falsely kick clients
-      if (!fresh) {
-        revokeTokenSessions(tokHash, "Token revoked (background revalidation)");
-        continue;
-      }
+      if (fresh === undefined) continue;
+      if (!fresh) { revokeTokenSessions(tokHash, "Token revoked", 4401); continue; }
       for (const ws of Array.from(sockSet)) {
         const m = ws.tokenMeta;
         if (m && (fresh.role !== m.role || (!fresh.isAdmin && !fresh.allowedDbs.includes(m.db)))) {
-          try { ws.close(4401, "Token permissions changed"); } catch {}
+          try { ws.close(4408, "Token permissions changed"); } catch {}
           untrackClientSocket(ws);
         } else if (m) {
           m.principal = fresh;
@@ -884,6 +1078,7 @@ module.exports = {
   activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
   listClientConnections, disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, checkCommandRangeSafety,
+  areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
   recordNodeMetric, getLatencyStats, resetMetricsForTest, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,

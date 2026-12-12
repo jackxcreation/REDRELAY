@@ -11,7 +11,9 @@ class IdempotencyManager {
   cleanup() {
     const now = Date.now();
     for (const [k, v] of this.store.entries()) {
-      if (v.status === "done" && now > v.expiresAt) this.store.delete(k);
+      if ((v.status === "done" || v.status === "ambiguous") && now > v.expiresAt) {
+        this.store.delete(k);
+      }
     }
   }
 
@@ -26,6 +28,12 @@ class IdempotencyManager {
       if (existing.status === "done" && Date.now() <= existing.expiresAt) {
         return { ...existing.body, idempotentReplay: true };
       }
+      if (existing.status === "ambiguous" && Date.now() <= existing.expiresAt) {
+        throw Object.assign(
+          new Error("Previous request with this idempotency key timed out in an uncertain state; verify state or use a new idempotency key"),
+          { statusCode: 409, code: "IDEMPOTENCY_OUTCOME_UNCERTAIN" }
+        );
+      }
       if (existing.status === "in_flight") {
         const shared = await existing.promise;
         return { ...shared, idempotentReplay: true };
@@ -39,7 +47,14 @@ class IdempotencyManager {
       entry.expiresAt = Date.now() + this.ttlMs;
       return body;
     }).catch((err) => {
-      this.store.delete(scopeKey);
+      const code = (err && err.statusCode) || 500;
+      if (code === 504 || code === 502) {
+        // Timeout/disconnect after forwarding: execution outcome is uncertain; keep tombstone to block double-write!
+        entry.status = "ambiguous";
+        entry.expiresAt = Date.now() + this.ttlMs;
+      } else {
+        this.store.delete(scopeKey);
+      }
       throw err;
     });
 

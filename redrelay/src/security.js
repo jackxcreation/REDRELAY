@@ -15,7 +15,7 @@ const WRITE_CMDS = new Set([
   "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "HSET", "HMSET", "HSETNX",
   "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST",
   "LPUSH", "RPUSH", "LSET", "LTRIM", "SADD", "ZADD", "ZINCRBY", "APPEND", "RENAME", "RENAMENX",
-  "GETSET", "HINCRBY", "HINCRBYFLOAT", "PFADD", "XADD"
+  "GETSET", "GETDEL", "SETRANGE", "COPY", "HINCRBY", "HINCRBYFLOAT", "PFADD", "XADD"
 ]);
 
 const DELETE_CMDS = new Set([
@@ -41,6 +41,16 @@ function isCommandAllowed(cmdUpper, role, isConsoleCli) {
   return WRITE_CMDS.has(cmdUpper) || DELETE_CMDS.has(cmdUpper);
 }
 
+function areAllArgsPrimitives(cmdArr) {
+  if (!Array.isArray(cmdArr) || !cmdArr.length) return false;
+  for (let i = 0; i < cmdArr.length; i++) {
+    const t = typeof cmdArr[i];
+    if (t !== "string" && t !== "number") return false;
+    if (t === "number" && !Number.isFinite(cmdArr[i])) return false;
+  }
+  return true;
+}
+
 function isWriteOrDelete(cmdUpper) {
   return WRITE_CMDS.has(cmdUpper) || DELETE_CMDS.has(cmdUpper);
 }
@@ -52,6 +62,8 @@ const recentAuditRing = [];
 let auditStream = null;
 let auditBytes = 0;
 let auditListener = null;
+let auditPushWinStart = 0;
+let auditPushCount = 0;
 
 function initAudit(onLine) {
   ensureDirs();
@@ -64,6 +76,7 @@ function initAudit(onLine) {
     }
   } catch {}
   auditStream = fs.createWriteStream(AUDIT_LOG_FILE, { flags: "a" });
+  auditStream.on("error", () => { try { auditStream.destroy(); } catch {} auditStream = null; });
 }
 
 function writeAudit(line) {
@@ -71,7 +84,9 @@ function writeAudit(line) {
     recentAuditRing.push(line);
     if (recentAuditRing.length > MAX_RING) recentAuditRing.shift();
     if (auditListener) {
-      try { auditListener(line); } catch {}
+      const now = Date.now();
+      if (now - auditPushWinStart > 1000) { auditPushWinStart = now; auditPushCount = 0; }
+      if (auditPushCount < 15) { auditPushCount++; try { auditListener(line); } catch {} }
     }
     const bytes = Buffer.byteLength(line + "\n", "utf8");
     auditBytes += bytes;
@@ -80,10 +95,13 @@ function writeAudit(line) {
         auditStream.end();
         if (fs.existsSync(AUDIT_LOG_FILE)) fs.renameSync(AUDIT_LOG_FILE, AUDIT_LOG_FILE + ".prev");
         auditStream = fs.createWriteStream(AUDIT_LOG_FILE, { flags: "a" });
+        auditStream.on("error", () => { try { auditStream.destroy(); } catch {} auditStream = null; });
         auditBytes = bytes;
       } catch {}
     }
-    if (auditStream) auditStream.write(line + "\n");
+    if (auditStream && !auditStream.destroyed) {
+      try { auditStream.write(line + "\n"); } catch {}
+    }
   });
 }
 
@@ -327,6 +345,7 @@ module.exports = {
   DELETE_CMDS,
   DENIED_CMDS,
   isCommandAllowed,
+  areAllArgsPrimitives,
   isWriteOrDelete,
   initAudit,
   writeAudit,

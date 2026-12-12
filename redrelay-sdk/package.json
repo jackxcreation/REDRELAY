@@ -1,6 +1,6 @@
 {
   "name": "redrelay-sdk",
-  "version": "2.3.0",
+  "version": "3.0.0",
   "description": "Ultra-low-latency persistent WebSocket, Auto-Pipeline & ioredis-compatible client SDK for RedRelay Cloud Hub",
   "main": "src/index.js",
   "types": "types/index.d.ts",

@@ -5,15 +5,10 @@ const os = require("os");
 const path = require("path");
 const { exec } = require("child_process");
 const {
-  DATA_DIR,
-  USAGE_FILE,
-  readJsonSafe,
-  writeJsonAtomic,
-  getIstDateKey,
-  getPropAsync,
-  initDeviceProfileAsync,
-  loadConfig
+  DATA_DIR, USAGE_FILE, readJsonSafe, writeJsonAtomic,
+  getIstDateKey, getPropAsync, initDeviceProfileAsync, loadConfig, isTermuxEnv
 } = require("./config");
+const { detectPlatform } = require("./platform");
 
 function execAsync(cmd, timeoutMs) {
   return new Promise((resolve) => {
@@ -25,9 +20,7 @@ function execAsync(cmd, timeoutMs) {
 }
 
 function readTextSafe(filePath) {
-  try {
-    if (fs.existsSync(filePath)) return fs.readFileSync(filePath, "utf8").trim();
-  } catch {}
+  try { if (fs.existsSync(filePath)) return fs.readFileSync(filePath, "utf8").trim(); } catch {}
   return "";
 }
 
@@ -45,14 +38,16 @@ let prevCpuSnap = null;
 let staticGpuModel = null;
 
 function readCpuTimes() {
-  const procStat = readTextSafe("/proc/stat");
-  if (procStat) {
-    const line = procStat.split("\n")[0] || "";
-    if (line.startsWith("cpu ")) {
-      const parts = line.trim().split(/\s+/).slice(1).map(Number);
-      const idle = (parts[3] || 0) + (parts[4] || 0);
-      const total = parts.reduce((a, b) => a + (isNaN(b) ? 0 : b), 0);
-      return { idle, total };
+  if (process.platform === "linux" || isTermuxEnv()) {
+    const procStat = readTextSafe("/proc/stat");
+    if (procStat) {
+      const line = procStat.split("\n")[0] || "";
+      if (line.startsWith("cpu ")) {
+        const parts = line.trim().split(/\s+/).slice(1).map(Number);
+        const idle = (parts[3] || 0) + (parts[4] || 0);
+        const total = parts.reduce((a, b) => a + (isNaN(b) ? 0 : b), 0);
+        return { idle, total };
+      }
     }
   }
   const cpus = os.cpus() || [];
@@ -74,19 +69,29 @@ function getCpuMetrics(soc) {
   }
   prevCpuSnap = cur;
 
-  const cores = (os.cpus() || []).length || 1;
+  const cpus = os.cpus() || [];
+  const cores = cpus.length || 1;
   const freqsMhz = [];
-  for (let i = 0; i < Math.min(cores, 16); i++) {
-    const khz = Number(readTextSafe("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq"));
-    if (khz > 0) freqsMhz.push(Math.round(khz / 1000));
+
+  if (isTermuxEnv() || process.platform === "linux") {
+    for (let i = 0; i < Math.min(cores, 16); i++) {
+      const khz = Number(readTextSafe("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq"));
+      if (khz > 0) freqsMhz.push(Math.round(khz / 1000));
+    }
   }
+  if (!freqsMhz.length) {
+    for (const c of cpus) {
+      if (c && c.speed > 0) freqsMhz.push(Math.round(c.speed));
+    }
+  }
+
   const avgFreqMhz = freqsMhz.length ? Math.round(freqsMhz.reduce((a, b) => a + b, 0) / freqsMhz.length) : null;
   const maxFreqMhz = freqsMhz.length ? Math.max.apply(null, freqsMhz) : null;
   const loads = os.loadavg();
 
   return {
     cores,
-    soc: soc || os.arch(),
+    soc: soc || ((cpus[0] && cpus[0].model) ? String(cpus[0].model).trim() : os.arch()),
     arch: process.arch,
     usagePct,
     avgFreqMhz,
@@ -99,7 +104,23 @@ function getCpuMetrics(soc) {
 
 async function getGpuMetrics(force) {
   const now = Date.now();
-  if (!force && cache.gpu.data && now - cache.gpu.at < 15000) return cache.gpu.data;
+  if (!force && cache.gpu.data && now - cache.gpu.at < 30000) return cache.gpu.data;
+
+  const plat = detectPlatform();
+  if (plat.isPc) {
+    if (staticGpuModel === null) {
+      if (plat.osFamily === "windows") {
+        const out = await execAsync('powershell -NoProfile -Command "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)"', 3500);
+        staticGpuModel = out || "PC GPU";
+      } else if (plat.osFamily === "macos") {
+        staticGpuModel = "Apple / Mac GPU";
+      } else {
+        staticGpuModel = "Linux GPU";
+      }
+    }
+    cache.gpu = { data: { model: staticGpuModel, loadPct: null, curFreqMhz: null, maxFreqMhz: null, telemetryAvailable: false }, at: now };
+    return cache.gpu.data;
+  }
 
   if (staticGpuModel === null) {
     const [egl, vulk, drv] = await Promise.all([
@@ -111,9 +132,7 @@ async function getGpuMetrics(force) {
     staticGpuModel = raw ? raw.toUpperCase() : "Android GPU";
   }
 
-  let model = staticGpuModel;
-  let loadPct = null, curFreqMhz = null, maxFreqMhz = null;
-
+  let model = staticGpuModel, loadPct = null, curFreqMhz = null, maxFreqMhz = null;
   const kgslBusy = readTextSafe("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage");
   if (kgslBusy) {
     const m = kgslBusy.match(/(\d+(?:\.\d+)?)/);
@@ -127,7 +146,6 @@ async function getGpuMetrics(force) {
       if (model === "Android GPU") model = "Adreno";
     }
   }
-
   const kgslClock = Number(readTextSafe("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq") || readTextSafe("/sys/class/kgsl/kgsl-3d0/clock_mhz"));
   if (kgslClock > 0) curFreqMhz = kgslClock > 10000 ? Math.round(kgslClock / 1000000) : Math.round(kgslClock);
   const kgslMax = Number(readTextSafe("/sys/class/kgsl/kgsl-3d0/devfreq/max_freq") || readTextSafe("/sys/class/kgsl/kgsl-3d0/max_clock_mhz"));
@@ -142,41 +160,38 @@ async function getGpuMetrics(force) {
     }
   }
 
-  cache.gpu = {
-    data: { model, loadPct, curFreqMhz, maxFreqMhz, telemetryAvailable: loadPct !== null || curFreqMhz !== null },
-    at: now
-  };
+  cache.gpu = { data: { model, loadPct, curFreqMhz, maxFreqMhz, telemetryAvailable: loadPct !== null || curFreqMhz !== null }, at: now };
   return cache.gpu.data;
 }
 
 function getMemoryMetrics() {
-  const meminfo = readTextSafe("/proc/meminfo");
-  if (meminfo) {
-    const map = {};
-    for (const line of meminfo.split("\n")) {
-      const m = line.match(/^([^:]+):\s+(\d+)/);
-      if (m) map[m[1]] = Number(m[2]) * 1024;
+  if (process.platform === "linux" || isTermuxEnv()) {
+    const meminfo = readTextSafe("/proc/meminfo");
+    if (meminfo) {
+      const map = {};
+      for (const line of meminfo.split("\n")) {
+        const m = line.match(/^([^:]+):\s+(\d+)/);
+        if (m) map[m[1]] = Number(m[2]) * 1024;
+      }
+      const totalBytes = map.MemTotal || os.totalmem();
+      const availBytes = map.MemAvailable || map.MemFree || os.freemem();
+      const usedBytes = Math.max(0, totalBytes - availBytes);
+      return {
+        totalMb: Math.round(totalBytes / 1048576),
+        usedMb: Math.round(usedBytes / 1048576),
+        availableMb: Math.round(availBytes / 1048576),
+        usedPct: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
+        swapTotalMb: Math.round((map.SwapTotal || 0) / 1048576),
+        swapUsedMb: Math.round(Math.max(0, (map.SwapTotal || 0) - (map.SwapFree || 0)) / 1048576)
+      };
     }
-    const totalBytes = map.MemTotal || os.totalmem();
-    const availBytes = map.MemAvailable || map.MemFree || os.freemem();
-    const usedBytes = Math.max(0, totalBytes - availBytes);
-    return {
-      totalMb: Math.round(totalBytes / 1048576),
-      usedMb: Math.round(usedBytes / 1048576),
-      availableMb: Math.round(availBytes / 1048576),
-      usedPct: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
-      swapTotalMb: Math.round((map.SwapTotal || 0) / 1048576),
-      swapUsedMb: Math.round(Math.max(0, (map.SwapTotal || 0) - (map.SwapFree || 0)) / 1048576)
-    };
   }
-  const totalBytes = os.totalmem();
-  const freeBytes = os.freemem();
-  const usedBytes = totalBytes - freeBytes;
+  const totalBytes = os.totalmem(), freeBytes = os.freemem(), usedBytes = Math.max(0, totalBytes - freeBytes);
   return {
     totalMb: Math.round(totalBytes / 1048576),
     usedMb: Math.round(usedBytes / 1048576),
     availableMb: Math.round(freeBytes / 1048576),
-    usedPct: Number(((usedBytes / totalBytes) * 100).toFixed(1)),
+    usedPct: Number(((usedBytes / Math.max(1, totalBytes)) * 100).toFixed(1)),
     swapTotalMb: 0,
     swapUsedMb: 0
   };
@@ -199,25 +214,45 @@ async function getStorageMetrics(force) {
     cache.storage.data.redisDataBytes = getDirSizeBytes(DATA_DIR);
     return cache.storage.data;
   }
-  const target = fs.existsSync("/data") ? "/data" : os.homedir();
-  const dfOut = await execAsync("df -k " + target + " 2>/dev/null | tail -n 1", 2500);
-  let totalGb = null, usedGb = null, freeGb = null, usedPct = null;
 
-  if (dfOut) {
-    const parts = dfOut.trim().split(/\s+/);
-    if (parts.length >= 5) {
-      const totalKb = Number(parts[1]), usedKb = Number(parts[2]), availKb = Number(parts[3]);
-      if (totalKb > 0) {
-        totalGb = Number((totalKb / 1048576).toFixed(2));
-        usedGb = Number((usedKb / 1048576).toFixed(2));
-        freeGb = Number((availKb / 1048576).toFixed(2));
-        usedPct = Number(((usedKb / totalKb) * 100).toFixed(1));
+  let mount = os.homedir(), totalGb = null, usedGb = null, freeGb = null, usedPct = null;
+
+  if (process.platform === "win32") {
+    const driveLetter = (path.parse(os.homedir()).root || "C:\\").slice(0, 1);
+    mount = driveLetter + ":\\";
+    const psOut = await execAsync(
+      'powershell -NoProfile -Command "$d=Get-PSDrive -Name ' + driveLetter + '; Write-Output ($d.Used.ToString() + \'|\' + $d.Free.ToString())"',
+      3500
+    );
+    if (psOut && psOut.includes("|")) {
+      const [uB, fB] = psOut.split("|").map(Number);
+      const tB = uB + fB;
+      if (tB > 0) {
+        totalGb = Number((tB / 1073741824).toFixed(2));
+        usedGb = Number((uB / 1073741824).toFixed(2));
+        freeGb = Number((fB / 1073741824).toFixed(2));
+        usedPct = Number(((uB / tB) * 100).toFixed(1));
+      }
+    }
+  } else {
+    mount = fs.existsSync("/data") && isTermuxEnv() ? "/data" : os.homedir();
+    const dfOut = await execAsync('df -k "' + mount + '" 2>/dev/null | tail -n 1', 2500);
+    if (dfOut) {
+      const parts = dfOut.trim().split(/\s+/);
+      if (parts.length >= 5) {
+        const totalKb = Number(parts[1]), usedKb = Number(parts[2]), availKb = Number(parts[3]);
+        if (totalKb > 0) {
+          totalGb = Number((totalKb / 1048576).toFixed(2));
+          usedGb = Number((usedKb / 1048576).toFixed(2));
+          freeGb = Number((availKb / 1048576).toFixed(2));
+          usedPct = Number(((usedKb / totalKb) * 100).toFixed(1));
+        }
       }
     }
   }
 
   cache.storage = {
-    data: { mount: target, totalGb, usedGb, freeGb, usedPct, redisDataBytes: getDirSizeBytes(DATA_DIR) },
+    data: { mount, totalGb, usedGb, freeGb, usedPct, redisDataBytes: getDirSizeBytes(DATA_DIR) },
     at: now
   };
   return cache.storage.data;
@@ -227,45 +262,67 @@ async function getBatteryOnly(force) {
   const now = Date.now();
   if (!force && cache.battery.data && now - cache.battery.at < 30000) return cache.battery.data;
 
+  const plat = detectPlatform();
   let battery = {
     percentage: null, charging: false, plugged: "UNKNOWN", status: "UNKNOWN",
     health: "UNKNOWN", tempC: null, currentMa: null, voltageV: null, source: "none"
   };
 
-  const apiRaw = await execAsync("termux-battery-status", 3000);
-  if (apiRaw && apiRaw.startsWith("{")) {
-    try {
-      const b = JSON.parse(apiRaw);
-      const status = String(b.status || "UNKNOWN").toUpperCase();
-      const plugged = String(b.plugged || "UNPLUGGED").toUpperCase();
-      const charging = status === "CHARGING" || status === "FULL" || (plugged !== "UNPLUGGED" && plugged !== "UNKNOWN");
-      battery = {
-        percentage: b.percentage !== undefined ? Number(b.percentage) : null,
-        charging, plugged, status,
-        health: String(b.health || "UNKNOWN").toUpperCase(),
-        tempC: b.temperature !== undefined ? Number(Number(b.temperature).toFixed(1)) : null,
-        currentMa: b.current !== undefined ? Math.round(Number(b.current) / 1000) : null,
-        voltageV: null,
-        source: "termux-api"
-      };
-    } catch {}
-  }
-
-  if (battery.percentage === null) {
-    const cap = Number(readTextSafe("/sys/class/power_supply/battery/capacity"));
-    if (!isNaN(cap) && cap > 0) { battery.percentage = cap; battery.source = "sysfs"; }
-  }
-  if (battery.tempC === null) {
-    const rawT = Number(readTextSafe("/sys/class/power_supply/battery/temp"));
-    if (rawT > 0) battery.tempC = Number((rawT / 10).toFixed(1));
-  }
-  const voltUv = Number(readTextSafe("/sys/class/power_supply/battery/voltage_now"));
-  if (voltUv > 100000) battery.voltageV = Number((voltUv / 1000000).toFixed(2));
-  if (battery.status === "UNKNOWN") {
-    const st = readTextSafe("/sys/class/power_supply/battery/status");
-    if (st) {
-      battery.status = st.toUpperCase();
-      battery.charging = battery.status === "CHARGING" || battery.status === "FULL";
+  if (plat.isTermux) {
+    const apiRaw = await execAsync("termux-battery-status", 3000);
+    if (apiRaw && apiRaw.startsWith("{")) {
+      try {
+        const b = JSON.parse(apiRaw);
+        const status = String(b.status || "UNKNOWN").toUpperCase();
+        const plugged = String(b.plugged || "UNPLUGGED").toUpperCase();
+        const charging = status === "CHARGING" || status === "FULL" || (plugged !== "UNPLUGGED" && plugged !== "UNKNOWN");
+        battery = {
+          percentage: b.percentage !== undefined ? Number(b.percentage) : null,
+          charging, plugged, status,
+          health: String(b.health || "UNKNOWN").toUpperCase(),
+          tempC: b.temperature !== undefined ? Number(Number(b.temperature).toFixed(1)) : null,
+          currentMa: b.current !== undefined ? Math.round(Number(b.current) / 1000) : null,
+          voltageV: null, source: "termux-api"
+        };
+      } catch {}
+    }
+    if (battery.percentage === null) {
+      const cap = Number(readTextSafe("/sys/class/power_supply/battery/capacity"));
+      if (!isNaN(cap) && cap > 0) { battery.percentage = cap; battery.source = "sysfs"; }
+    }
+    if (battery.tempC === null) {
+      const rawT = Number(readTextSafe("/sys/class/power_supply/battery/temp"));
+      if (rawT > 0) battery.tempC = Number((rawT / 10).toFixed(1));
+    }
+    const voltUv = Number(readTextSafe("/sys/class/power_supply/battery/voltage_now"));
+    if (voltUv > 100000) battery.voltageV = Number((voltUv / 1000000).toFixed(2));
+    if (battery.status === "UNKNOWN") {
+      const st = readTextSafe("/sys/class/power_supply/battery/status");
+      if (st) { battery.status = st.toUpperCase(); battery.charging = battery.status === "CHARGING" || battery.status === "FULL"; }
+    }
+  } else if (plat.osFamily === "windows") {
+    const psOut = await execAsync('powershell -NoProfile -Command "$b=Get-CimInstance Win32_Battery | Select-Object -First 1; if($b){Write-Output ($b.EstimatedChargeRemaining.ToString() + \'|\' + $b.BatteryStatus.ToString())}else{Write-Output \'DESKTOP\'}"', 3500);
+    if (psOut === "DESKTOP" || !psOut) {
+      battery = { percentage: null, charging: true, plugged: "AC", status: "AC_DESKTOP", health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "windows_ac" };
+    } else if (psOut.includes("|")) {
+      const [pct, stCode] = psOut.split("|").map(Number);
+      const charging = stCode === 2 || stCode === 6 || stCode === 7 || stCode === 8 || stCode === 9;
+      battery = { percentage: isNaN(pct) ? null : pct, charging, plugged: charging ? "AC" : "UNPLUGGED", status: charging ? "CHARGING" : "DISCHARGING", health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "windows_cim" };
+    }
+  } else if (plat.osFamily === "macos") {
+    const pm = await execAsync("pmset -g batt", 2500);
+    const m = pm.match(/(\d+)%/);
+    const charging = /AC Power|charging|charged/i.test(pm);
+    battery = { percentage: m ? Number(m[1]) : null, charging, plugged: charging ? "AC" : "UNPLUGGED", status: charging ? "CHARGING" : "DISCHARGING", health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "macos_pmset" };
+  } else {
+    // Linux laptop or desktop
+    const cap = Number(readTextSafe("/sys/class/power_supply/BAT0/capacity") || readTextSafe("/sys/class/power_supply/BAT1/capacity"));
+    const st = readTextSafe("/sys/class/power_supply/BAT0/status") || readTextSafe("/sys/class/power_supply/BAT1/status");
+    if (!isNaN(cap) && cap > 0) {
+      const charging = /charging|full/i.test(st);
+      battery = { percentage: cap, charging, plugged: charging ? "AC" : "UNPLUGGED", status: (st || "UNKNOWN").toUpperCase(), health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "linux_sysfs" };
+    } else {
+      battery = { percentage: null, charging: true, plugged: "AC", status: "AC_DESKTOP", health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "linux_ac" };
     }
   }
 
@@ -276,26 +333,26 @@ async function getBatteryOnly(force) {
 function readThermalZones(force) {
   const now = Date.now();
   if (!force && cache.thermal.data && now - cache.thermal.at < 12000) return cache.thermal.data;
-
   const zones = [];
   let cpuTempC = null;
-  try {
-    const dir = "/sys/class/thermal";
-    if (fs.existsSync(dir)) {
-      const entries = fs.readdirSync(dir).filter((x) => x.startsWith("thermal_zone"));
-      for (const z of entries.slice(0, 24)) {
-        const zType = readTextSafe(path.join(dir, z, "type"));
-        const raw = Number(readTextSafe(path.join(dir, z, "temp")));
-        if (!zType || isNaN(raw) || raw <= 0) continue;
-        const c = raw > 1000 ? Number((raw / 1000).toFixed(1)) : raw > 150 ? Number((raw / 10).toFixed(1)) : Number(raw.toFixed(1));
-        if (c > 5 && c < 115) {
-          zones.push({ type: zType, tempC: c });
-          if (cpuTempC === null && /cpu|soc|tsens|ap_therm|mtktscpu/i.test(zType)) cpuTempC = c;
+  if (process.platform === "linux" || isTermuxEnv()) {
+    try {
+      const dir = "/sys/class/thermal";
+      if (fs.existsSync(dir)) {
+        const entries = fs.readdirSync(dir).filter((x) => x.startsWith("thermal_zone"));
+        for (const z of entries.slice(0, 24)) {
+          const zType = readTextSafe(path.join(dir, z, "type"));
+          const raw = Number(readTextSafe(path.join(dir, z, "temp")));
+          if (!zType || isNaN(raw) || raw <= 0) continue;
+          const c = raw > 1000 ? Number((raw / 1000).toFixed(1)) : raw > 150 ? Number((raw / 10).toFixed(1)) : Number(raw.toFixed(1));
+          if (c > 5 && c < 115) {
+            zones.push({ type: zType, tempC: c });
+            if (cpuTempC === null && /cpu|soc|tsens|ap_therm|mtktscpu|x86_pkg/i.test(zType)) cpuTempC = c;
+          }
         }
       }
-    }
-  } catch {}
-
+    } catch {}
+  }
   cache.thermal = { data: { cpuC: cpuTempC, zones: zones.slice(0, 8) }, at: now };
   return cache.thermal.data;
 }
@@ -308,9 +365,7 @@ async function getThermalSnapshot(force) {
   return {
     battery,
     temperature: {
-      batteryC: battery.tempC,
-      cpuC: tz.cpuC,
-      highestReliableC,
+      batteryC: battery.tempC, cpuC: tz.cpuC, highestReliableC,
       maxZoneC: tz.zones.length ? Math.max.apply(null, tz.zones.map((z) => z.tempC)) : battery.tempC,
       zones: tz.zones
     }
@@ -354,7 +409,13 @@ function persistUsage(force) {
   }
 }
 
-function readProcNetDev() {
+async function readInterfaceBytes() {
+  if (process.platform === "win32") {
+    const out = await execAsync("netstat -e", 2500);
+    const m = out.match(/Bytes\s+(\d+)\s+(\d+)/i);
+    if (m) return { rx: Number(m[1]) || 0, tx: Number(m[2]) || 0 };
+    return { rx: 0, tx: 0 };
+  }
   const raw = readTextSafe("/proc/net/dev");
   let rx = 0, tx = 0;
   if (!raw) return { rx, tx };
@@ -390,81 +451,56 @@ async function getSlowNetInfo(force, includeSensitiveDetails) {
     return base;
   }
 
-  const [teleRaw, wifiRaw, cellRaw] = await Promise.all([
-    execAsync("termux-telephony-deviceinfo", 2500),
-    execAsync("termux-wifi-connectioninfo", 2500),
-    execAsync("termux-telephony-cellinfo", 2500)
-  ]);
-
+  const plat = detectPlatform();
   let operator = "", networkTypeRaw = "", generation = "Unknown", signalDbm = null;
-  let wifiConnected = false, wifiSsid = null, wifiLinkMbps = null, ipAddress = null;
+  let wifiConnected = false, wifiSsid = null, wifiLinkMbps = null, ipAddress = null, transport = "Network";
 
-  if (teleRaw && teleRaw.startsWith("{")) {
-    try {
-      const t = JSON.parse(teleRaw);
-      operator = t.network_operator_name || t.sim_operator_name || "";
-      networkTypeRaw = t.network_type || "";
-      generation = mapNetworkGeneration(networkTypeRaw);
-    } catch {}
-  }
-
-  if (!operator) {
-    const propOp = await getPropAsync("gsm.operator.alpha");
-    if (propOp) operator = propOp.split(",").filter(Boolean)[0] || "";
-  }
-  if (generation === "Unknown") {
-    const propType = await getPropAsync("gsm.network.type");
-    if (propType) {
-      networkTypeRaw = propType.split(",").filter(Boolean)[0] || "";
-      generation = mapNetworkGeneration(networkTypeRaw);
+  if (plat.isTermux) {
+    const [teleRaw, wifiRaw, cellRaw] = await Promise.all([
+      execAsync("termux-telephony-deviceinfo", 2500),
+      execAsync("termux-wifi-connectioninfo", 2500),
+      execAsync("termux-telephony-cellinfo", 2500)
+    ]);
+    if (teleRaw && teleRaw.startsWith("{")) {
+      try { const t = JSON.parse(teleRaw); operator = t.network_operator_name || t.sim_operator_name || ""; networkTypeRaw = t.network_type || ""; generation = mapNetworkGeneration(networkTypeRaw); } catch {}
     }
-  }
-
-  if (cellRaw && cellRaw.startsWith("[")) {
-    try {
-      const cells = JSON.parse(cellRaw);
-      const reg = cells.find((c) => c && c.registered) || cells[0];
-      if (reg) {
-        if (reg.dbm !== undefined) signalDbm = Number(reg.dbm);
-        if (reg.type && generation === "Unknown") generation = mapNetworkGeneration(reg.type);
+    if (!operator) { const propOp = await getPropAsync("gsm.operator.alpha"); if (propOp) operator = propOp.split(",").filter(Boolean)[0] || ""; }
+    if (generation === "Unknown") { const propType = await getPropAsync("gsm.network.type"); if (propType) { networkTypeRaw = propType.split(",").filter(Boolean)[0] || ""; generation = mapNetworkGeneration(networkTypeRaw); } }
+    if (cellRaw && cellRaw.startsWith("[")) {
+      try { const cells = JSON.parse(cellRaw); const reg = cells.find((c) => c && c.registered) || cells[0]; if (reg) { if (reg.dbm !== undefined) signalDbm = Number(reg.dbm); if (reg.type && generation === "Unknown") generation = mapNetworkGeneration(reg.type); } } catch {}
+    }
+    if (wifiRaw && wifiRaw.startsWith("{")) {
+      try { const w = JSON.parse(wifiRaw); if (w.supplicant_state === "COMPLETED" || (w.ip && w.ip !== "0.0.0.0")) { wifiConnected = true; wifiSsid = w.ssid && w.ssid !== "<unknown ssid>" ? w.ssid : "WiFi"; wifiLinkMbps = w.link_speed_mbps || null; ipAddress = w.ip || null; if (w.rssi !== undefined && signalDbm === null) signalDbm = Number(w.rssi); } } catch {}
+    }
+    transport = wifiConnected ? "WiFi" : (generation !== "Unknown" ? generation : "Cellular");
+  } else {
+    // PC Network interface discovery (Windows/macOS/Linux)
+    const nets = os.networkInterfaces();
+    let activeIface = "";
+    for (const name of Object.keys(nets)) {
+      for (const ni of nets[name] || []) {
+        if (ni.family === "IPv4" && !ni.internal) { ipAddress = ni.address; activeIface = name; break; }
       }
-    } catch {}
-  }
-
-  if (wifiRaw && wifiRaw.startsWith("{")) {
-    try {
-      const w = JSON.parse(wifiRaw);
-      if (w.supplicant_state === "COMPLETED" || (w.ip && w.ip !== "0.0.0.0")) {
-        wifiConnected = true;
-        wifiSsid = w.ssid && w.ssid !== "<unknown ssid>" ? w.ssid : "WiFi";
-        wifiLinkMbps = w.link_speed_mbps || null;
-        ipAddress = w.ip || null;
-        if (w.rssi !== undefined && signalDbm === null) signalDbm = Number(w.rssi);
-      }
-    } catch {}
+      if (ipAddress) break;
+    }
+    const isWifi = /wi-?fi|wlan|wl|airport/i.test(activeIface);
+    wifiConnected = isWifi;
+    transport = isWifi ? "PC WiFi" : "PC Ethernet";
+    operator = activeIface || plat.osLabel;
   }
 
   if (!ipAddress) {
     const nets = os.networkInterfaces();
     for (const name of Object.keys(nets)) {
-      for (const ni of nets[name] || []) {
-        if (ni.family === "IPv4" && !ni.internal) { ipAddress = ni.address; break; }
-      }
+      for (const ni of nets[name] || []) { if (ni.family === "IPv4" && !ni.internal) { ipAddress = ni.address; break; } }
       if (ipAddress) break;
     }
   }
 
   cache.netInfo = {
-    data: {
-      transport: wifiConnected ? "WiFi" : (generation !== "Unknown" ? generation : "Cellular"),
-      operator: operator || "Unknown",
-      cellularGeneration: generation,
-      cellularRawType: networkTypeRaw || null,
-      wifiConnected, wifiSsid, wifiLinkMbps, signalDbm, ipAddress
-    },
+    data: { transport, operator: operator || "Unknown", cellularGeneration: generation, cellularRawType: networkTypeRaw || null, wifiConnected, wifiSsid, wifiLinkMbps, signalDbm, ipAddress },
     at: now
   };
-
   const out = { ...cache.netInfo.data };
   if (!includeSensitiveDetails) { out.wifiSsid = null; out.ipAddress = null; }
   return out;
@@ -473,7 +509,7 @@ async function getSlowNetInfo(force, includeSensitiveDetails) {
 async function getNetworkMetrics(force, includeSensitiveDetails) {
   rotateDailyIfNeeded();
   const now = Date.now();
-  const curNet = readProcNetDev();
+  const curNet = await readInterfaceBytes();
   let rxBps = 0, txBps = 0;
 
   if (prevNetSnap && now > prevNetSnap.ts) {
@@ -506,67 +542,48 @@ async function getNetworkMetrics(force, includeSensitiveDetails) {
 }
 
 async function getGpsMetrics(enabled, force, intervalMs) {
-  if (!enabled) {
-    return {
-      enabled: false, available: false,
-      latitude: null, longitude: null, altitude: null,
-      accuracyM: null, speedMps: null, provider: null, updatedAt: null
-    };
+  if (!enabled || !isTermuxEnv()) {
+    return { enabled: false, available: false, latitude: null, longitude: null, altitude: null, accuracyM: null, speedMps: null, provider: null, updatedAt: null };
   }
-  const now = Date.now();
-  const ttl = intervalMs || 60000;
+  const now = Date.now(), ttl = intervalMs || 60000;
   if (!force && cache.gps.data && now - cache.gps.at < ttl) return cache.gps.data;
-
   cache.gps.at = now;
   let raw = await execAsync("termux-location -p gps -r last", 4000);
-  if (!raw || !raw.startsWith("{")) {
-    raw = await execAsync("termux-location -p network -r last", 4000);
-  }
+  if (!raw || !raw.startsWith("{")) raw = await execAsync("termux-location -p network -r last", 4000);
   if (raw && raw.startsWith("{")) {
     try {
       const g = JSON.parse(raw);
       if (typeof g.latitude === "number" && typeof g.longitude === "number") {
         cache.gps.data = {
           enabled: true, available: true,
-          latitude: Number(g.latitude.toFixed(6)),
-          longitude: Number(g.longitude.toFixed(6)),
+          latitude: Number(g.latitude.toFixed(6)), longitude: Number(g.longitude.toFixed(6)),
           altitude: g.altitude !== undefined ? Number(Number(g.altitude).toFixed(1)) : null,
           accuracyM: g.accuracy !== undefined ? Number(Number(g.accuracy).toFixed(1)) : null,
           speedMps: g.speed !== undefined ? Number(Number(g.speed).toFixed(2)) : null,
-          provider: g.provider || "gps",
-          updatedAt: new Date().toISOString()
+          provider: g.provider || "gps", updatedAt: new Date().toISOString()
         };
         return cache.gps.data;
       }
     } catch {}
   }
-  return cache.gps.data || {
-    enabled: true, available: false,
-    latitude: null, longitude: null, altitude: null,
-    accuracyM: null, speedMps: null, provider: null, updatedAt: null
-  };
+  return cache.gps.data || { enabled: true, available: false, latitude: null, longitude: null, altitude: null, accuracyM: null, speedMps: null, provider: null, updatedAt: null };
 }
 
-// ---------- Single-Flight Collector Respecting EVERY Privacy Toggle ----------
 async function collectTelemetry(opts) {
   const options = opts || {};
   if (inFlightCollection && !options.force) return inFlightCollection;
 
   const task = (async () => {
     const cfg = options.cfg || loadConfig();
-    const priv = Object.assign(
-      { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
-      cfg.telemetry || {}
-    );
+    const priv = Object.assign({ deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false }, cfg.telemetry || {});
     const force = Boolean(options.force);
+    const plat = detectPlatform();
 
     const [profile, storage, thermalSnap, network, gps, gpu] = await Promise.all([
-      priv.deviceInfo ? initDeviceProfileAsync(false) : Promise.resolve({ redacted: true, deviceName: cfg.deviceName || "Redacted Node" }),
+      priv.deviceInfo ? initDeviceProfileAsync(false) : Promise.resolve({ redacted: true, platformType: plat.mode, deviceName: cfg.deviceName || "Redacted Node" }),
       getStorageMetrics(force),
       getThermalSnapshot(force),
-      priv.network
-        ? getNetworkMetrics(force, Boolean(priv.networkDetails))
-        : Promise.resolve({ enabled: false, redacted: true, transport: "Hidden", operator: "Hidden", speed: { downloadBps: 0, uploadBps: 0, totalBps: 0 }, dataUsedToday: null }),
+      priv.network ? getNetworkMetrics(force, Boolean(priv.networkDetails)) : Promise.resolve({ enabled: false, redacted: true, transport: "Hidden", operator: "Hidden", speed: { downloadBps: 0, uploadBps: 0, totalBps: 0 }, dataUsedToday: null }),
       getGpsMetrics(Boolean(priv.gps), Boolean(options.forceGps), cfg.gpsIntervalMs),
       priv.deviceInfo ? getGpuMetrics(force) : Promise.resolve({ redacted: true, model: "Hidden", loadPct: null, curFreqMhz: null })
     ]);
@@ -581,6 +598,8 @@ async function collectTelemetry(opts) {
 
     return {
       timestamp: new Date().toISOString(),
+      platformType: plat.mode,
+      osFamily: plat.osFamily,
       uptimeSec: Math.floor(process.uptime()),
       osUptimeSec: Math.floor(os.uptime()),
       privacy: priv,
@@ -590,9 +609,7 @@ async function collectTelemetry(opts) {
       gpu,
       memory: getMemoryMetrics(),
       storage,
-      battery: priv.battery
-        ? thermalSnap.battery
-        : { enabled: false, redacted: true, percentage: null, charging: null, status: "HIDDEN", health: "HIDDEN", tempC: null },
+      battery: priv.battery ? thermalSnap.battery : { enabled: false, redacted: true, percentage: null, charging: null, status: "HIDDEN", health: "HIDDEN", tempC: null },
       temperature: thermalSnap.temperature,
       network,
       gps
@@ -600,16 +617,7 @@ async function collectTelemetry(opts) {
   })();
 
   inFlightCollection = task;
-  try {
-    return await task;
-  } finally {
-    if (inFlightCollection === task) inFlightCollection = null;
-  }
+  try { return await task; } finally { if (inFlightCollection === task) inFlightCollection = null; }
 }
 
-module.exports = {
-  collectTelemetry,
-  recordAgentTraffic,
-  persistUsage,
-  getThermalSnapshot
-};
+module.exports = { collectTelemetry, recordAgentTraffic, persistUsage, getThermalSnapshot };

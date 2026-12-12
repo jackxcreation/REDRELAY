@@ -4,7 +4,8 @@ const crypto = require("crypto");
 const { performance } = require("perf_hooks");
 const WebSocket = require("ws");
 
-const SDK_VERSION = "2.3.0";
+const { DEFAULT_CENTRAL_HUB_URL, parseRedRelayUri } = require("./uri");
+const SDK_VERSION = "3.0.0";
 const SAFE_RETRY_READ_CMDS = new Set([
   "GET", "MGET", "PING", "TTL", "PTTL", "EXISTS", "TYPE", "STRLEN",
   "HGET", "HMGET", "HGETALL", "HKEYS", "HLEN", "LRANGE", "LLEN", "SMEMBERS", "SCARD", "ZRANGE", "ZCARD"
@@ -21,22 +22,45 @@ function calcPercentiles(vals) {
 
 class RedRelayClient {
   constructor(opts) {
-    const o = opts || {};
-    if (!o.url) throw new Error("RedRelayClient: 'url' is required");
-    if (!o.token && !o.ticket) throw new Error("RedRelayClient: 'token' (or 'ticket') is required");
+    let rawOpts = {};
+    let parsedUri = {};
 
-    this.baseUrl = String(o.url).replace(/\/+$/, "");
+    if (typeof opts === "string") {
+      parsedUri = parseRedRelayUri(opts);
+    } else if (opts && typeof opts === "object") {
+      rawOpts = opts;
+      if (rawOpts.uri || (typeof rawOpts.url === "string" && /^redrelays?:\/\//i.test(rawOpts.url))) {
+        parsedUri = parseRedRelayUri(rawOpts.uri || rawOpts.url);
+      }
+    }
+
+    // Zero-config fallback: automatically read single REDRELAY_URI from .env if nothing passed!
+    if (!parsedUri.token && !rawOpts.token && !rawOpts.ticket && process.env.REDRELAY_URI) {
+      parsedUri = parseRedRelayUri(process.env.REDRELAY_URI);
+    }
+
+    const o = Object.assign({}, parsedUri, rawOpts);
+    if (!o.token && !o.ticket) {
+      throw new Error("RedRelayClient: pass REDRELAY_URI ('redrelay://...') or { token }");
+    }
+
+    const resolvedUrl = (parsedUri.url && (!rawOpts.url || /^redrelays?:\/\//i.test(rawOpts.url)))
+      ? parsedUri.url
+      : (rawOpts.url || process.env.REDRELAY_URL || DEFAULT_CENTRAL_HUB_URL);
+
+    this.baseUrl = String(resolvedUrl).replace(/\/+$/, "");
     this.token = o.token ? String(o.token).trim() : null;
+    this.nodeId = o.nodeId ? String(o.nodeId).trim() : null;
     this.useTicketAuth = Boolean(o.useTicketAuth);
     this.db = Number(o.db || 0);
     this.app = String(o.app || "app").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "app";
-    this.defaultTimeoutMs = Number(o.timeoutMs || 1500);
+    this.defaultTimeoutMs = Number(o.timeoutMs || 3000);
     // Unified with Hub's 64 per-client in-flight limit!
     this.maxPending = Number(o.maxPending || 64);
     this.maxBufferedBytes = Number(o.maxBufferedBytes || 2 * 1024 * 1024);
     this.consistency = o.consistency === "fast" ? "fast" : "strong";
     this.retryReads = o.retryReads !== false; // Safe 1-time retry ONLY for read-only commands
-    this.autoPipeline = Boolean(o.autoPipeline);
+    this.autoPipeline = o.autoPipeline !== undefined ? Boolean(o.autoPipeline) : false;
     this.pingIntervalMs = Number(o.pingIntervalMs || 10000);
 
     this.ws = null;
@@ -65,7 +89,8 @@ class RedRelayClient {
   }
 
   getWsUrl(ticket) {
-    const base = this.baseUrl.replace(/^http/i, "ws") + "/db/" + this.db + "?app=" + encodeURIComponent(this.app) + "&sdk=" + encodeURIComponent("redrelay-sdk/" + SDK_VERSION);
+    const pathPrefix = this.nodeId ? ("/v1/" + encodeURIComponent(this.nodeId) + "/db/" + this.db) : ("/db/" + this.db);
+    const base = this.baseUrl.replace(/^http/i, "ws") + pathPrefix + "?app=" + encodeURIComponent(this.app) + "&sdk=" + encodeURIComponent("redrelay-sdk/" + SDK_VERSION);
     return ticket ? (base + "&ticket=" + encodeURIComponent(ticket)) : base;
   }
 
@@ -88,7 +113,7 @@ class RedRelayClient {
     const tConn0 = performance.now();
     this.connectPromise = new Promise((resolve, reject) => {
       let settled = false;
-      const wsOpts = { perMessageDeflate: false, handshakeTimeout: 10000, headers: { "x-redrelay-sdk": "redrelay-sdk/" + SDK_VERSION } };
+      const wsOpts = { perMessageDeflate: false, handshakeTimeout: 20000, headers: { "x-redrelay-sdk": "redrelay-sdk/" + SDK_VERSION } };
       if (!ticket && this.token) wsOpts.headers.Authorization = "Bearer " + this.token;
       const ws = new WebSocket(this.getWsUrl(ticket), wsOpts);
       this.ws = ws;
@@ -119,7 +144,8 @@ class RedRelayClient {
       ws.on("message", (raw) => {
         this.missedPongs = 0;
         let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
-        if (msg.type === "pong" || msg.type === "session_revoked") return;
+        if (msg.type === "pong" || msg.type === "session_revoked" || msg.type === "session_disconnected") return;
+        if (msg.type === "reconnect" && msg.afterMs) { this.reconnectDelayMs = Math.max(300, Math.min(15000, Number(msg.afterMs))); return; }
 
         const req = this.pending.get(msg.id); if (!req) return;
         clearTimeout(req.timer);
@@ -152,10 +178,24 @@ class RedRelayClient {
         }
       });
 
+      ws.on("unexpected-response", (req, res) => {
+        const sc = res && res.statusCode ? res.statusCode : 0;
+        this.connectPromise = null;
+        if (sc === 401 || sc === 403) {
+          this._fatalAuthError = true;
+          clearTimeout(this.reconnectTimer);
+        } else if (sc === 429) {
+          this.reconnectDelayMs = Math.max(this.reconnectDelayMs, 15000);
+        }
+        const err = Object.assign(new Error("RedRelay handshake rejected (HTTP " + sc + ")"), { statusCode: sc });
+        if (!settled) { settled = true; reject(err); }
+      });
+
       ws.on("close", (code) => {
         this.connected = false; this.connectPromise = null; clearInterval(this.pingTimer);
         this._rejectAllPending("RedRelay WebSocket closed (code " + code + ")", "disconnected");
-        if (!this.closed && code !== 4401) this._scheduleReconnect();
+        // 4401 / 4410 = permanent revocation -> do not reconnect. 4408 = admin kick/refresh -> reconnect cleanly!
+        if (!this.closed && !this._fatalAuthError && code !== 4401 && code !== 4410) this._scheduleReconnect();
       });
       ws.on("error", (err) => { this.connectPromise = null; if (!settled) { settled = true; reject(err); } });
     });
@@ -374,4 +414,4 @@ class RedRelayClient {
   async exists(...keys) { return (await this.cmd(["EXISTS", ...keys.map(String)])).result; }
 }
 
-module.exports = { RedRelayClient, SDK_VERSION, SAFE_RETRY_READ_CMDS };
+module.exports = { RedRelayClient, SDK_VERSION, DEFAULT_CENTRAL_HUB_URL, SAFE_RETRY_READ_CMDS, parseRedRelayUri };

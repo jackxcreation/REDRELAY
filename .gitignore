@@ -5,3 +5,4 @@
 *.zip
 apply-v*.js
 .DS_Store
+env.js

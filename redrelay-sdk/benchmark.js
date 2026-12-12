@@ -6,14 +6,14 @@ const crypto = require("crypto");
 const { performance } = require("perf_hooks");
 const { RedRelayClient } = require("./src/client");
 
-const URL = process.env.REDRELAY_URL;
+const URL = process.env.REDRELAY_URL || "https://redrelay.onrender.com";
 const TOKEN = process.env.REDRELAY_TOKEN;
 const DB = Number(process.env.REDRELAY_DB || 0);
 const FULL_MODE = process.argv.includes("--full");
 const RUN_ID = "rr_bench_" + crypto.randomBytes(4).toString("hex");
 const createdKeys = new Set();
 
-if (!URL || !TOKEN) { console.error("Usage: REDRELAY_URL=https://your-hub.onrender.com REDRELAY_TOKEN=<token> node benchmark.js [--full]"); process.exit(1); }
+if (!TOKEN) { console.error("Usage: REDRELAY_TOKEN=<token> [REDRELAY_URL=https://redrelay.onrender.com] node benchmark.js [--full]"); process.exit(1); }
 
 const C = FULL_MODE
   ? { warmup: 50, seq: 300, payload10k: 100, pipe: 150, multi: 100, c5: 100, c10: 150, c25: 200, c50: 250 }
@@ -52,7 +52,7 @@ async function runScenario(label, count, concurrency, fn) {
 }
 
 async function main() {
-  console.log("\n=== REDRELAY v2.2.0 — REAL REMOTE E2E BENCHMARK (" + (FULL_MODE ? "FULL" : "QUICK") + ") ===");
+  console.log("\n=== REDRELAY v3.0.0 — REAL REMOTE E2E BENCHMARK (" + (FULL_MODE ? "FULL" : "QUICK") + ") ===");
   console.log("  Machine: " + os.hostname() + " (" + os.platform() + "/" + os.arch() + ", Node " + process.version + ") | Hub: " + URL + " (DB " + DB + ")");
   console.log("  Region: " + (process.env.RENDER_REGION || "not-set") + " | Phone Net: " + (process.env.PHONE_NETWORK || "not-set") + " | Model: " + (process.env.PHONE_MODEL || "not-set") + "\n");
 

@@ -10,6 +10,8 @@ const {
 const { collectTelemetry } = require("./telemetry");
 const { RedisManager } = require("./redis-manager");
 const { runFullSetup, runBrowserPairing, launchDetachedDaemon } = require("./setup");
+const { detectTermuxSource, checkCompanionAppInstalled } = require("./termux-env");
+const { detectPlatform, detectRedisBackend, getPcStartupPath, removePcAutostart } = require("./platform");
 
 const C = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", c: "\x1b[36m", m: "\x1b[35m", b: "\x1b[1m", n: "\x1b[0m" };
 const fmtBytes = (b) => { const n = Number(b || 0); return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(2) + " MB" : (n / 1073741824).toFixed(2) + " GB"; };
@@ -35,6 +37,7 @@ async function unlinkDevice() {
       console.log(r.ok ? (C.g + "Hub-side node, active WebSockets & all project API tokens revoked!" + C.n) : (C.y + "Hub returned HTTP " + r.status + C.n));
     } catch (err) { console.log(C.y + "Could not reach Hub (" + err.message + "). Revoke from Dashboard if needed." + C.n); }
   }
+  if (!isTermuxEnv()) removePcAutostart();
   cfg.linked = false; cfg.nodeId = null; cfg.nodeSecret = null; cfg.ownerUsername = null; cfg.wsUrl = null; saveConfig(cfg);
   console.log(C.g + "Local credentials wiped cleanly." + C.n);
 }
@@ -51,7 +54,7 @@ async function handleBackupCli(args) {
       console.log(""); return;
     }
     if (sub === "verify") {
-      const res = rm.backupMgr.verifyBackup(args[1]);
+      const res = await rm.backupMgr.verifyBackup(args[1]);
       console.log(C.g + "Backup verified OK: " + res.id + " (" + fmtBytes(res.rawSizeBytes) + ", sha256=" + res.sha256.slice(0, 12) + "...)" + C.n); return;
     }
     if (sub === "restore") {
@@ -103,10 +106,20 @@ async function runDoctor(args) {
   const cfg = loadConfig();
   const check = (ok, label, detail) => console.log("  " + (ok ? C.g + "[PASS]" : C.y + "[WARN]") + C.n + " " + label + (detail ? " — " + detail : ""));
   console.log("\n" + C.c + "=== RedRelay System Doctor (v" + AGENT_VERSION + ") ===" + C.n);
-  check(isTermuxEnv(), "Termux Environment");
-  check(spawnSync("redis-server", ["--version"], { stdio: "ignore" }).status === 0, "redis-server binary");
-  check(spawnSync("termux-battery-status", [], { timeout: 2500, stdio: "ignore" }).status === 0, "Termux:API companion app");
-  check(fs.existsSync(BOOT_SCRIPT), "Termux:Boot script");
+  const plat = detectPlatform();
+  check(true, "Runtime Mode", plat.isTermux ? "PHONE (Android Termux)" : ("PC (" + plat.osLabel + ")"));
+  if (plat.isTermux) {
+    const tSrc = detectTermuxSource();
+    check(tSrc.isFdroid, "Official F-Droid Termux", tSrc.isFdroid ? "Verified (F_DROID)" : (tSrc.label + " — switch to F-Droid!"));
+    check(checkCompanionAppInstalled("com.termux.api").installed, "Termux:API Companion App");
+    check(checkCompanionAppInstalled("com.termux.boot").installed, "Termux:Boot Companion App");
+    check(fs.existsSync(BOOT_SCRIPT), "Termux:Boot script");
+  } else {
+    const pcBoot = getPcStartupPath(plat);
+    check(Boolean(pcBoot && fs.existsSync(pcBoot)), "PC Startup Auto-Start", pcBoot || "N/A");
+  }
+  const rb = detectRedisBackend({ platformInfo: plat });
+  check(rb.type !== "missing", "Local Redis Backend", rb.type !== "missing" ? (rb.type.toUpperCase() + (rb.binary ? (" (" + rb.binary + ")") : "")) : "Not found — run: redrelay setup");
   check(cfg.aofEnabled !== false, "AOF Durability (everysec)");
   check(cfg.linked, "Cloud Hub Pairing", cfg.linked ? cfg.nodeId : "Not linked");
   check(Boolean(isDaemonRunning()), "Background Daemon", isDaemonRunning() ? ("PID " + isDaemonRunning()) : "Stopped");
@@ -145,7 +158,27 @@ function tailLogs(which) {
   const map = { audit: AUDIT_LOG_FILE, agent: AGENT_LOG_FILE, daemon: AGENT_LOG_FILE, redis: REDIS_LOG_FILE };
   const target = map[which || "agent"] || AGENT_LOG_FILE;
   if (!fs.existsSync(target)) fs.writeFileSync(target, "");
-  spawn("tail", ["-n", "40", "-f", target], { stdio: "inherit" }).on("exit", () => process.exit(0));
+  console.log(C.y + "Streaming " + (which || "agent") + " logs (Ctrl+C exits log view only)...\n" + C.n);
+
+  // Pure Node.js cross-platform log tailer (works natively on Windows, macOS, Linux & Termux!)
+  let pos = 0;
+  try {
+    const initial = fs.readFileSync(target, "utf8");
+    pos = Buffer.byteLength(initial, "utf8");
+    const lastLines = initial.split(/\r?\n/).slice(-40).join("\n");
+    if (lastLines) process.stdout.write(lastLines + "\n");
+  } catch {}
+
+  const watcher = fs.watchFile(target, { interval: 500 }, (curr) => {
+    if (curr.size < pos) pos = 0;
+    if (curr.size > pos) {
+      const stream = fs.createReadStream(target, { start: pos, end: curr.size - 1, encoding: "utf8" });
+      stream.on("data", (chunk) => process.stdout.write(chunk));
+      pos = curr.size;
+    }
+  });
+  process.on("SIGINT", () => { try { fs.unwatchFile(target); } catch {} process.exit(0); });
+  return watcher;
 }
 
 function handleConfig(args) {
@@ -181,7 +214,7 @@ async function runCli(argv) {
   const cmd = argv[0] || "help", rest = argv.slice(1);
   const hubIdx = rest.indexOf("--hub"), hubArg = hubIdx >= 0 ? rest[hubIdx + 1] : null;
   switch (cmd) {
-    case "setup": return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear") });
+    case "setup": return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear"), forceNonFdroid: rest.includes("--force") });
     case "start": { const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
     case "stop": return stopDaemon();
     case "restart": stopDaemon(); console.log(C.g + "Restarted (PID: " + launchDetachedDaemon() + ")." + C.n); return;

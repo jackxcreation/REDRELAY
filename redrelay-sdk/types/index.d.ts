@@ -1,7 +1,9 @@
 export interface RedRelayClientOptions {
-  url: string;
+  uri?: string;
+  url?: string;
   token?: string;
   ticket?: string;
+  nodeId?: string;
   useTicketAuth?: boolean;
   db?: number;
   app?: string;
@@ -13,6 +15,16 @@ export interface RedRelayClientOptions {
   autoPipeline?: boolean;
   pingIntervalMs?: number;
 }
+export interface ParsedRedRelayUri {
+  url: string;
+  token?: string;
+  db: number;
+  nodeId?: string;
+  app?: string;
+  consistency?: "strong" | "fast";
+  autoPipeline?: boolean;
+  timeoutMs?: number;
+}
 export interface ExecOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -20,8 +32,11 @@ export interface ExecOptions {
   consistency?: "strong" | "fast";
   idempotencyKey?: string;
 }
+export function parseRedRelayUri(rawUri: string): ParsedRedRelayUri;
+export function buildRedRelayUri(opts: { baseUrl?: string; token: string; db?: number; nodeId?: string; app?: string; consistency?: "strong" | "fast" }): string;
+export function maskRedRelayUri(rawUri: string): string;
 export class RedRelayClient {
-  constructor(opts: RedRelayClientOptions);
+  constructor(opts?: string | RedRelayClientOptions);
   connect(): Promise<this>;
   connectWithTicket(): Promise<this>;
   fetchWsTicket(): Promise<string>;
@@ -44,7 +59,7 @@ export class RedRelayClient {
   exists(...keys: string[]): Promise<number>;
 }
 export class RedRelayIORedis {
-  constructor(opts: RedRelayClientOptions | RedRelayClient);
+  constructor(opts?: string | RedRelayClientOptions | RedRelayClient, extraOpts?: RedRelayClientOptions);
   call(cmd: string, ...args: (string | number)[]): Promise<any>;
   ping(): Promise<string>;
   get(key: string): Promise<string | null>;

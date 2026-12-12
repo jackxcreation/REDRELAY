@@ -6,9 +6,11 @@ const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { User, Session, Node, ApiToken, PairingSession, Alert } = require("./models");
+const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert } = require("./models");
+const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
-  sha256, hmacTokenHash, randomHex, safeEqual, hashPassword, verifyPassword,
+  sha256, hmacTokenHash, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
+  verifyDummyPasswordAsync, hasSufficientEntropy, maskSecretHint, assertSafeWebhookUrl,
   assertEncryptionConfig, encryptSecret, decryptSecret, generatePairCode,
   getBaseUrl, parseCookies, extractClientIp
 } = require("./utils/crypto");
@@ -27,18 +29,23 @@ const PORT = Number(process.env.PORT || 3000);
 const MONGODB_URI = process.env.MONGODB_URI || "";
 const COOKIE_NAME = "rr_sid";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const HUB_VERSION = "2.3.0";
+const HUB_VERSION = "3.0.0";
 
 let isShuttingDown = false;
 
 const app = express();
 app.set("trust proxy", 1);
-app.use(express.json({ limit: "5mb" }));
+const largeJsonBody = express.json({ limit: "5mb" });
+app.use((req, res, next) => req.path.endsWith("/db-import") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'");
+  if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   const cid = String(req.headers["x-correlation-id"] || ("cid_" + randomHex(6))).slice(0, 64);
   req.correlationId = cid;
   res.setHeader("X-Correlation-Id", cid);
@@ -60,13 +67,28 @@ setInterval(() => {
   for (const [k, v] of rateBuckets.entries()) if (now > v.resetAt) rateBuckets.delete(k);
 }, 15000).unref();
 
-function safeError(res, err, fallbackMsg) {
+function safeError(res, err, fallbackMsg, reqCtx) {
   const code = (err && err.statusCode) || 500;
+  const req = reqCtx || (res && res.req) || null;
+  const msg = (err && err.message) || fallbackMsg || "Request failed";
+  recordErrorLog({
+    ownerId: req && req.user ? req.user._id : (req && req.principal ? req.principal.ownerId : null),
+    nodeId: req && req.nodeDoc ? req.nodeDoc.nodeId : (req && req.principal ? req.principal.nodeId : (req && req.params ? req.params.nodeId : null)),
+    correlationId: req ? req.correlationId : "",
+    source: req && req.path && (req.path.startsWith("/db/") || req.path.startsWith("/v1/")) ? "gateway" : "hub",
+    statusCode: code,
+    code: (err && err.code) || ("HTTP_" + code),
+    message: msg,
+    path: req ? req.originalUrl : "",
+    method: req ? req.method : "",
+    ip: req ? extractClientIp(req) : "",
+    stack: code >= 500 && err && err.stack ? err.stack : ""
+  });
   if (code >= 500) {
     console.error("[Hub 5xx]", err && err.message ? err.message : err);
     return res.status(code).json({ ok: false, error: fallbackMsg || "Internal server error" });
   }
-  return res.status(code).json({ ok: false, error: (err && err.message) || "Request failed" });
+  return res.status(code).json({ ok: false, error: msg });
 }
 
 function setSessionCookie(req, res, rawToken, maxAgeSec) {
@@ -83,6 +105,9 @@ async function resolveSessionUser(req) {
   const sess = await Session.findOne({ tokenHash: sha256(raw), expiresAt: { $gt: new Date() } }).lean();
   if (!sess) return null;
   const user = await User.findById(sess.userId).lean();
+  if (user && (!sess.lastActiveAt || Date.now() - new Date(sess.lastActiveAt).getTime() > 60000)) {
+    Session.updateOne({ _id: sess._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
+  }
   return user ? { user, sessionId: sess._id } : null;
 }
 
@@ -91,6 +116,7 @@ async function requireAuth(req, res, next) {
     const resolved = await resolveSessionUser(req);
     if (!resolved) return res.status(401).json({ ok: false, error: "Session expired. Please login." });
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "RedRelayUI") return res.status(403).json({ ok: false, error: "CSRF header missing" });
+    if (hitRateLimit("api_user:" + String(resolved.user._id), 180, 60000)) return res.status(429).json({ ok: false, error: "Too many dashboard requests. Please slow down." });
     req.user = resolved.user; req.sessionId = resolved.sessionId;
     next();
   } catch (err) { safeError(res, err, "Authentication service error"); }
@@ -135,12 +161,13 @@ app.get("/health", (req, res) => {
 });
 
 
-app.get("/metrics", async (req, res) => {
+app.get("/metrics", (req, res) => {
   const metricsTok = String(process.env.METRICS_TOKEN || "").trim();
   const auth = req.headers.authorization || "";
-  const tokenOk = metricsTok && auth === ("Bearer " + metricsTok);
-  const sessOk = !tokenOk ? Boolean(await resolveSessionUser(req).catch(() => null)) : false;
-  if (!tokenOk && !sessOk) return res.status(401).type("text/plain").send("Unauthorized\n");
+  const rawProvided = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!metricsTok || !rawProvided || !safeEqual(rawProvided, metricsTok)) {
+    return res.status(401).type("text/plain").send("Unauthorized (METRICS_TOKEN Bearer required)\n");
+  }
   res.status(200).type("text/plain; version=0.0.4").send(renderPrometheusMetrics());
 });
 
@@ -162,10 +189,12 @@ app.post("/api/auth/signup", async (req, res) => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: "Valid email required." });
     if (password.length < 8) return res.status(400).json({ ok: false, error: "Password must be at least 8 characters." });
     if (await User.findOne({ $or: [{ username }, { email }] }).lean()) return res.status(409).json({ ok: false, error: "Username or email already registered." });
-    const { salt, hash } = hashPassword(password);
-    const user = await User.create({ username, email, passwordSalt: salt, passwordHash: hash });
+    const { salt, hash } = await hashPasswordAsync(password);
+    const ip = extractClientIp(req);
+    const user = await User.create({ username, email, passwordSalt: salt, passwordHash: hash, loginCount: 1, lastLoginAt: new Date(), lastLoginIp: ip, passwordUpdatedAt: new Date() });
     const rawTok = randomHex(32);
-    await Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip: extractClientIp(req), userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), expiresAt: new Date(Date.now() + SESSION_TTL_MS) });
+    await Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) });
+    recordAuditLog({ ownerId: user._id, category: "AUTH", action: "user_signup", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "New user account registered (" + user.email + ")" });
     setSessionCookie(req, res, rawTok, Math.floor(SESSION_TTL_MS / 1000));
     res.json({ ok: true, user: { id: String(user._id), username: user.username, email: user.email } });
   } catch (err) { safeError(res, err, "Signup failed"); }
@@ -178,9 +207,18 @@ app.post("/api/auth/login", async (req, res) => {
     if (hitRateLimit("login:" + ip, 8, 5 * 60 * 1000)) return res.status(429).json({ ok: false, error: "Too many login attempts. Wait 5 minutes." });
     const identifier = String(req.body.identifier || "").trim().toLowerCase(), password = String(req.body.password || "");
     const user = await User.findOne({ $or: [{ email: identifier }, { username: identifier }] }).lean();
-    if (!user || !verifyPassword(password, user.passwordSalt, user.passwordHash)) return res.status(401).json({ ok: false, error: "Invalid credentials." });
+    const passOk = user ? await verifyPasswordAsync(password, user.passwordSalt, user.passwordHash) : await verifyDummyPasswordAsync(password);
+    if (!user || !passOk) {
+      recordAuditLog({ ownerId: user ? user._id : null, category: "AUTH", action: "login_failed", level: "warn", actor: identifier, ip, correlationId: req.correlationId, message: "Failed login attempt for " + identifier });
+      recordErrorLog({ ownerId: user ? user._id : null, correlationId: req.correlationId, source: "auth", statusCode: 401, code: "AUTH_INVALID_CRED", message: "Invalid login credentials for " + identifier, path: req.originalUrl, method: req.method, ip });
+      return res.status(401).json({ ok: false, error: "Invalid credentials." });
+    }
     const rawTok = randomHex(32);
-    await Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), expiresAt: new Date(Date.now() + SESSION_TTL_MS) });
+    await Promise.all([
+      Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) }),
+      User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date(), lastLoginIp: ip }, $inc: { loginCount: 1 } })
+    ]);
+    recordAuditLog({ ownerId: user._id, category: "SESSION", action: "user_login", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "User signed in from " + ip });
     setSessionCookie(req, res, rawTok, Math.floor(SESSION_TTL_MS / 1000));
     res.json({ ok: true, user: { id: String(user._id), username: user.username, email: user.email } });
   } catch (err) { safeError(res, err, "Login failed"); }
@@ -214,10 +252,11 @@ app.post("/api/auth/change-password", requireAuth, async (req, res) => {
   try {
     const curPw = String(req.body.currentPassword || ""), newPw = String(req.body.newPassword || "");
     if (newPw.length < 8) return res.status(400).json({ ok: false, error: "New password must be at least 8 characters." });
-    if (!verifyPassword(curPw, req.user.passwordSalt, req.user.passwordHash)) return res.status(401).json({ ok: false, error: "Current password is incorrect." });
-    const { salt, hash } = hashPassword(newPw);
-    await User.updateOne({ _id: req.user._id }, { $set: { passwordSalt: salt, passwordHash: hash } });
+    if (!(await verifyPasswordAsync(curPw, req.user.passwordSalt, req.user.passwordHash))) return res.status(401).json({ ok: false, error: "Current password is incorrect." });
+    const { salt, hash } = await hashPasswordAsync(newPw);
+    await User.updateOne({ _id: req.user._id }, { $set: { passwordSalt: salt, passwordHash: hash, passwordUpdatedAt: new Date() } });
     await Session.deleteMany({ userId: req.user._id, _id: { $ne: req.sessionId } });
+    recordAuditLog({ ownerId: req.user._id, category: "PASSWORD", action: "account_password_changed", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Account password updated & other sessions revoked" });
     res.json({ ok: true, message: "Account password updated & other sessions logged out!" });
   } catch (err) { safeError(res, err); }
 });
@@ -233,7 +272,9 @@ app.post("/api/pair/init", async (req, res) => {
     const deviceName = String(req.body.deviceName || "Android Phone").trim().slice(0, 50);
     const pairingId = "pair_" + randomHex(12), pairCode = generatePairCode(), pollSecret = randomHex(24);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-    await PairingSession.create({ pairingId, pairCode, pollSecretHash: sha256(pollSecret), deviceId, deviceName, profile: req.body.profile || {}, initialTelemetry: req.body.initialTelemetry || null, status: "pending", expiresAt });
+    const safeProfile = req.body.profile && typeof req.body.profile === "object" && Buffer.byteLength(JSON.stringify(req.body.profile), "utf8") <= 8192 ? req.body.profile : {};
+    const safeTel = req.body.initialTelemetry && typeof req.body.initialTelemetry === "object" && Buffer.byteLength(JSON.stringify(req.body.initialTelemetry), "utf8") <= 16384 ? req.body.initialTelemetry : null;
+    await PairingSession.create({ pairingId, pairCode, pollSecretHash: sha256(pollSecret), deviceId, deviceName, profile: safeProfile, initialTelemetry: safeTel, status: "pending", expiresAt });
     const base = getBaseUrl(req);
     res.json({ ok: true, pairingId, pairCode, pollSecret, verifyUrl: base + "/pair?code=" + encodeURIComponent(pairCode), expiresAt });
   } catch (err) { safeError(res, err, "Failed to initialize pairing"); }
@@ -282,28 +323,32 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
     let node = await Node.findOne({ ownerId: req.user._id, deviceId: reserved.deviceId }), generatedMasterPass = null, oldMasterHash = node ? node.masterPasswordHash : null;
 
     if (customRedisPass) {
-      if (customRedisPass.length < 8) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(400).json({ ok: false, error: "REDIS_PASSWORD must be at least 8 characters." }); }
-      if (await isHashAlreadyTaken(hmacTokenHash(customRedisPass), node ? node.nodeId : null)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(400).json({ ok: false, error: "Unable to set custom secret; please choose a longer random value." }); }
+      if (hitRateLimit("secret_set:" + String(req.user._id), 10, 5 * 60 * 1000)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(429).json({ ok: false, error: "Too many secret updates. Wait 5 minutes." }); }
+      if (!hasSufficientEntropy(customRedisPass, 24, 8)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(400).json({ ok: false, error: "Custom REDIS_PASSWORD must be >= 24 high-entropy chars (or leave blank to auto-generate)." }); }
+      if (await isHashAlreadyTaken(hmacTokenHash(customRedisPass), node ? node.nodeId : null)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(400).json({ ok: false, error: "Secret rejected by security policy. Leave blank to auto-generate a cryptographic secret." }); }
       generatedMasterPass = customRedisPass;
     }
 
     if (node) {
-      disconnectNode(node.nodeId, 4401, "Device re-paired");
+      disconnectNode(node.nodeId, 4410, "Device re-paired");
       node.nodeName = nodeName; node.nodeSecretHash = nodeSecretHash; node.revoked = false; node.profile = reserved.profile || node.profile;
       if (reserved.initialTelemetry) node.lastTelemetry = reserved.initialTelemetry;
-      if (generatedMasterPass) { node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = generatedMasterPass.slice(0, 6) + "••••"; }
-      else if (!node.masterPasswordHash) { generatedMasterPass = randomHex(20); node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = generatedMasterPass.slice(0, 6) + "••••"; }
+      if (generatedMasterPass) { node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = maskSecretHint(generatedMasterPass); }
+      else if (!node.masterPasswordHash) { generatedMasterPass = randomHex(24); node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = maskSecretHint(generatedMasterPass); }
       await node.save();
       if (generatedMasterPass && oldMasterHash && oldMasterHash !== node.masterPasswordHash) revokeTokenSessions(oldMasterHash, "Master password rotated during re-pair");
     } else {
-      const mp = generatedMasterPass || randomHex(20); generatedMasterPass = mp;
-      node = await Node.create({ nodeId: "nd_" + randomHex(8), ownerId: req.user._id, deviceId: reserved.deviceId, nodeName, nodeSecretHash, masterPasswordHash: hmacTokenHash(mp), masterPasswordHint: mp.slice(0, 6) + "••••", profile: reserved.profile || {}, lastTelemetry: reserved.initialTelemetry || null, status: "offline" });
+      const mp = generatedMasterPass || randomHex(24); generatedMasterPass = mp;
+      node = await Node.create({ nodeId: "nd_" + randomHex(8), ownerId: req.user._id, deviceId: reserved.deviceId, nodeName, nodeSecretHash, masterPasswordHash: hmacTokenHash(mp), masterPasswordHint: maskSecretHint(mp), profile: reserved.profile || {}, lastTelemetry: reserved.initialTelemetry || null, status: "offline" });
     }
 
     reserved.status = "approved"; reserved.approvedNodeId = node.nodeId; reserved.approvedNodeName = node.nodeName;
     reserved.approvedOwnerUsername = req.user.username; reserved.approvedNodeSecretEnc = encryptSecret(rawNodeSecret);
     await reserved.save(); invalidateAuthCache();
-    res.json({ ok: true, nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass });
+    syncDatabaseRecord({ ownerId: req.user._id, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "Main Redis database", color: "#00e599" });
+    recordAuditLog({ ownerId: req.user._id, nodeId: node.nodeId, category: "DEVICE", action: "device_paired", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node approved & linked: " + node.nodeName + " (" + node.nodeId + ")" });
+    const connUri = generatedMasterPass ? buildConnectionUri({ baseUrl: getBaseUrl(req), secret: generatedMasterPass, db: 0, nodeId: node.nodeId, app: "admin" }) : null;
+    res.json({ ok: true, nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass, connectionUri: connUri, envLine: connUri ? ("REDRELAY_URI=" + connUri) : null });
   } catch (err) {
     if (reserved && reserved.status === "approving") await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }).catch(() => {});
     safeError(res, err, "Failed to approve device");
@@ -315,6 +360,16 @@ app.post("/api/pair/defer", requireAuth, async (req, res) => {
   catch (err) { safeError(res, err); }
 });
 
+app.post("/api/pair/reject", requireAuth, async (req, res) => {
+  try {
+    await PairingSession.updateOne(
+      { pairCode: String(req.body.pairCode || "").trim().toUpperCase(), status: { $in: ["pending", "approving"] } },
+      { $set: { status: "rejected" } }
+    );
+    res.json({ ok: true, status: "rejected" });
+  } catch (err) { safeError(res, err); }
+});
+
 app.post("/api/agent/unlink", async (req, res) => {
   try {
     const nodeId = String(req.headers["x-node-id"] || "").trim(), nodeSecret = String(req.headers["x-node-secret"] || "").trim(), deviceId = String(req.headers["x-device-id"] || "").trim();
@@ -322,7 +377,8 @@ app.post("/api/agent/unlink", async (req, res) => {
     const nodeDoc = await Node.findOne({ nodeId }).lean();
     if (!nodeDoc || nodeDoc.deviceId !== deviceId || !safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash)) return res.status(401).json({ ok: false, error: "Invalid node credentials" });
     disconnectNode(nodeId, 4401, "Unlinked by device CLI"); revokeNodeClientSessions(nodeId, "Node unlinked");
-    await Promise.all([Node.deleteOne({ nodeId }), ApiToken.deleteMany({ nodeId }), Alert.deleteMany({ nodeId })]);
+    await Promise.all([Node.deleteOne({ nodeId }), DatabaseRecord.deleteMany({ nodeId }), ApiToken.deleteMany({ nodeId }), SystemConfig.deleteMany({ nodeId }), Alert.deleteMany({ nodeId })]);
+    recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId, category: "DEVICE", action: "device_unlinked_cli", level: "warn", actor: "agent", ip: extractClientIp(req), message: "Edge node unlinked from CLI (" + nodeId + ")" });
     invalidateAuthCache(); res.json({ ok: true, unlinked: true });
   } catch (err) { safeError(res, err); }
 });
@@ -406,7 +462,7 @@ app.post("/api/nodes/:nodeId/connections/:connId/disconnect", requireAuth, loadO
 app.get("/api/nodes/:nodeId/alerts", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const alerts = await Alert.find({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId }).sort({ lastSeenAt: -1 }).limit(80).lean();
-    res.json({ ok: true, alertConfig: mergeAlertConfig(req.nodeDoc.alertConfig), alerts: alerts.map((a) => ({ id: String(a._id), code: a.code, severity: a.severity, title: a.title, message: a.message, status: a.status, occurrences: a.occurrences, webhookDispatched: a.webhookDispatched, firstSeenAt: a.firstSeenAt, lastSeenAt: a.lastSeenAt })) });
+    res.json({ ok: true, alertConfig: mergeAlertConfig(req.nodeDoc.alertConfig), alerts: alerts.map((a) => ({ id: String(a._id), code: a.code, severity: a.severity, title: a.title, message: a.message, status: a.status, occurrences: a.occurrences, firstSeenAt: a.firstSeenAt, lastSeenAt: a.lastSeenAt })) });
   } catch (err) { safeError(res, err); }
 });
 
@@ -423,9 +479,11 @@ app.post("/api/nodes/:nodeId/alerts/:alertId/resolve", requireAuth, loadOwnedNod
 app.post("/api/nodes/:nodeId/alert-config", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const merged = mergeAlertConfig(req.body);
-    if (merged.webhookUrl && !/^https:\/\/.+/i.test(merged.webhookUrl)) return res.status(400).json({ ok: false, error: "Webhook URL must use https://" });
+    if (merged.webhookUrl) { merged.webhookUrl = await assertSafeWebhookUrl(merged.webhookUrl); }
     await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { alertConfig: merged } });
     const live = activeNodes.get(req.nodeDoc.nodeId); if (live) live.alertConfig = merged;
+    saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_alerts", config: merged, updatedBy: req.user.username });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "alert_config_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated alert thresholds" });
     res.json({ ok: true, alertConfig: merged });
   } catch (err) { safeError(res, err); }
 });
@@ -469,14 +527,23 @@ app.post("/api/nodes/:nodeId/fleet", requireAuth, loadOwnedNode, async (req, res
     }
     if (typeof req.body.maintenance === "boolean") patch.maintenance = req.body.maintenance;
     await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: patch });
+    saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_fleet", config: patch, updatedBy: req.user.username });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "fleet_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated fleet group/tags/maintenance", meta: patch });
     res.json({ ok: true, ...patch });
   } catch (err) { safeError(res, err); }
 });
 
 app.post("/api/nodes/:nodeId/privacy", requireAuth, loadOwnedNode, async (req, res) => {
   try {
-    const out = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", op: "telemetry_privacy", payload: req.body || {} }, 8000);
-    if (req.body.gps === false) await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $unset: { "lastTelemetry.gps": "" } }).catch(() => {});
+    const cleanPrivacy = {};
+    for (const k of ["deviceInfo", "battery", "network", "networkDetails", "gps"]) {
+      if (typeof req.body[k] === "boolean") cleanPrivacy[k] = req.body[k];
+    }
+    const out = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", op: "telemetry_privacy", payload: cleanPrivacy }, 8000);
+    if (cleanPrivacy.gps === false) await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $unset: { "lastTelemetry.gps": "" } }).catch(() => {});
+    saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_privacy", config: cleanPrivacy, updatedBy: req.user.username });
+    Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.privacy": cleanPrivacy } }).catch(() => {});
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "privacy_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated device telemetry privacy settings", meta: cleanPrivacy });
     res.json({ ok: true, ...out });
   } catch (err) { safeError(res, err); }
 });
@@ -492,7 +559,7 @@ app.delete("/api/nodes/:nodeId/telemetry", requireAuth, loadOwnedNode, async (re
 app.get("/api/nodes/:nodeId/stream", requireAuth, loadOwnedNode, (req, res) => {
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" });
   res.write("event: hello\ndata: {\"ok\":true}\n\n");
-  const unsub = registerOwnerSse(req.user._id, res);
+  const unsub = registerOwnerSse(req.user._id, res, req.nodeDoc.nodeId);
   const hb = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 20000);
   req.on("close", () => { clearInterval(hb); unsub(); });
 });
@@ -508,15 +575,18 @@ app.post("/api/nodes/:nodeId/rename", requireAuth, loadOwnedNode, async (req, re
 
 app.post("/api/nodes/:nodeId/master-password", requireAuth, loadOwnedNode, async (req, res) => {
   try {
-    const customPass = String(req.body.password || "").trim(), rawPass = customPass || randomHex(20);
-    if (rawPass.length < 8) return res.status(400).json({ ok: false, error: "REDIS_PASSWORD must be at least 8 characters." });
-    if (customPass && customPass.length < 16) return res.status(400).json({ ok: false, error: "Custom REDIS_PASSWORD must be at least 16 characters (or leave blank to auto-generate)." });
+    if (hitRateLimit("secret_set:" + String(req.user._id), 10, 5 * 60 * 1000)) return res.status(429).json({ ok: false, error: "Too many secret updates. Wait 5 minutes." });
+    const customPass = String(req.body.password || "").trim(), rawPass = customPass || randomHex(24);
+    if (customPass && !hasSufficientEntropy(customPass, 24, 8)) return res.status(400).json({ ok: false, error: "Custom REDIS_PASSWORD must be >= 24 high-entropy chars (or leave blank to auto-generate)." });
     const hash = hmacTokenHash(rawPass);
-    if (await isHashAlreadyTaken(hash, req.nodeDoc.nodeId)) return res.status(400).json({ ok: false, error: "Unable to save custom secret; please generate a random secret." });
-    const oldHash = req.nodeDoc.masterPasswordHash, hint = rawPass.slice(0, 6) + "••••";
+    if (await isHashAlreadyTaken(hash, req.nodeDoc.nodeId)) return res.status(400).json({ ok: false, error: "Secret rejected by security policy. Leave blank to auto-generate a cryptographic secret." });
+    const oldHash = req.nodeDoc.masterPasswordHash, hint = maskSecretHint(rawPass);
     await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { masterPasswordHash: hash, masterPasswordHint: hint } });
     if (oldHash) revokeTokenSessions(oldHash, "Master REDIS_PASSWORD rotated");
-    invalidateAuthCache(); res.json({ ok: true, redisPassword: rawPass, hint });
+    invalidateAuthCache();
+    const connectionUri = buildConnectionUri({ baseUrl: getBaseUrl(req), secret: rawPass, db: 0, nodeId: req.nodeDoc.nodeId, app: "admin" });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "PASSWORD", action: "master_redis_password_rotated", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Master REDIS_PASSWORD set/rotated (" + hint + ")" });
+    res.json({ ok: true, redisPassword: rawPass, hint, connectionUri, envLine: "REDRELAY_URI=" + connectionUri });
   } catch (err) { safeError(res, err); }
 });
 
@@ -526,23 +596,37 @@ app.post("/api/nodes/:nodeId/dbs", requireAuth, loadOwnedNode, async (req, res) 
     const name = String(req.body.name || ("Database #" + db)).trim().slice(0, 40), desc = String(req.body.desc || "").trim().slice(0, 140), color = /^#[0-9a-fA-F]{6}$/.test(req.body.color || "") ? req.body.color : "#00e599";
     const nextMeta = Object.assign({}, req.nodeDoc.dbMeta || {}); nextMeta[String(db)] = { name, desc, color, updatedAt: new Date().toISOString() };
     await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { dbMeta: nextMeta } });
-    let createdRawToken = null;
+    syncDatabaseRecord({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, dbIndex: db, name, desc, color });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "DB", action: "db_configured", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Configured DB " + db + " (" + name + ")" });
+
+    let createdRawToken = null, connectionUri = null;
     if (req.body.createToken) {
       const projName = String(req.body.projectName || name.toLowerCase().replace(/[^a-z0-9_-]/g, "_")).slice(0, 36) || ("db" + db + "_app");
       const role = req.body.role === "readonly" ? "readonly" : "readwrite", customTok = String(req.body.customToken || "").trim(), rawToken = customTok || ("jrt_" + randomHex(20));
-      if (rawToken.length < 12) return res.status(400).json({ ok: false, error: "Custom token must be at least 12 characters." });
-      const hash = hmacTokenHash(rawToken); if (await isHashAlreadyTaken(hash, null)) return res.status(400).json({ ok: false, error: "Unable to register custom token; please generate a fresh random token." });
-      await ApiToken.create({ tokenHash: hash, tokenPrefix: rawToken.slice(0, 12) + "••••", ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name: projName, allowedDbs: [db], role, keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40), rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000))) });
+      if (customTok) {
+        if (hitRateLimit("secret_set:" + String(req.user._id), 10, 5 * 60 * 1000)) return res.status(429).json({ ok: false, error: "Too many secret updates. Wait 5 minutes." });
+        if (!hasSufficientEntropy(customTok, 20, 8)) return res.status(400).json({ ok: false, error: "Custom token must be >= 20 high-entropy chars (or leave blank to auto-generate)." });
+      }
+      const hash = hmacTokenHash(rawToken); if (await isHashAlreadyTaken(hash, null)) return res.status(400).json({ ok: false, error: "Secret rejected by security policy. Leave blank to auto-generate a fresh random token." });
+      connectionUri = buildConnectionUri({ baseUrl: getBaseUrl(req), secret: rawToken, db, nodeId: req.nodeDoc.nodeId, app: projName });
+      await ApiToken.create({
+        tokenHash: hash, tokenPrefix: maskSecretHint(rawToken), uriHint: maskConnectionUri(connectionUri), defaultDb: db,
+        ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name: projName, allowedDbs: [db], role,
+        keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40),
+        rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000)))
+      });
       createdRawToken = rawToken;
+      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_created", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Generated single REDRELAY_URI token for " + projName + " (DB " + db + ")" });
     }
-    res.json({ ok: true, db, dbMeta: nextMeta, rawToken: createdRawToken });
+    res.json({ ok: true, db, dbMeta: nextMeta, rawToken: createdRawToken, connectionUri, envLine: connectionUri ? ("REDRELAY_URI=" + connectionUri) : null });
   } catch (err) { safeError(res, err); }
 });
 
 app.delete("/api/nodes/:nodeId", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     disconnectNode(req.nodeDoc.nodeId, 4401, "Unlinked by owner"); revokeNodeClientSessions(req.nodeDoc.nodeId, "Node unlinked");
-    await Promise.all([Node.deleteOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), ApiToken.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), Alert.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id })]);
+    await Promise.all([Node.deleteOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), DatabaseRecord.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), ApiToken.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), SystemConfig.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), Alert.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id })]);
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "DEVICE", action: "device_unlinked_ui", level: "warn", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node unlinked & revoked from dashboard: " + req.nodeDoc.nodeName });
     invalidateAuthCache(); res.json({ ok: true });
   } catch (err) { safeError(res, err); }
 });
@@ -551,7 +635,20 @@ app.post("/api/nodes/:nodeId/admin", requireAuth, loadOwnedNode, async (req, res
   try {
     const op = String(req.body.op || "").trim(); if (!op) return res.status(400).json({ ok: false, error: "op required" });
     const timeout = (op === "benchmark" || op === "db_export" || op === "db_import" || op === "backup_create") ? 30000 : 12000;
-    res.json({ ok: true, data: await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", correlationId: req.correlationId, op, payload: req.body.payload || {} }, timeout) });
+    const data = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", correlationId: req.correlationId, op, payload: req.body.payload || {} }, timeout);
+    if (op === "config_set") {
+      saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_redis", config: req.body.payload || {}, updatedBy: req.user.username });
+      Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.maxmemory": (req.body.payload || {}).maxmemory, "configSnapshot.policy": (req.body.payload || {}).policy } }).catch(() => {});
+      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "redis_config_set", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated Redis config: " + JSON.stringify(req.body.payload || {}) });
+    } else if (op === "power_override") {
+      saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_power", config: req.body.payload || {}, updatedBy: req.user.username });
+      Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.powerOverride": (req.body.payload || {}).override } }).catch(() => {});
+      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "power_override_set", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated thermal/power mode -> " + ((req.body.payload || {}).override || "auto") });
+    } else if (op === "db_flush") {
+      syncDatabaseRecord({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, dbIndex: Number((req.body.payload || {}).db || 0), keyCount: 0, expiringCount: 0 });
+      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "DB", action: "db_flushed", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Flushed all keys in DB " + ((req.body.payload || {}).db || 0) });
+    }
+    res.json({ ok: true, data });
   } catch (err) { safeError(res, err); }
 });
 
@@ -578,6 +675,7 @@ app.post("/api/nodes/:nodeId/cli", requireAuth, loadOwnedNode, async (req, res) 
     const db = Math.max(0, Math.min(31, Number(req.body.db || 0))), tokens = tokenizeCli(String(req.body.command || "").trim());
     if (!tokens.length) return res.status(400).json({ ok: false, error: "Empty command" });
     const out = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "redis_cmd", correlationId: req.correlationId, db, cmd: tokens, role: "admin", isConsoleCli: true, sourceTag: "CONSOLE:" + req.user.username }, 8000);
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CLI", action: "web_cli_cmd", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "DB " + db + "> " + tokens[0].toUpperCase() + (tokens[1] && !["AUTH", "CONFIG"].includes(tokens[0].toUpperCase()) ? (" " + String(tokens[1]).slice(0, 48)) : "") + " (" + out.ms + "ms)" });
     res.json({ ok: true, result: out.result, ms: out.ms, timings: out.timings });
   } catch (err) { safeError(res, err); }
 });
@@ -594,7 +692,18 @@ app.post("/api/nodes/:nodeId/cli/pipeline", requireAuth, loadOwnedNode, async (r
 app.get("/api/nodes/:nodeId/tokens", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const toks = await ApiToken.find({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id, revoked: false }).sort({ createdAt: -1 }).lean();
-    res.json({ ok: true, tokens: toks.map((t) => ({ id: String(t._id), name: t.name, tokenPrefix: t.tokenPrefix, allowedDbs: t.allowedDbs, role: t.role, keyPrefix: t.keyPrefix || "", rateLimitPerMin: t.rateLimitPerMin || 600, lastUsedAt: t.lastUsedAt, createdAt: t.createdAt })) });
+    const base = getBaseUrl(req);
+    res.json({
+      ok: true,
+      tokens: toks.map((t) => ({
+        id: String(t._id), name: t.name, tokenPrefix: t.tokenPrefix,
+        uriHint: t.uriHint || maskConnectionUri(buildConnectionUri({ baseUrl: base, secret: t.tokenPrefix.replace(/•/g, ""), db: t.defaultDb || (t.allowedDbs && t.allowedDbs[0]) || 0, nodeId: t.nodeId, app: t.name })),
+        defaultDb: t.defaultDb || (t.allowedDbs && t.allowedDbs[0]) || 0,
+        allowedDbs: t.allowedDbs, role: t.role, keyPrefix: t.keyPrefix || "",
+        rateLimitPerMin: t.rateLimitPerMin || 3000, usageCount: t.usageCount || 0,
+        lastUsedAt: t.lastUsedAt, createdAt: t.createdAt, updatedAt: t.updatedAt
+      }))
+    });
   } catch (err) { safeError(res, err); }
 });
 
@@ -604,11 +713,27 @@ app.post("/api/nodes/:nodeId/tokens", requireAuth, loadOwnedNode, async (req, re
     if (!name) return res.status(400).json({ ok: false, error: "Token name required" });
     const dbsRaw = Array.isArray(req.body.dbs) ? req.body.dbs : String(req.body.dbs || "0").split(",");
     const allowedDbs = Array.from(new Set(dbsRaw.map(Number).filter((n) => !isNaN(n) && n >= 0 && n <= 31)));
+    const finalDbs = allowedDbs.length ? allowedDbs : [0];
+    const defaultDb = finalDbs[0];
     const role = req.body.role === "readonly" ? "readonly" : "readwrite", customToken = String(req.body.customToken || "").trim(), rawToken = customToken || ("jrt_" + randomHex(20));
-    if (rawToken.length < 12) return res.status(400).json({ ok: false, error: "Token must be at least 12 characters." });
-    const hash = hmacTokenHash(rawToken); if (await isHashAlreadyTaken(hash, null)) return res.status(400).json({ ok: false, error: "Unable to register custom token; please generate a fresh random token." });
-    const created = await ApiToken.create({ tokenHash: hash, tokenPrefix: rawToken.slice(0, 12) + "••••", ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name, allowedDbs: allowedDbs.length ? allowedDbs : [0], role, keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40), rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000))) });
-    res.json({ ok: true, rawToken, token: { id: String(created._id), name: created.name, tokenPrefix: created.tokenPrefix, allowedDbs: created.allowedDbs, role: created.role, keyPrefix: created.keyPrefix, rateLimitPerMin: created.rateLimitPerMin } });
+    if (customToken) {
+      if (hitRateLimit("secret_set:" + String(req.user._id), 10, 5 * 60 * 1000)) return res.status(429).json({ ok: false, error: "Too many secret updates. Wait 5 minutes." });
+      if (!hasSufficientEntropy(customToken, 20, 8)) return res.status(400).json({ ok: false, error: "Custom token must be >= 20 high-entropy chars (or leave blank to auto-generate)." });
+    }
+    const hash = hmacTokenHash(rawToken); if (await isHashAlreadyTaken(hash, null)) return res.status(400).json({ ok: false, error: "Secret rejected by security policy. Leave blank to auto-generate a fresh random token." });
+    const connectionUri = buildConnectionUri({ baseUrl: getBaseUrl(req), secret: rawToken, db: defaultDb, nodeId: req.nodeDoc.nodeId, app: name });
+    const uriHint = maskConnectionUri(connectionUri);
+    const created = await ApiToken.create({
+      tokenHash: hash, tokenPrefix: maskSecretHint(rawToken), uriHint, defaultDb,
+      ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name, allowedDbs: finalDbs, role,
+      keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40),
+      rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000)))
+    });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_created", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Created unified REDRELAY_URI token '" + name + "' for DBs [" + finalDbs.join(",") + "]" });
+    res.json({
+      ok: true, rawToken, connectionUri, envLine: "REDRELAY_URI=" + connectionUri,
+      token: { id: String(created._id), name: created.name, tokenPrefix: created.tokenPrefix, uriHint, defaultDb, allowedDbs: created.allowedDbs, role: created.role, keyPrefix: created.keyPrefix, rateLimitPerMin: created.rateLimitPerMin }
+    });
   } catch (err) { safeError(res, err); }
 });
 
@@ -617,8 +742,11 @@ app.post("/api/nodes/:nodeId/tokens/:tokenId/rotate", requireAuth, loadOwnedNode
     const tok = await ApiToken.findOne({ _id: req.params.tokenId, nodeId: req.nodeDoc.nodeId, ownerId: req.user._id });
     if (!tok) return res.status(404).json({ ok: false, error: "Token not found" });
     const oldHash = tok.tokenHash, rawToken = "jrt_" + randomHex(20);
-    tok.tokenHash = hmacTokenHash(rawToken); tok.tokenPrefix = rawToken.slice(0, 12) + "••••"; await tok.save();
-    res.json({ ok: true, rawToken, tokenPrefix: tok.tokenPrefix, closedSockets: revokeTokenSessions(oldHash, "Token rotated") });
+    const defaultDb = tok.defaultDb || (tok.allowedDbs && tok.allowedDbs[0]) || 0;
+    const connectionUri = buildConnectionUri({ baseUrl: getBaseUrl(req), secret: rawToken, db: defaultDb, nodeId: req.nodeDoc.nodeId, app: tok.name });
+    tok.tokenHash = hmacTokenHash(rawToken); tok.tokenPrefix = maskSecretHint(rawToken); tok.uriHint = maskConnectionUri(connectionUri); await tok.save();
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_rotated", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Rotated REDRELAY_URI token '" + tok.name + "'" });
+    res.json({ ok: true, rawToken, connectionUri, envLine: "REDRELAY_URI=" + connectionUri, tokenPrefix: tok.tokenPrefix, closedSockets: revokeTokenSessions(oldHash, "Token rotated") });
   } catch (err) { safeError(res, err); }
 });
 
@@ -627,7 +755,8 @@ app.post("/api/nodes/:nodeId/tokens/:tokenId/toggle-role", requireAuth, loadOwne
     const tok = await ApiToken.findOne({ _id: req.params.tokenId, nodeId: req.nodeDoc.nodeId, ownerId: req.user._id });
     if (!tok) return res.status(404).json({ ok: false, error: "Token not found" });
     tok.role = tok.role === "readonly" ? "readwrite" : "readonly"; await tok.save();
-    res.json({ ok: true, role: tok.role, closedSockets: revokeTokenSessions(tok.tokenHash, "Token role changed") });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_role_changed", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Changed role of '" + tok.name + "' to " + tok.role });
+    res.json({ ok: true, role: tok.role, closedSockets: revokeTokenSessions(tok.tokenHash, "Token role changed", 4408) });
   } catch (err) { safeError(res, err); }
 });
 
@@ -635,7 +764,128 @@ app.delete("/api/nodes/:nodeId/tokens/:tokenId", requireAuth, loadOwnedNode, asy
   try {
     const tok = await ApiToken.findOneAndDelete({ _id: req.params.tokenId, nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }).lean();
     if (!tok) return res.status(404).json({ ok: false, error: "Token not found" });
+    recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_revoked", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Revoked & deleted token '" + tok.name + "'" });
     res.json({ ok: true, closedSockets: revokeTokenSessions(tok.tokenHash, "Token revoked") });
+  } catch (err) { safeError(res, err); }
+});
+
+// 4B. MONGODB PERSISTENT RECORDS, ACTIVITY LOGS, ERROR TRACKER & CONFIG APIs
+app.get("/api/db-overview", requireAuth, async (req, res) => {
+  try {
+    const uid = req.user._id;
+    const [activeSessions, nodes, databases, tokens, configs, auditLogs, errorLogs, openAlerts] = await Promise.all([
+      Session.countDocuments({ userId: uid, expiresAt: { $gt: new Date() } }),
+      Node.countDocuments({ ownerId: uid, revoked: false }),
+      DatabaseRecord.countDocuments({ ownerId: uid }),
+      ApiToken.countDocuments({ ownerId: uid, revoked: false }),
+      SystemConfig.countDocuments({ ownerId: uid }),
+      AuditLog.countDocuments({ ownerId: uid }),
+      ErrorLog.countDocuments({ ownerId: uid }),
+      Alert.countDocuments({ ownerId: uid, status: "open" })
+    ]);
+    res.json({
+      ok: true,
+      dbConnected: mongoose.connection.readyState === 1,
+      counts: { activeSessions, nodes, databases, tokens, configs, auditLogs, errorLogs, openAlerts },
+      user: {
+        username: req.user.username, email: req.user.email,
+        loginCount: req.user.loginCount || 0, lastLoginAt: req.user.lastLoginAt || null,
+        passwordUpdatedAt: req.user.passwordUpdatedAt || req.user.createdAt, createdAt: req.user.createdAt
+      }
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.get("/api/logs/db", requireAuth, async (req, res) => {
+  try {
+    const q = { ownerId: req.user._id };
+    if (req.query.nodeId) q.nodeId = String(req.query.nodeId);
+    if (req.query.category && req.query.category !== "ALL") q.category = String(req.query.category).toUpperCase();
+    if (req.query.level && req.query.level !== "ALL") q.level = String(req.query.level).toLowerCase();
+    const limit = Math.max(10, Math.min(200, Number(req.query.limit || 80)));
+    const search = String(req.query.q || "").trim().slice(0, 80);
+    if (search) {
+      const escRe = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(escRe, "i");
+      q.$or = [{ message: re }, { action: re }, { category: re }, { actor: re }, { ip: re }];
+    }
+    const rows = await AuditLog.find(q).sort({ timestamp: -1 }).limit(limit).lean();
+    res.json({ ok: true, count: rows.length, logs: rows });
+  } catch (err) { safeError(res, err); }
+});
+
+app.get("/api/errors", requireAuth, async (req, res) => {
+  try {
+    const q = { ownerId: req.user._id };
+    if (req.query.nodeId) q.nodeId = String(req.query.nodeId);
+    if (req.query.source && req.query.source !== "ALL") q.source = String(req.query.source).toLowerCase();
+    const limit = Math.max(10, Math.min(200, Number(req.query.limit || 80)));
+    const errors = await ErrorLog.find(q).sort({ timestamp: -1 }).limit(limit).lean();
+    res.json({ ok: true, count: errors.length, errors });
+  } catch (err) { safeError(res, err); }
+});
+
+app.delete("/api/errors", requireAuth, async (req, res) => {
+  try {
+    const del = await ErrorLog.deleteMany({ ownerId: req.user._id });
+    recordAuditLog({ ownerId: req.user._id, category: "SYSTEM", action: "errors_cleared", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Cleared " + (del.deletedCount || 0) + " stored error logs" });
+    res.json({ ok: true, deleted: del.deletedCount || 0 });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/doctor", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const n = req.nodeDoc;
+    const live = activeNodes.get(n.nodeId);
+    const online = Boolean(live && live.ws && live.ws.readyState === 1);
+    const checks = [];
+    const fixes = [];
+
+    const dbReady = mongoose.connection.readyState === 1;
+    checks.push({ id: "hub_db", label: "Hub & MongoDB Atlas", ok: dbReady, detail: dbReady ? "Connected & Ready" : "MongoDB Disconnected" });
+    if (!dbReady) fixes.push("Check MONGODB_URI and Atlas IP allowlist in Render settings.");
+
+    checks.push({ id: "uplink", label: "Edge Node WSS Uplink", ok: online && live.healthy, detail: online ? (live.healthy ? ("Connected (EWMA " + (live.ewmaRttMs ? live.ewmaRttMs.toFixed(1) + "ms" : "warming") + ")") : "Connected but missing heartbeats") : "Offline" });
+    if (!online) fixes.push("Open Termux or your PC terminal and run: redrelay status && redrelay start");
+
+    let livePingMs = null;
+    if (online) {
+      const t0 = performance.now();
+      try {
+        const pingOut = await sendToNode(n.nodeId, req.user._id, { type: "redis_cmd", db: 0, cmd: ["PING"], role: "admin", sourceTag: "DOCTOR" }, 4000);
+        livePingMs = Number((performance.now() - t0).toFixed(2));
+        checks.push({ id: "redis_ping", label: "End-to-End Redis PING", ok: pingOut.result === "PONG", detail: "PONG in " + livePingMs + "ms (local Redis: " + ((pingOut.timings && pingOut.timings.redis_ms) ?? "?") + "ms)" });
+      } catch (e) {
+        checks.push({ id: "redis_ping", label: "End-to-End Redis PING", ok: false, detail: e.message });
+        fixes.push("Local Redis may be stopped. Click 'Restart Redis' in Devices or run: redrelay restart");
+      }
+    }
+
+    const hw = (online && live.lastTelemetry) || n.lastTelemetry || {};
+    const red = (online && live.lastRedis) || n.lastRedisSummary || {};
+    const bat = hw.battery || {}, tmp = hw.temperature || {};
+    const tempVal = tmp.highestReliableC !== undefined ? tmp.highestReliableC : tmp.batteryC;
+    const tempOk = tempVal === null || tempVal === undefined || tempVal < 43;
+    checks.push({ id: "thermal", label: "Thermal & Power Safety", ok: tempOk, detail: (tempVal != null ? tempVal + "°C" : "Normal") + (bat.percentage != null ? (" · Battery " + bat.percentage + "%" + (bat.charging ? " ⚡" : "")) : " · AC Power") });
+    if (!tempOk) fixes.push("Device is running hot (" + tempVal + "°C). Improve airflow or reduce load.");
+
+    const aofOk = red.aofEnabled !== false;
+    checks.push({ id: "durability", label: "Redis Durability (AOF)", ok: aofOk, detail: aofOk ? "AOF everysec ON" : "AOF OFF (RDB only)" });
+    if (!aofOk) fixes.push("Enable AOF durability via: redrelay config set aofEnabled true && redrelay restart");
+
+    const tokCount = await ApiToken.countDocuments({ nodeId: n.nodeId, ownerId: req.user._id, revoked: false });
+    checks.push({ id: "tokens", label: "Scoped REDRELAY_URI Tokens", ok: tokCount > 0, detail: tokCount + " active token(s)" });
+    if (tokCount === 0) fixes.push("Generate a scoped REDRELAY_URI in Tokens & Apps to connect your backend.");
+
+    const score = Math.round((checks.filter((c) => c.ok).length / Math.max(1, checks.length)) * 100);
+    res.json({ ok: true, score, online, livePingMs, checks, fixes, latency: getLatencyStats(n.nodeId) });
+  } catch (err) { safeError(res, err); }
+});
+
+app.get("/api/nodes/:nodeId/configs", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const configs = await SystemConfig.find({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId }).sort({ updatedAt: -1 }).lean();
+    res.json({ ok: true, configs });
   } catch (err) { safeError(res, err); }
 });
 
@@ -672,7 +922,7 @@ async function handleSingleCmd(req, res) {
       const out = await executeCommandWithConsistency(req.principal.nodeId, req.principal.ownerId, { type: "redis_cmd", correlationId: req.correlationId, db, cmd: req.body, role: req.principal.role, sourceTag: "HTTP:" + appTag + "@" + extractClientIp(req) }, { consistency, timeoutMs });
       return { ok: true, correlationId: out.correlationId, result: out.result, cached: Boolean(out.cached), ms: out.ms, timings: out.timings };
     };
-    res.json(idemRaw ? await idempotencyMgr.run(req.principal.nodeId + ":" + req.principal.name + ":db" + db + ":" + String(idemRaw).slice(0, 80), req.body, runWork) : await runWork());
+    res.json(idemRaw ? await idempotencyMgr.run(req.principal.nodeId + ":" + String(req.principal.cacheKey || "").slice(0, 16) + ":db" + db + ":" + String(idemRaw).slice(0, 80), req.body, runWork) : await runWork());
   } catch (err) { safeError(res, err); }
 }
 
@@ -691,7 +941,7 @@ async function handlePipelineCmd(req, res) {
       const out = await executeCommandWithConsistency(req.principal.nodeId, req.principal.ownerId, { type: "redis_pipeline", correlationId: req.correlationId, db, commands: req.body, atomic, role: req.principal.role, sourceTag: "PIPE:" + appTag + "@" + extractClientIp(req) }, { consistency: "strong", timeoutMs });
       return { ok: true, correlationId: out.correlationId, results: out.results, succeeded: out.succeeded, failed: out.failed, partialFailure: out.partialFailure, ms: out.ms, timings: out.timings };
     };
-    res.json(idemRaw ? await idempotencyMgr.run(req.principal.nodeId + ":" + req.principal.name + ":pipe" + db + ":" + String(idemRaw).slice(0, 80), req.body, runWork) : await runWork());
+    res.json(idemRaw ? await idempotencyMgr.run(req.principal.nodeId + ":" + String(req.principal.cacheKey || "").slice(0, 16) + ":pipe" + db + ":" + String(idemRaw).slice(0, 80), req.body, runWork) : await runWork());
   } catch (err) { safeError(res, err); }
 }
 
@@ -734,6 +984,15 @@ async function gracefulShutdown(sig) {
 }
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+process.on("uncaughtException", (err) => {
+  console.error("[Hub UncaughtException]", err && err.stack ? err.stack : err);
+  recordErrorLog({ source: "hub", statusCode: 500, code: "UNCAUGHT_EXCEPTION", message: (err && err.message) || String(err), stack: err && err.stack ? err.stack : "" });
+});
+process.on("unhandledRejection", (reason) => {
+  const msg = reason && reason.message ? reason.message : String(reason);
+  console.error("[Hub UnhandledRejection]", msg);
+  recordErrorLog({ source: "hub", statusCode: 500, code: "UNHANDLED_REJECTION", message: msg, stack: reason && reason.stack ? reason.stack : "" });
+});
 
 async function start() {
   assertEncryptionConfig();

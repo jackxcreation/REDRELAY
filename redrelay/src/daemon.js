@@ -108,7 +108,13 @@ process.on("SIGINT", () => shutdown(0, "SIGINT"));
 process.on("SIGHUP", () => {
   try { cfg = loadConfig(); redisMgr.cfg = cfg; if (uplink) uplink.cfg = cfg; writeAudit("[DAEMON] Reloaded config on SIGHUP"); } catch {}
 });
-process.on("uncaughtException", (err) => { console.error("[Daemon Fatal Uncaught]", err && err.stack ? err.stack : err); shutdown(1, "uncaughtException"); });
+let uncaughtCount = 0;
+process.on("uncaughtException", (err) => {
+  uncaughtCount++;
+  console.error("[Daemon Uncaught #" + uncaughtCount + "]", err && err.stack ? err.stack : err);
+  writeAudit("[DAEMON_ERR] " + (err && err.message ? err.message : String(err)));
+  if (uncaughtCount >= 5) shutdown(1, "repeated_uncaught_exceptions");
+});
 process.on("unhandledRejection", (err) => { console.error("[Daemon UnhandledRejection]", err); });
 
 async function main() {

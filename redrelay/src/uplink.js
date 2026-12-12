@@ -14,7 +14,7 @@ class HubUplink {
     this.redisMgr = redisMgr;
     this.onStateChange = typeof onStateChange === "function" ? onStateChange : () => {};
     this.ws = null; this.connected = false; this.stopping = false;
-    this.reconnectDelayMs = 1500; this.reconnectTimer = null; this.heartbeatTimer = null; this.telemetryTimer = null;
+    this.reconnectDelayMs = 1500; this.openedAtMs = 0; this.reconnectTimer = null; this.heartbeatTimer = null; this.telemetryTimer = null;
     this.missedPongs = 0; this.lastHubMsgAt = null; this.lastError = null;
     this.activeRequests = new Map();
   }
@@ -68,7 +68,7 @@ class HubUplink {
     this.ws = ws;
 
     ws.on("open", async () => {
-      this.connected = true; this.reconnectDelayMs = 1500; this.missedPongs = 0;
+      this.connected = true; this.openedAtMs = Date.now(); this.missedPongs = 0;
       this.lastHubMsgAt = new Date().toISOString(); this.lastError = null;
       const profile = (this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
         ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
@@ -97,10 +97,19 @@ class HubUplink {
       const reason = reasonBuf ? reasonBuf.toString("utf8") : "";
       this.lastError = "Disconnected (code " + code + (reason ? ": " + reason : "") + ")";
       this.onStateChange(this.getStatus());
-      if (code === 4401 || code === 4403) {
+      // Reset backoff ONLY if the connection stayed stable for >= 15 seconds
+      if (this.openedAtMs && (Date.now() - this.openedAtMs) >= 15000) {
+        this.reconnectDelayMs = 1500;
+      }
+      if (code === 4410 || ((code === 4401 || code === 4403) && /revoked|unlinked/i.test(reason))) {
         this.cfg.linked = false; this.cfg.nodeSecret = null; saveConfig(this.cfg);
-        writeAudit("[REVOKED] Hub revoked this node (" + code + "). Stopping uplink.");
+        writeAudit("[REVOKED] Hub explicitly revoked this node (" + code + ": " + reason + "). Stopping uplink.");
         return;
+      }
+      if (code === 4401 || code === 4403) {
+        // Non-explicit 4401 (e.g. hub DB transient/restore): pause 60s instead of permanently wiping fleet secret!
+        writeAudit("[AUTH_WAIT] Hub rejected uplink (" + code + "). Retrying in 60s without wiping local config.");
+        this.reconnectDelayMs = 60000;
       }
       this.scheduleReconnect();
     });
@@ -112,11 +121,10 @@ class HubUplink {
     clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer);
     this.heartbeatTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      if (this.missedPongs >= 3) { try { this.ws.terminate(); } catch {} return; }
+      if (this.missedPongs >= 2) { try { this.ws.terminate(); } catch {} return; }
       this.missedPongs++;
       try { this.ws.ping(); } catch {}
-      this.sendJson({ type: "agent_heartbeat", ts: Date.now() });
-    }, 18000);
+    }, 8000);
 
     const interval = Math.max(5000, Number(this.cfg.telemetryIntervalMs || 15000));
     this.telemetryTimer = setInterval(() => { this.pushTelemetry(false).catch(() => {}); }, interval);
@@ -153,6 +161,7 @@ class HubUplink {
     }
 
     const reqId = msg.reqId, correlationId = msg.correlationId || reqId;
+    if (msg.type === "reconnect") { const wait = Math.max(500, Math.min(15000, Number(msg.afterMs || 2000))); this.reconnectDelayMs = wait; return; }
     if (msg.type === "hub_ping") return this.sendJson({ type: "hub_pong", pingId: msg.pingId, ts: msg.ts });
     if (msg.type === "ping") return this.sendJson({ type: "pong", reqId, correlationId, ts: Date.now() });
 

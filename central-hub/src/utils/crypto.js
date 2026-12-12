@@ -1,8 +1,11 @@
 "use strict";
 
 const crypto = require("crypto");
+const dns = require("dns").promises;
+const net = require("net");
 
 let ephemeralDevKey = null;
+let ephemeralDevPepper = null;
 
 function sha256(str) {
   return crypto.createHash("sha256").update(String(str || "")).digest("hex");
@@ -19,6 +22,7 @@ function safeEqual(a, b) {
   return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
 }
 
+// Synchronous helpers kept for unit tests / CLI scripts
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
   const hash = crypto.scryptSync(String(password), salt, 64).toString("hex");
@@ -30,6 +34,46 @@ function verifyPassword(password, salt, expectedHash) {
   return safeEqual(derived, expectedHash);
 }
 
+// Non-blocking async scrypt for Hub HTTP login/signup/password-change (never blocks WS event loop!)
+function hashPasswordAsync(password) {
+  return new Promise((resolve, reject) => {
+    const salt = crypto.randomBytes(16).toString("hex");
+    crypto.scrypt(String(password), salt, 64, (err, derivedKey) => {
+      if (err) return reject(err);
+      resolve({ salt, hash: derivedKey.toString("hex") });
+    });
+  });
+}
+
+function verifyPasswordAsync(password, salt, expectedHash) {
+  return new Promise((resolve) => {
+    crypto.scrypt(String(password), String(salt), 64, (err, derivedKey) => {
+      if (err) return resolve(false);
+      resolve(safeEqual(derivedKey.toString("hex"), String(expectedHash || "")));
+    });
+  });
+}
+
+// Constant-time dummy scrypt to equalize timing on unknown usernames during login
+const DUMMY_SALT = "00112233445566778899aabbccddeeff";
+const DUMMY_HASH = "0".repeat(128);
+function verifyDummyPasswordAsync(password) {
+  return verifyPasswordAsync(String(password || "dummy"), DUMMY_SALT, DUMMY_HASH).then(() => false);
+}
+
+function hasSufficientEntropy(secret, minLen, minUnique) {
+  const s = String(secret || "");
+  if (s.length < (minLen || 20)) return false;
+  const uniq = new Set(s.split("")).size;
+  return uniq >= (minUnique || 8);
+}
+
+function maskSecretHint(rawSecret) {
+  const s = String(rawSecret || "");
+  if (s.length < 16) return "••••";
+  return "••••" + s.slice(-4);
+}
+
 function deriveAesKey(rawSecret) {
   return crypto.createHash("sha256").update(String(rawSecret)).digest();
 }
@@ -37,9 +81,13 @@ function deriveAesKey(rawSecret) {
 function assertEncryptionConfig() {
   const isProd = process.env.NODE_ENV === "production";
   const key = String(process.env.HUB_ENCRYPTION_KEY || "").trim();
+  const pepper = String(process.env.HUB_TOKEN_PEPPER || "").trim();
   if (isProd) {
     if (!key || key.length < 32) {
       throw new Error("FATAL: Dedicated HUB_ENCRYPTION_KEY (>=32 chars) is mandatory in production! Never reuse MONGODB_URI.");
+    }
+    if (!pepper) {
+      console.warn("[WARN] HUB_TOKEN_PEPPER not explicitly set; set a dedicated HUB_TOKEN_PEPPER (>=32 chars) so encryption key rotation never affects token hashes.");
     }
     return true;
   }
@@ -73,25 +121,55 @@ function getKeyRing() {
   return { activeId, activeKey, keys };
 }
 
-// HMAC-SHA256 with dedicated pepper (protects stored token/master hashes against offline rainbow/brute-force)
-function getTokenPepper() {
+// Decoupled Token Pepper Ring: HUB_TOKEN_PEPPER is independent of HUB_ENCRYPTION_KEY
+// Supports HUB_TOKEN_PREV_PEPPERS (comma-separated) for zero-downtime pepper rotation!
+function getTokenPepperRing() {
   const explicit = String(process.env.HUB_TOKEN_PEPPER || "").trim();
-  if (explicit) return explicit;
-  const encKey = String(process.env.HUB_ENCRYPTION_KEY || "").trim();
-  if (encKey) return "rr-token-pepper:" + encKey;
-  assertEncryptionConfig();
-  return ephemeralDevKey;
+  const prevPeppers = String(process.env.HUB_TOKEN_PREV_PEPPERS || "")
+    .split(",").map((s) => s.trim()).filter(Boolean);
+
+  let active = explicit;
+  if (!active) {
+    const encKey = String(process.env.HUB_ENCRYPTION_KEY || "").trim();
+    if (encKey) {
+      active = "rr-token-pepper:" + encKey;
+    } else {
+      assertEncryptionConfig();
+      if (!ephemeralDevPepper) ephemeralDevPepper = ephemeralDevKey || crypto.randomBytes(32);
+      active = ephemeralDevPepper;
+    }
+  }
+
+  // Also include prev encryption keys derived peppers as fallback candidates during migration
+  const fallbackDerived = [];
+  const prevEncRaw = String(process.env.HUB_ENCRYPTION_PREV_KEYS || "").trim();
+  if (prevEncRaw) {
+    for (const pair of prevEncRaw.split(",")) {
+      const idx = pair.indexOf(":");
+      if (idx > 0) {
+        const ksec = pair.slice(idx + 1).trim();
+        if (ksec) fallbackDerived.push("rr-token-pepper:" + ksec);
+      }
+    }
+  }
+  return { active, all: [active, ...prevPeppers, ...fallbackDerived] };
 }
 
-function hmacTokenHash(rawToken) {
-  return "h2:" + crypto.createHmac("sha256", getTokenPepper()).update(String(rawToken || "")).digest("hex");
+function hmacTokenHash(rawToken, pepperOverride) {
+  const pepper = pepperOverride !== undefined ? pepperOverride : getTokenPepperRing().active;
+  return "h2:" + crypto.createHmac("sha256", pepper).update(String(rawToken || "")).digest("hex");
 }
 
 function getCandidateTokenHashes(rawToken) {
   const clean = String(rawToken || "").trim();
   if (!clean) return [];
-  // Returns both new HMAC-peppered hash and legacy unsalted sha256 for seamless upgrade compatibility
-  return [hmacTokenHash(clean), sha256(clean)];
+  const ring = getTokenPepperRing();
+  const set = new Set();
+  for (const p of ring.all) set.add(hmacTokenHash(clean, p));
+  if (process.env.ALLOW_LEGACY_SHA256_TOKENS !== "false") {
+    set.add(sha256(clean));
+  }
+  return Array.from(set);
 }
 
 function encryptSecret(plainText) {
@@ -152,36 +230,115 @@ function parseCookies(req) {
   return out;
 }
 
-// FIXED: Non-spoofable IP extraction — trusts Express req.ip (with trust proxy=1) or right-most proxy hop on raw WS upgrades!
+// Safe client IP extraction:
+// - Uses Express req.ip (bound to trust proxy=1) on HTTP routes
+// - Never trusts spoofable cf-connecting-ip unless TRUST_CLOUDFLARE=true
+// - Uses single trusted proxy hop on raw WS upgrades
 function extractClientIp(req) {
   if (req && typeof req.ip === "string" && req.ip) {
     return req.ip.replace(/^::ffff:/, "").trim();
   }
-  const cfIp = req && req.headers && req.headers["cf-connecting-ip"];
-  if (cfIp) return String(cfIp).trim();
+  if (process.env.TRUST_CLOUDFLARE === "true") {
+    const cfIp = req && req.headers && req.headers["cf-connecting-ip"];
+    if (cfIp) return String(cfIp).trim();
+  }
   const xff = req && req.headers && req.headers["x-forwarded-for"];
   if (xff) {
-    // Take the rightmost entry added by the trusted reverse proxy (Render/Cloudflare), NOT spoofable leftmost entry!
     const parts = String(xff).split(",").map((s) => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1].replace(/^::ffff:/, "");
+    const hops = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS || 1));
+    const idx = Math.max(0, parts.length - hops);
+    if (parts[idx]) return parts[idx].replace(/^::ffff:/, "");
   }
   const sock = req && req.socket && req.socket.remoteAddress;
   return String(sock || "unknown").replace(/^::ffff:/, "").trim();
+}
+
+// SSRF Protection: blocks private, loopback, link-local, metadata, and CGNAT IP addresses
+function isPrivateOrReservedIp(ipRaw) {
+  const ip = String(ipRaw || "").replace(/^::ffff:/i, "").trim();
+  const kind = net.isIP(ip);
+  if (kind === 4) {
+    const p = ip.split(".").map(Number);
+    if (p[0] === 0 || p[0] === 10 || p[0] === 127) return true;
+    if (p[0] === 169 && p[1] === 254) return true; // AWS/GCP/Render metadata & link-local
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    if (p[0] === 192 && p[1] === 168) return true;
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true; // CGNAT
+    if (p[0] >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  if (kind === 6) {
+    const low = ip.toLowerCase();
+    if (low === "::1" || low === "::" || low.startsWith("fc") || low.startsWith("fd") || low.startsWith("fe80:") || low.startsWith("ff")) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeWebhookUrl(rawUrl, lookupFn) {
+  let u;
+  try { u = new URL(String(rawUrl || "").trim()); }
+  catch { throw Object.assign(new Error("Invalid webhook URL"), { statusCode: 400 }); }
+  if (u.protocol !== "https:") {
+    throw Object.assign(new Error("Webhook URL must use https://"), { statusCode: 400 });
+  }
+  if (u.username || u.password) {
+    throw Object.assign(new Error("Webhook URL cannot contain embedded credentials"), { statusCode: 400 });
+  }
+  const host = u.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) {
+    throw Object.assign(new Error("Webhook URL cannot target internal/localhost domains"), { statusCode: 400 });
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw Object.assign(new Error("Webhook URL cannot target private or reserved IP ranges"), { statusCode: 400 });
+    }
+    return u.toString();
+  }
+  const doLookup = lookupFn || ((h) => dns.lookup(h, { all: true }));
+  let records;
+  try { records = await doLookup(host); }
+  catch { throw Object.assign(new Error("Webhook hostname could not be resolved"), { statusCode: 400 }); }
+  if (!Array.isArray(records) || !records.length) {
+    throw Object.assign(new Error("Webhook hostname returned no DNS records"), { statusCode: 400 });
+  }
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw Object.assign(new Error("Webhook hostname resolves to a blocked private/internal IP"), { statusCode: 400 });
+    }
+  }
+  return u.toString();
+}
+
+function signWebhookPayload(bodyStr) {
+  const key = String(process.env.HUB_WEBHOOK_SIGNING_KEY || getTokenPepperRing().active);
+  return "sha256=" + crypto.createHmac("sha256", key).update(String(bodyStr || "")).digest("hex");
 }
 
 module.exports = {
   sha256,
   hmacTokenHash,
   getCandidateTokenHashes,
+  getTokenPepperRing,
   randomHex,
   safeEqual,
   hashPassword,
   verifyPassword,
+  hashPasswordAsync,
+  verifyPasswordAsync,
+  verifyDummyPasswordAsync,
+  hasSufficientEntropy,
+  maskSecretHint,
   assertEncryptionConfig,
   encryptSecret,
   decryptSecret,
   generatePairCode,
   getBaseUrl,
   parseCookies,
-  extractClientIp
+  extractClientIp,
+  isPrivateOrReservedIp,
+  assertSafeWebhookUrl,
+  signWebhookPayload
 };

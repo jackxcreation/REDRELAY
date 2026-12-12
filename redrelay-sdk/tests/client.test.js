@@ -69,7 +69,7 @@ test("v2.3: Client supports auto-pipelining, safe read retry, pong watchdog, fas
   const client = new RedRelayClient({ url: mock.url, token: "jrt_mock_token", db: 0, timeoutMs: 400, autoPipeline: true });
   try {
     await client.connect();
-    assert.ok(mock.getLastSdkTag().startsWith("redrelay-sdk/2.3"));
+    assert.ok(mock.getLastSdkTag().startsWith("redrelay-sdk/3.0"));
 
     // Same-tick commands automatically batch into 1 pipeline frame!
     const beforePipes = mock.getPipelineFrames();
@@ -114,5 +114,16 @@ test("v2.3: Client supports auto-pipelining, safe read retry, pong watchdog, fas
   } finally {
     client.close();
     await mock.close();
+  }
+});
+
+test("v2.4: RedRelayClient defaults to central hub https://redrelay.onrender.com when url omitted", () => {
+  const prev = process.env.REDRELAY_URL;
+  delete process.env.REDRELAY_URL;
+  try {
+    const c = new RedRelayClient({ token: "jrt_default_test" });
+    assert.equal(c.baseUrl, "https://redrelay.onrender.com");
+  } finally {
+    if (prev !== undefined) process.env.REDRELAY_URL = prev;
   }
 });

@@ -1,10 +1,8 @@
 services:
   - type: web
-    name: redrelay-hub
+    name: redrelay
     runtime: node
     region: singapore
-    # Single-instance WS router. Free plan sleeps after 15m idle (~60s wake).
-    # For 24x7 sub-100ms targets & Render private networking, use Starter+ paid plan.
     plan: free
     buildCommand: npm ci
     startCommand: npm start
@@ -18,9 +16,13 @@ services:
         value: v1
       - key: HUB_ENCRYPTION_KEY
         generateValue: true
-      - key: MONGODB_URI
-        sync: false
+      - key: HUB_TOKEN_PEPPER
+        generateValue: true
+      - key: METRICS_TOKEN
+        generateValue: true
       - key: PUBLIC_BASE_URL
-        sync: false
+        value: https://redrelay.onrender.com
       - key: ALLOWED_ORIGINS
+        value: https://redrelay.onrender.com
+      - key: MONGODB_URI
         sync: false
