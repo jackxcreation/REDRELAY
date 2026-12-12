@@ -4,16 +4,35 @@
   "description": "Hardened 24x7 self-hosted Android Termux Redis edge node via reverse WebSocket uplink.",
   "main": "src/index.js",
   "bin": {
-    "redrelay": "./bin/redrelay.js"
+    "redrelay": "bin/redrelay.js"
   },
   "scripts": {
     "postinstall": "node scripts/postinstall.js",
     "start": "node bin/redrelay.js start",
     "test": "node --test tests/*.test.js"
   },
-  "keywords": ["redis", "termux", "android", "websocket", "edge-database", "self-hosted", "redrelay"],
+  "keywords": [
+    "redis",
+    "termux",
+    "android",
+    "websocket",
+    "edge-database",
+    "self-hosted",
+    "redrelay"
+  ],
   "license": "MIT",
-  "engines": { "node": ">=20.0.0" },
-  "dependencies": { "ioredis": "^5.4.1", "ws": "^8.18.0" },
-  "files": ["bin/", "scripts/", "src/", "LICENSE", "README.md"]
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "ioredis": "^5.4.1",
+    "ws": "^8.18.0"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "src/",
+    "LICENSE",
+    "README.md"
+  ]
 }
