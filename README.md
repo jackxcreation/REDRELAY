@@ -10,7 +10,7 @@
 [![redrelay-sdk npm](https://img.shields.io/npm/v/redrelay-sdk?style=for-the-badge&color=38bdf8&label=redrelay-sdk)](https://www.npmjs.com/package/redrelay-sdk)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-a78bfa?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Platforms](https://img.shields.io/badge/Platforms-Termux%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-f59e0b?style=for-the-badge)](#smart-cross-platform-engine)
-[![License: MIT](https://img.shields.io/badge/License-MIT-ff3b5c?style=for-the-badge)](#-license)
+[![License: MIT](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#-license)
 
 [**Live Cloud Console**](https://redrelay.onrender.com) · [**Quickstart**](#-60-second-zero-config-quickstart) · [**Architecture**](#-architecture) · [**Single .env URI**](#-connect-apps-with-one-env-line) · [**Security & Backups**](#-security-durability--edge-guardrails) · [**CLI**](#-cli-reference) · [**Self-Host Hub**](#-self-hosting-the-central-hub)
 
@@ -244,4 +244,4 @@ redrelay setup --hub [https://your-private-hub.onrender.com](https://your-privat
 
 ## 📄 License
 
-MIT © 2026 [RedRelay](https://github.com/jackxcreation/REDRELAY)
+Copyright © 2026 Chandan Tripathy ([RedRelay](https://github.com/jackxcreation/REDRELAY)) — All Rights Reserved. Personal/internal use only; modification & resale prohibited.

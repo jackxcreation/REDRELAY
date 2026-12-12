@@ -1,0 +1,984 @@
+(function () {
+  "use strict";
+
+  const SVG = {
+    overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>',
+    perf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    devices: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>',
+    browser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>',
+    cli: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+    dbs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/></svg>',
+    tokens: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>',
+    apps: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6m0 8v6M4.93 4.93l4.24 4.24m5.66 5.66l4.24 4.24M2 12h6m8 0h6"/></svg>',
+    alerts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+    backups: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>',
+    logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
+    settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+    users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    sync: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+    logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+    err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+  };
+
+  const SIDEBAR_GROUPS = [
+    {
+      id: "overview", label: "Overview",
+      items: [
+        { id: "nav-overview", tab: "overview", label: "Overview & Live Monitor", icon: "overview" },
+        { id: "nav-perf", tab: "perf", label: "Performance Center", icon: "perf" }
+      ]
+    },
+    {
+      id: "fleet", label: "Nodes & Fleet",
+      items: [
+        { id: "nav-devices", tab: "devices", label: "Devices & Hardware Telemetry", icon: "devices" }
+      ]
+    },
+    {
+      id: "data", label: "Data Workspace",
+      items: [
+        { id: "nav-browser", tab: "browser", label: "Data Browser", icon: "browser" },
+        { id: "nav-cli", tab: "cli", label: "Interactive Web CLI", icon: "cli" }
+      ]
+    },
+    {
+      id: "connections", label: "Connections & Access",
+      items: [
+        { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases (0–31)", icon: "dbs" },
+        { id: "nav-tokens", tab: "dbs", anchor: "tokensDirectoryCard", label: "REDRELAY_URI & API Tokens", icon: "tokens" },
+        { id: "nav-apps", tab: "apps", label: "Connected Applications", icon: "apps" }
+      ]
+    },
+    {
+      id: "reliability", label: "Reliability",
+      items: [
+        { id: "nav-alerts", tab: "alerts", label: "Alert Center", icon: "alerts", badgeId: "navAlertCount" },
+        { id: "nav-backups", tab: "backups", label: "Backup & Restore", icon: "backups" },
+        { id: "nav-logs", tab: "logs", label: "Activity & Error Logs", icon: "logs" }
+      ]
+    },
+    {
+      id: "security", label: "Security & Settings",
+      items: [
+        { id: "nav-set-redis", tab: "settings", anchor: "setSecRedis", label: "Redis Configuration", icon: "settings" },
+        { id: "nav-set-privacy", tab: "settings", anchor: "setSecPrivacy", label: "Privacy Controls", icon: "shield" },
+        { id: "nav-set-account", tab: "settings", anchor: "setSecAccount", label: "Account Security", icon: "lock" },
+        { id: "nav-set-sessions", tab: "settings", anchor: "setSecSessions", label: "Active Sessions", icon: "users" }
+      ]
+    }
+  ];
+
+  const TAB_META = {
+    overview: { crumb: "Overview", title: "Overview & Live Monitor", desc: "Real-time node health, Redis memory, throughput, latency waterfall, and Connection Doctor." },
+    perf: { crumb: "Overview", title: "Performance Center", desc: "Measured Hub-to-Agent RTT percentiles, E2E probes, and keyspace command insights." },
+    devices: { crumb: "Nodes & Fleet", title: "Devices & Hardware Telemetry", desc: "Manage linked Android/PC nodes, CPU/RAM/battery/thermal telemetry, and remote controls." },
+    browser: { crumb: "Data Workspace", title: "Data Browser", desc: "Browse 32 Redis databases, inspect/edit JSON keys, manage TTLs, clone, or bulk delete." },
+    cli: { crumb: "Data Workspace", title: "Interactive Web CLI", desc: "Execute live Redis commands and atomic MULTI/EXEC pipelines directly on your active node." },
+    dbs: { crumb: "Connections & Access", title: "Databases & REDRELAY_URI Tokens", desc: "Configure isolated Redis DBs (0–31) and issue least-privilege jrt_ API tokens." },
+    apps: { crumb: "Connections & Access", title: "Connected Applications", desc: "Monitor live SDK/WebSocket clients connected to your node and revoke sessions anytime." },
+    alerts: { crumb: "Reliability", title: "Alert Center", desc: "Acknowledge/resolve operational alerts and customize memory, latency, and thermal thresholds." },
+    backups: { crumb: "Reliability", title: "Backup & Restore", desc: "Create, verify, and restore streaming AES-256-GCM encrypted RDB snapshots on device." },
+    logs: { crumb: "Reliability", title: "Activity & Error Logs", desc: "Inspect persisted MongoDB audit records, error logs, and the live SSE device audit stream." },
+    settings: { crumb: "Security & Settings", title: "Settings & Security", desc: "Configure live Redis policies, privacy controls, account password, and active login sessions." }
+  };
+
+  let activeNavId = "nav-overview";
+  let notifCache = [];
+  let cmdkKbIdx = 0;
+  let lastFocusedEl = null;
+
+  // --------------------------------------------------------------------------
+  // 1. THEME & DESKTOP SIDEBAR COLLAPSE PREFERENCES (UI ONLY, ZERO SECRETS)
+  // --------------------------------------------------------------------------
+  const savedTheme = localStorage.getItem("rr_theme_v5") || localStorage.getItem("rr_theme_v4") || "dark";
+  document.documentElement.setAttribute("data-theme", savedTheme);
+
+  const appShell = document.getElementById("consoleView");
+  if (appShell && localStorage.getItem("rr_sidebar_collapsed_v5") === "1") {
+    appShell.classList.add("sidebar-collapsed");
+  }
+
+  // --------------------------------------------------------------------------
+  // 2. UPGRADED TOAST NOTIFICATION SYSTEM (BACKWARD COMPATIBLE)
+  // --------------------------------------------------------------------------
+  window.toast = function v5Toast(msg, optsOrErr) {
+    const stack = document.getElementById("toastStack");
+    if (!stack) return null;
+    const opts = typeof optsOrErr === "object" && optsOrErr !== null
+      ? optsOrErr
+      : { type: optsOrErr ? "error" : "success" };
+    const type = opts.type || "info";
+    const duration = opts.duration !== undefined ? opts.duration : (type === "loading" ? 0 : 3600);
+
+    // Prevent toast spam: cap stack at 4
+    while (stack.children.length >= 4) stack.firstElementChild.remove();
+
+    const el = document.createElement("div");
+    el.className = "toast " + type + (type === "error" ? " err" : "");
+    el.setAttribute("role", type === "error" ? "alert" : "status");
+
+    const ic = type === "loading" ? '<span class="spinner"></span>' : (SVG[type === "error" ? "err" : type === "warning" ? "warn" : type === "info" ? "info" : "ok"] || SVG.info);
+    const titleHtml = opts.title ? ('<div class="toast-title">' + window.esc(opts.title) + "</div>") : "";
+    const actionHtml = opts.action && opts.action.label
+      ? ('<div class="mt-8"><button type="button" class="btn btn-ghost btn-xs v5-toast-act">' + window.esc(opts.action.label) + "</button></div>")
+      : "";
+
+    el.innerHTML =
+      '<div class="toast-ic">' + ic + "</div>" +
+      '<div class="toast-body">' + titleHtml + '<div class="toast-msg">' + window.esc(msg) + "</div>" + actionHtml + "</div>" +
+      '<button type="button" class="toast-close" aria-label="Dismiss notification">✕</button>' +
+      (duration > 0 ? '<div class="toast-bar" style="animation-duration:' + duration + 'ms;"></div>' : "");
+
+    const dismiss = () => {
+      if (el.classList.contains("closing")) return;
+      el.classList.add("closing");
+      setTimeout(() => el.remove(), 190);
+    };
+
+    el.querySelector(".toast-close").addEventListener("click", dismiss);
+    if (opts.action && typeof opts.action.onClick === "function") {
+      const actBtn = el.querySelector(".v5-toast-act");
+      if (actBtn) actBtn.addEventListener("click", () => { opts.action.onClick(); dismiss(); });
+    }
+    stack.appendChild(el);
+    if (duration > 0) setTimeout(dismiss, duration);
+    return { dismiss, el };
+  };
+
+  // --------------------------------------------------------------------------
+  // 3. ENHANCED CONFIRMATION MODAL (KEYBOARD + FOCUS MANAGEMENT)
+  // --------------------------------------------------------------------------
+  const origAskConfirm = window.askConfirm;
+  if (typeof origAskConfirm === "function") {
+    window.askConfirm = function v5AskConfirm(opts) {
+      lastFocusedEl = document.activeElement;
+      origAskConfirm(opts || {});
+      const okBtn = document.getElementById("cfmOkBtn");
+      if (okBtn) {
+        okBtn.className = "btn " + ((opts && opts.variant === "primary") ? "" : "btn-danger");
+        if (!opts || !opts.requireWord) setTimeout(() => okBtn.focus(), 40);
+      }
+    };
+  }
+  const origCloseModal = window.closeModal;
+  if (typeof origCloseModal === "function") {
+    window.closeModal = function v5CloseModal(id) {
+      origCloseModal(id);
+      if (id === "confirmModal" && lastFocusedEl && typeof lastFocusedEl.focus === "function") {
+        try { lastFocusedEl.focus(); } catch {}
+        lastFocusedEl = null;
+      }
+    };
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.querySelectorAll(".popover-panel:not(.hidden)").forEach((p) => p.classList.add("hidden"));
+      const openModals = Array.from(document.querySelectorAll(".modal-bg:not(.hidden)")).filter((m) => m.id !== "pairView");
+      if (openModals.length) {
+        window.closeModal(openModals[openModals.length - 1].id);
+      }
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 4. REBUILD SIDEBAR WITH 6 EXPANDABLE GROUPS & DESKTOP COLLAPSE
+  // --------------------------------------------------------------------------
+  const sidebar = document.getElementById("sidebar");
+  const navMenu = document.getElementById("navMenu");
+  if (sidebar && navMenu) {
+    // Wrap brand with collapse button
+    const brand = sidebar.querySelector(".brand");
+    if (brand && !document.getElementById("v5CollapseBtn")) {
+      const textWrap = brand.children[1];
+      if (textWrap) textWrap.classList.add("brand-text");
+      const row = document.createElement("div");
+      row.className = "brand-row";
+      brand.parentNode.insertBefore(row, brand);
+      row.appendChild(brand);
+
+      const cBtn = document.createElement("button");
+      cBtn.type = "button";
+      cBtn.id = "v5CollapseBtn";
+      cBtn.className = "btn btn-ghost btn-icon";
+      cBtn.title = "Collapse / expand sidebar";
+      cBtn.setAttribute("aria-label", "Toggle sidebar");
+      cBtn.innerHTML = SVG.panel;
+      cBtn.addEventListener("click", () => {
+        if (!appShell) return;
+        const collapsed = appShell.classList.toggle("sidebar-collapsed");
+        try { localStorage.setItem("rr_sidebar_collapsed_v5", collapsed ? "1" : "0"); } catch {}
+      });
+      row.appendChild(cBtn);
+    }
+
+    // Upgrade Cmd+K trigger icon
+    const cmdkBtn = document.getElementById("openCmdkBtn");
+    if (cmdkBtn) {
+      cmdkBtn.innerHTML = '<div class="flex items-center gap-8">' + SVG.search + '<span>Search or jump...</span></div><span class="kbd">Ctrl+K</span>';
+    }
+
+    // Build structured 6-group expandable nav
+    let collapsedGroups = {};
+    try { collapsedGroups = JSON.parse(localStorage.getItem("rr_nav_groups_v5") || "{}"); } catch {}
+
+    navMenu.innerHTML = SIDEBAR_GROUPS.map((g) => {
+      const isCol = Boolean(collapsedGroups[g.id]);
+      const itemsHtml = g.items.map((it) =>
+        '<button type="button" class="nav-item' + (it.id === activeNavId ? " active" : "") + '"' +
+          ' id="' + it.id + '" data-tab="' + it.tab + '"' +
+          (it.anchor ? (' data-anchor="' + it.anchor + '"') : "") +
+          ' title="' + it.label + '">' +
+          (SVG[it.icon] || SVG.overview) +
+          '<span class="nav-item-label">' + it.label + "</span>" +
+          (it.badgeId ? ('<span class="nav-badge hidden" id="' + it.badgeId + '">0</span>') : "") +
+        "</button>"
+      ).join("");
+
+      return '<div class="nav-group' + (isCol ? " collapsed" : "") + '" data-navgrp="' + g.id + '">' +
+        '<button type="button" class="nav-group-hdr" data-toggle-grp="' + g.id + '" aria-expanded="' + (!isCol) + '">' +
+          "<span>" + g.label + "</span>" + SVG.chev +
+        "</button>" +
+        '<div class="nav-group-items">' + itemsHtml + "</div>" +
+      "</div>";
+    }).join("");
+
+    navMenu.addEventListener("click", (e) => {
+      const grpBtn = e.target.closest("[data-toggle-grp]");
+      if (grpBtn) {
+        const gId = grpBtn.getAttribute("data-toggle-grp");
+        const grpEl = navMenu.querySelector('[data-navgrp="' + gId + '"]');
+        if (grpEl) {
+          const nextCol = grpEl.classList.toggle("collapsed");
+          grpBtn.setAttribute("aria-expanded", String(!nextCol));
+          collapsedGroups[gId] = nextCol;
+          try { localStorage.setItem("rr_nav_groups_v5", JSON.stringify(collapsedGroups)); } catch {}
+        }
+        return;
+      }
+      const itemBtn = e.target.closest("button.nav-item");
+      if (itemBtn) {
+        activeNavId = itemBtn.id;
+        navigateToTab(itemBtn.dataset.tab, itemBtn.dataset.anchor || null, true);
+      }
+    });
+
+    // Mobile backdrop
+    if (!document.getElementById("v5SideBackdrop")) {
+      const bd = document.createElement("div");
+      bd.id = "v5SideBackdrop";
+      bd.className = "sidebar-backdrop";
+      document.body.appendChild(bd);
+      bd.addEventListener("click", () => sidebar.classList.remove("open"));
+      new MutationObserver(() => bd.classList.toggle("show", sidebar.classList.contains("open")))
+        .observe(sidebar, { attributes: true, attributeFilter: ["class"] });
+    }
+
+    // Polish sidebar footer
+    const sideFootMeta = sidebar.querySelector(".side-foot > div");
+    if (sideFootMeta) sideFootMeta.classList.add("side-foot-meta");
+    const logoutBtn = document.getElementById("logoutBtn");
+    if (logoutBtn) logoutBtn.innerHTML = SVG.logout + "<span>Sign Out</span>";
+  }
+
+  // --------------------------------------------------------------------------
+  // 5. TOPBAR: BREADCRUMB, NOTIFICATION CENTER, THEME SWITCH & PROFILE MENU
+  // --------------------------------------------------------------------------
+  const topbar = document.querySelector(".topbar");
+  const topRight = document.querySelector(".topbar-right");
+  if (topbar) {
+    const left = topbar.firstElementChild;
+    if (left) left.classList.add("topbar-left");
+    const titleEl = document.getElementById("pageTitle");
+    if (titleEl && !document.getElementById("v5Breadcrumb")) {
+      const crumb = document.createElement("div");
+      crumb.id = "v5Breadcrumb";
+      crumb.className = "v5-breadcrumb";
+      crumb.textContent = "RedRelay / Overview";
+      titleEl.parentNode.insertBefore(crumb, titleEl);
+    }
+  }
+
+  if (topRight && !document.getElementById("v5NotifWrap")) {
+    const syncBtn = document.getElementById("syncTelBtn");
+    if (syncBtn) syncBtn.innerHTML = SVG.sync + "<span>Sync</span>";
+    const bkpBtn = document.getElementById("backupBtn");
+    if (bkpBtn) bkpBtn.innerHTML = SVG.backups + "<span>Snapshot</span>";
+    const refBtn = document.getElementById("refreshBtn");
+    if (refBtn) refBtn.innerHTML = SVG.sync + "<span>Refresh</span>";
+
+    // Notification Center Bell
+    const notifWrap = document.createElement("div");
+    notifWrap.id = "v5NotifWrap";
+    notifWrap.className = "popover-wrap";
+    notifWrap.innerHTML =
+      '<button type="button" id="v5NotifBtn" class="btn btn-ghost btn-icon" aria-label="Notification Center" title="Alerts & Notifications">' +
+        SVG.alerts + '<span id="v5NotifDot" class="notif-count-dot hidden">0</span>' +
+      "</button>" +
+      '<div id="v5NotifPanel" class="popover-panel hidden">' +
+        '<div class="popover-head"><span>Notification Center</span><button type="button" class="btn btn-ghost btn-xs" id="v5NotifOpenAll">Alert Center</button></div>' +
+        '<div id="v5NotifBody" class="popover-body"><div class="muted" style="padding:16px;text-align:center;font-size:12.5px;">Checking node alerts...</div></div>' +
+      "</div>";
+
+    // Theme Toggle
+    const themeBtn = document.createElement("button");
+    themeBtn.type = "button";
+    themeBtn.id = "v5ThemeBtn";
+    themeBtn.className = "btn btn-ghost btn-icon";
+    themeBtn.title = "Switch Dark / Light Theme";
+    const syncThemeIcon = () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      themeBtn.innerHTML = cur === "dark" ? SVG.sun : SVG.moon;
+    };
+    syncThemeIcon();
+    themeBtn.addEventListener("click", () => {
+      const next = (document.documentElement.getAttribute("data-theme") || "dark") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("rr_theme_v5", next); } catch {}
+      syncThemeIcon();
+      window.toast("Switched to " + (next === "dark" ? "Dark" : "Light") + " mode", { type: "info", duration: 2000 });
+    });
+
+    // Guided Tour button
+    const tourBtn = document.createElement("button");
+    tourBtn.type = "button";
+    tourBtn.id = "v5TourBtn";
+    tourBtn.className = "btn btn-ghost btn-icon";
+    tourBtn.title = "Interactive Guided Tour";
+    tourBtn.innerHTML = SVG.help;
+    tourBtn.addEventListener("click", startGuidedTour);
+
+    // User Profile Dropdown
+    const profWrap = document.createElement("div");
+    profWrap.id = "v5ProfileWrap";
+    profWrap.className = "popover-wrap";
+    profWrap.innerHTML =
+      '<button type="button" id="v5ProfileBtn" class="btn btn-ghost btn-sm">' + SVG.user + '<span id="v5HeaderUser">Account</span></button>' +
+      '<div id="v5ProfilePanel" class="popover-panel sm hidden">' +
+        '<div class="popover-head"><span id="v5ProfileName">Workspace</span><span class="badge b-green">ACTIVE</span></div>' +
+        '<div class="popover-body">' +
+          '<button type="button" class="popover-item" data-prof-act="account">' + SVG.lock + "<span>Account Security</span></button>" +
+          '<button type="button" class="popover-item" data-prof-act="sessions">' + SVG.users + "<span>Active Sessions</span></button>" +
+          '<button type="button" class="popover-item" data-prof-act="tour">' + SVG.help + "<span>Start Quick Tour</span></button>" +
+          '<button type="button" class="popover-item danger" data-prof-act="logout">' + SVG.logout + "<span>Sign Out</span></button>" +
+        "</div>" +
+      "</div>";
+
+    topRight.appendChild(notifWrap);
+    topRight.appendChild(tourBtn);
+    topRight.appendChild(themeBtn);
+    topRight.appendChild(profWrap);
+
+    document.getElementById("v5NotifBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      document.getElementById("v5ProfilePanel").classList.add("hidden");
+      const p = document.getElementById("v5NotifPanel");
+      const opening = p.classList.toggle("hidden") === false;
+      if (opening) refreshNotificationCenter();
+    });
+    document.getElementById("v5NotifOpenAll").addEventListener("click", () => {
+      document.getElementById("v5NotifPanel").classList.add("hidden");
+      navigateToTab("alerts", null, true);
+    });
+
+    document.getElementById("v5ProfileBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      document.getElementById("v5NotifPanel").classList.add("hidden");
+      document.getElementById("v5ProfilePanel").classList.toggle("hidden");
+    });
+
+    profWrap.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-prof-act]");
+      if (!btn) return;
+      document.getElementById("v5ProfilePanel").classList.add("hidden");
+      const a = btn.getAttribute("data-prof-act");
+      if (a === "account") navigateToTab("settings", "setSecAccount", true);
+      else if (a === "sessions") navigateToTab("settings", "setSecSessions", true);
+      else if (a === "tour") startGuidedTour();
+      else if (a === "logout") document.getElementById("logoutBtn").click();
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".popover-wrap")) {
+        document.querySelectorAll(".popover-panel:not(.hidden)").forEach((p) => p.classList.add("hidden"));
+      }
+    });
+  }
+
+  async function refreshNotificationCenter() {
+    const body = document.getElementById("v5NotifBody");
+    const dot = document.getElementById("v5NotifDot");
+    const navBadge = document.getElementById("navAlertCount");
+    if (!window.state || !window.state.activeNodeId) {
+      if (body) body.innerHTML = '<div class="muted" style="padding:16px;text-align:center;font-size:12.5px;">Link a node to view live operational alerts.</div>';
+      return;
+    }
+    try {
+      const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/alerts");
+      notifCache = r.alerts || [];
+      const openList = notifCache.filter((a) => a.status !== "resolved");
+      const count = openList.length;
+      if (dot) { dot.textContent = String(count); dot.classList.toggle("hidden", count === 0); }
+      if (navBadge) { navBadge.textContent = String(count); navBadge.classList.toggle("hidden", count === 0); }
+
+      if (!body) return;
+      if (!notifCache.length) {
+        body.innerHTML = '<div style="padding:18px 12px;text-align:center;"><div class="badge b-green mb-10">ALL CLEAR</div><div class="muted" style="font-size:12.5px;">No active alerts for this node.</div></div>';
+        return;
+      }
+      body.innerHTML = notifCache.slice(0, 8).map((a) =>
+        '<div class="notif-row">' +
+          '<div class="flex justify-between items-center gap-6">' +
+            '<span class="badge ' + (a.severity === "critical" ? "b-red" : "b-amber") + '">' + window.esc(String(a.severity || "warn").toUpperCase()) + "</span>" +
+            '<span class="badge ' + (a.status === "resolved" ? "b-green" : "b-cyan") + '">' + window.esc(a.status) + "</span>" +
+          "</div>" +
+          '<div style="font-weight:700;font-size:12.5px;margin-top:5px;">' + window.esc(a.title) + "</div>" +
+          '<div class="muted" style="font-size:11.5px;margin-top:2px;">' + window.esc(a.message) + "</div>" +
+          '<div class="flex justify-between items-center mt-8">' +
+            '<span class="muted mono" style="font-size:10.5px;">' + new Date(a.lastSeenAt).toLocaleTimeString() + "</span>" +
+            '<div class="flex gap-6">' +
+              (a.status === "open" ? '<button type="button" class="btn btn-ghost btn-xs" data-notif-ack="' + window.esc(a.id) + '">Ack</button>' : "") +
+              (a.status !== "resolved" ? '<button type="button" class="btn btn-cyan btn-xs" data-notif-res="' + window.esc(a.id) + '">Resolve</button>' : "") +
+            "</div>" +
+          "</div>" +
+        "</div>"
+      ).join("");
+    } catch {}
+  }
+
+  document.addEventListener("click", async (e) => {
+    const ack = e.target.closest("[data-notif-ack]");
+    const res = e.target.closest("[data-notif-res]");
+    if (!ack && !res) return;
+    const id = (ack || res).getAttribute(ack ? "data-notif-ack" : "data-notif-res");
+    const action = ack ? "ack" : "resolve";
+    try {
+      await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/alerts/" + encodeURIComponent(id) + "/" + action, { method: "POST" });
+      window.toast(ack ? "Alert acknowledged" : "Alert resolved", { type: "success" });
+      refreshNotificationCenter();
+      if (window.state.tab === "alerts" && typeof window.loadAlertsCenter === "function") window.loadAlertsCenter();
+    } catch (err) {
+      window.toast(err.message, { type: "error" });
+    }
+  });
+
+  // --------------------------------------------------------------------------
+  // 6. OVERVIEW TOPOLOGY, QUICK ACTIONS, CONTEXT STRIP & CLI CHROME
+  // --------------------------------------------------------------------------
+  const mainArea = document.getElementById("mainArea");
+  const subnav = document.getElementById("groupSubnav");
+  if (mainArea && subnav && !document.getElementById("v5ContextStrip")) {
+    const strip = document.createElement("div");
+    strip.id = "v5ContextStrip";
+    strip.className = "v5-context-strip";
+    strip.innerHTML = '<div><strong id="v5CtxTitle">Overview &amp; Live Monitor</strong> — <span id="v5CtxDesc">Real-time node health and live Redis operations.</span></div><button type="button" class="btn btn-ghost btn-xs" id="v5CtxLinkBtn">+ Link Device</button>';
+    mainArea.insertBefore(strip, subnav);
+    strip.querySelector("#v5CtxLinkBtn").addEventListener("click", () => window.openModal("linkGuideModal"));
+  }
+
+  const tabOverview = document.getElementById("tab-overview");
+  if (tabOverview && !document.getElementById("v5FlowHero")) {
+    const hero = document.createElement("div");
+    hero.id = "v5FlowHero";
+    hero.className = "v5-flow-hero";
+    hero.innerHTML =
+      '<div class="v5-flow-node live">' +
+        '<div class="v5-flow-ic">' + SVG.code + "</div>" +
+        '<div style="min-width:0"><div class="v5-flow-title">Your Backend &amp; SDK</div><div class="v5-flow-sub">REDRELAY_URI · HTTP / WS</div></div>' +
+      "</div>" +
+      '<div class="v5-flow-wire live" id="v5Wire1"></div>' +
+      '<div class="v5-flow-node live">' +
+        '<div class="v5-flow-ic">' + SVG.cloud + "</div>" +
+        '<div style="min-width:0"><div class="v5-flow-title">RedRelay Central Hub</div><div class="v5-flow-sub" id="v5HubFlowSub">TLS Gateway Ready</div></div>' +
+      "</div>" +
+      '<div class="v5-flow-wire" id="v5Wire2"></div>' +
+      '<div class="v5-flow-node offline" id="v5EdgeFlowNode">' +
+        '<div class="v5-flow-ic">' + SVG.devices + "</div>" +
+        '<div style="min-width:0"><div class="v5-flow-title" id="v5EdgeFlowTitle">Edge Redis Node</div><div class="v5-flow-sub" id="v5EdgeFlowSub">Waiting for uplink...</div></div>' +
+      "</div>";
+
+    const qbar = document.createElement("div");
+    qbar.id = "v5QuickBar";
+    qbar.className = "v5-quick-bar";
+    qbar.innerHTML =
+      '<button type="button" class="btn btn-sm" data-qa="gen-uri">' + SVG.tokens + "<span>Generate REDRELAY_URI</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="doctor">' + SVG.overview + "<span>Run Connection Doctor</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="browser">' + SVG.browser + "<span>Open Data Browser</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="cli">' + SVG.cli + "<span>Open Web CLI</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="backup">' + SVG.backups + "<span>Create Backup</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="link">' + SVG.devices + "<span>Link Device</span></button>";
+
+    qbar.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-qa]");
+      if (!b) return;
+      const a = b.getAttribute("data-qa");
+      if (a === "gen-uri") { const q = document.getElementById("quickGenUriBtn"); if (q) q.click(); }
+      else if (a === "doctor") { if (typeof window.runConnectionDoctor === "function") window.runConnectionDoctor(); }
+      else if (a === "browser") navigateToTab("browser", null, true);
+      else if (a === "cli") navigateToTab("cli", null, true);
+      else if (a === "backup") navigateToTab("backups", null, true);
+      else if (a === "link") window.openModal("linkGuideModal");
+    });
+
+    tabOverview.insertBefore(qbar, tabOverview.firstChild);
+    tabOverview.insertBefore(hero, qbar);
+  }
+
+  // Wrap CLI output with pro terminal header chrome
+  const cliOutput = document.getElementById("cliOutput");
+  if (cliOutput && !document.getElementById("v5CliChrome")) {
+    const chrome = document.createElement("div");
+    chrome.id = "v5CliChrome";
+    chrome.className = "cli-chrome";
+    chrome.innerHTML = '<div class="cli-dots"><span></span><span></span><span></span></div><span>redrelay-web-cli — live edge session</span><span class="badge b-green">TLS WSS</span>';
+    cliOutput.parentNode.insertBefore(chrome, cliOutput);
+  }
+
+  // --------------------------------------------------------------------------
+  // 7. DEDICATED API TOKENS & REDRELAY_URI DIRECTORY RENDERER (SYNCED TO REAL DATA)
+  // --------------------------------------------------------------------------
+  function renderTokensDirectory() {
+    const body = document.getElementById("v5TokensDirBody");
+    const countBadge = document.getElementById("v5TokensCountBadge");
+    if (!body || !window.state) return;
+    const list = window.state.tokens || [];
+    if (countBadge) countBadge.textContent = list.length + " active";
+    if (!list.length) {
+      body.innerHTML =
+        '<div class="empty-state">' +
+          '<div class="empty-state-ic">' + SVG.tokens + "</div>" +
+          "<h4>No Scoped API Tokens Yet</h4>" +
+          "<p>Create a least-privilege jrt_ token to generate a single-line REDRELAY_URI for your Node.js or backend .env file.</p>" +
+          '<button type="button" class="btn btn-sm" id="v5EmptyTokBtn">+ Create First Token</button>' +
+        "</div>";
+      const eb = document.getElementById("v5EmptyTokBtn");
+      if (eb) eb.addEventListener("click", () => window.openModal("newTokenModal"));
+      return;
+    }
+
+    body.innerHTML =
+      '<div class="table-scroll"><table>' +
+        "<thead><tr><th>Token Name</th><th>Role</th><th>Allowed DBs</th><th>Key Prefix</th><th>URI Hint</th><th>Usage</th><th>Actions</th></tr></thead>" +
+        "<tbody>" +
+          list.map((p) =>
+            "<tr>" +
+              '<td><strong>' + window.esc(p.name) + "</strong></td>" +
+              '<td><span class="badge ' + (p.role === "readonly" ? "b-amber" : "b-purple") + '">' + window.esc(p.role) + "</span></td>" +
+              '<td class="mono">[' + (Array.isArray(p.allowedDbs) ? p.allowedDbs.join(", ") : "0") + "]</td>" +
+              '<td class="mono">' + window.esc(p.keyPrefix || "*") + "</td>" +
+              '<td class="mono muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + window.esc(p.uriHint || p.tokenPrefix) + '">' + window.esc(p.uriHint || p.tokenPrefix) + "</td>" +
+              '<td class="mono">' + (p.usageCount || 0) + (p.lastUsedAt ? ('<div class="muted" style="font-size:10.5px;">' + new Date(p.lastUsedAt).toLocaleTimeString() + "</div>") : "") + "</td>" +
+              '<td><div class="flex gap-6">' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-action="rotate-proj" data-id="' + window.esc(p.id) + '" data-name="' + window.esc(p.name) + '">Rotate</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-proj-role" data-id="' + window.esc(p.id) + '">Role</button>' +
+                '<button type="button" class="btn btn-danger btn-xs" data-action="del-proj" data-id="' + window.esc(p.id) + '" data-name="' + window.esc(p.name) + '">Delete</button>' +
+              "</div></td>" +
+            "</tr>"
+          ).join("") +
+        "</tbody></table></div>";
+  }
+
+  const origRenderDbsGrid = window.renderDbsGrid;
+  if (typeof origRenderDbsGrid === "function") {
+    window.renderDbsGrid = function v5RenderDbsGrid() {
+      origRenderDbsGrid();
+      renderTokensDirectory();
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // 8. TAB NAVIGATION, SHAREABLE URL STATE (?tab=...) & ANCHOR HIGHLIGHTING
+  // --------------------------------------------------------------------------
+  function highlightAnchor(anchorId) {
+    if (!anchorId) return;
+    setTimeout(() => {
+      const el = document.getElementById(anchorId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("card-focus-ring");
+      setTimeout(() => el.classList.remove("card-focus-ring"), 1400);
+    }, 80);
+  }
+
+  function syncNavAndHeader(tab, anchorId) {
+    const meta = TAB_META[tab] || TAB_META.overview;
+    const crumb = document.getElementById("v5Breadcrumb");
+    const ctxT = document.getElementById("v5CtxTitle");
+    const ctxD = document.getElementById("v5CtxDesc");
+    if (crumb) crumb.textContent = "RedRelay / " + meta.crumb;
+    if (ctxT) ctxT.textContent = meta.title;
+    if (ctxD) ctxD.textContent = meta.desc;
+
+    // Match exact sidebar item
+    let matched = anchorId
+      ? document.querySelector('#navMenu button.nav-item[data-tab="' + tab + '"][data-anchor="' + anchorId + '"]')
+      : document.querySelector('#navMenu button.nav-item[data-tab="' + tab + '"]');
+    if (!matched) matched = document.querySelector('#navMenu button.nav-item[data-tab="' + tab + '"]');
+    if (matched) activeNavId = matched.id;
+
+    document.querySelectorAll("#navMenu button.nav-item").forEach((b) => {
+      const isAct = b.id === activeNavId;
+      b.classList.toggle("active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+  }
+
+  const origSwitchTab = window.switchTab;
+  function navigateToTab(tab, anchorId, pushUrl) {
+    if (typeof origSwitchTab === "function") origSwitchTab(tab);
+    syncNavAndHeader(tab, anchorId);
+    if (pushUrl && location.pathname !== "/pair") {
+      try {
+        const u = new URL(location.href);
+        u.pathname = "/console";
+        u.searchParams.set("tab", tab);
+        if (anchorId) u.searchParams.set("section", anchorId);
+        else u.searchParams.delete("section");
+        history.pushState({ tab, anchorId }, "", u.pathname + u.search);
+      } catch {}
+    }
+    if (anchorId) highlightAnchor(anchorId);
+  }
+
+  window.switchTab = function v5SwitchTab(tab) {
+    navigateToTab(tab, null, false);
+  };
+
+  window.addEventListener("popstate", () => {
+    const p = new URLSearchParams(location.search);
+    const t = p.get("tab");
+    if (t && TAB_META[t]) navigateToTab(t, p.get("section") || null, false);
+  });
+
+  // Restore ?tab=... on initial load
+  const initParams = new URLSearchParams(location.search);
+  const initTab = initParams.get("tab");
+  if (initTab && TAB_META[initTab] && window.state) {
+    window.state.tab = initTab;
+  }
+
+  // --------------------------------------------------------------------------
+  // 9. SYNC LIVE TOPOLOGY, USER HEADER & ALERTS BADGE
+  // --------------------------------------------------------------------------
+  const origRenderTopbar = window.renderTopbarAndViews;
+  if (typeof origRenderTopbar === "function") {
+    window.renderTopbarAndViews = function v5RenderTopbar() {
+      origRenderTopbar();
+      const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
+      const isLive = Boolean(n && n.online);
+      const w2 = document.getElementById("v5Wire2");
+      const ef = document.getElementById("v5EdgeFlowNode");
+      const et = document.getElementById("v5EdgeFlowTitle");
+      const es = document.getElementById("v5EdgeFlowSub");
+      if (w2) w2.classList.toggle("live", isLive);
+      if (ef) { ef.classList.toggle("live", isLive); ef.classList.toggle("offline", !isLive); }
+      if (et) et.textContent = n ? n.nodeName : "No Edge Node Linked";
+      if (es) es.textContent = !n ? "Link Android Termux or PC" : (isLive ? "LIVE WSS · 32 Redis DBs Online" : "Offline — Run: redrelay start");
+
+      if (window.state && window.state.user) {
+        const hu = document.getElementById("v5HeaderUser");
+        const pn = document.getElementById("v5ProfileName");
+        if (hu) hu.textContent = window.state.user.username;
+        if (pn) pn.textContent = "@" + window.state.user.username;
+      }
+
+      if (n && typeof n.openAlerts === "number") {
+        const dot = document.getElementById("v5NotifDot");
+        const nb = document.getElementById("navAlertCount");
+        if (dot) { dot.textContent = String(n.openAlerts); dot.classList.toggle("hidden", n.openAlerts === 0); }
+        if (nb) { nb.textContent = String(n.openAlerts); nb.classList.toggle("hidden", n.openAlerts === 0); }
+      }
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // 10. UPGRADED 6-STEP FIRST-TIME ONBOARDING CHECKLIST
+  // --------------------------------------------------------------------------
+  window.renderOnboardingChecklist = function v5Onboarding() {
+    const card = document.getElementById("onboardingCard");
+    if (!card || !window.state) return;
+    try { if (localStorage.getItem("rr_onb_hidden") === "1") { card.classList.add("hidden"); return; } } catch {}
+    const active = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
+    const hasNode = window.state.nodes.length > 0;
+    const isOnline = Boolean(active && active.online);
+    const hasToken = (window.state.tokens && window.state.tokens.length > 0) || Boolean(active && active.activeAppConnections > 0);
+    const hasTraffic = Boolean(active && active.latency && active.latency.totalRequests > 0);
+
+    const steps = [
+      { done: true, title: "1. Understand Central Hub", desc: "Your cloud control plane routes TLS commands to edge nodes with zero open ports.", btn: { label: "Quick Tour", act: "tour" } },
+      { done: hasNode, title: "2. Link Your First Edge Node", desc: hasNode ? ("Linked: " + active.nodeName) : "Run: npm install -g redrelay && redrelay start", btn: hasNode ? null : { label: "Link Guide", act: "link" } },
+      { done: isOnline, title: "3. Verify Node WSS Connectivity", desc: isOnline ? "Live WSS uplink active" : "Start your agent with: redrelay start", btn: isOnline ? null : { label: "Run Doctor", act: "doctor" } },
+      { done: hasNode && isOnline, title: "4. Explore Redis Databases (0–31)", desc: "Inspect keys or configure logical DB labels for separate projects.", btn: { label: "Databases", act: "dbs" } },
+      { done: hasToken, title: "5. Generate Scoped REDRELAY_URI", desc: "Create a least-privilege jrt_ token for your backend .env file.", btn: hasToken ? null : { label: "+ Create URI", act: "uri" } },
+      { done: hasTraffic, title: "6. Verify Live Application Traffic", desc: hasTraffic ? (active.latency.totalRequests + " commands relayed") : "Run Connection Doctor or execute a Web CLI command.", btn: hasTraffic ? null : { label: "Open CLI", act: "cli" } }
+    ];
+
+    const doneCount = steps.filter((s) => s.done).length;
+    if (doneCount === steps.length) { card.classList.add("hidden"); return; }
+    card.classList.remove("hidden");
+    const pct = document.getElementById("onbPctBadge");
+    if (pct) pct.textContent = doneCount + "/" + steps.length;
+    const listEl = document.getElementById("onbStepsList");
+    if (listEl) {
+      listEl.innerHTML = steps.map((s) =>
+        '<div class="step-item ' + (s.done ? "done" : "") + '">' +
+          '<div><strong>' + (s.done ? "✓ " : "○ ") + window.esc(s.title) + '</strong><div class="muted" style="font-size:12px;">' + window.esc(s.desc) + "</div></div>" +
+          (s.btn ? '<button type="button" class="btn btn-ghost btn-xs" data-onb-act="' + s.btn.act + '">' + window.esc(s.btn.label) + "</button>" : '<span class="badge b-green">DONE</span>') +
+        "</div>"
+      ).join("");
+    }
+  };
+
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-onb-act]");
+    if (!b) return;
+    const a = b.getAttribute("data-onb-act");
+    if (a === "tour") startGuidedTour();
+    else if (a === "link") window.openModal("linkGuideModal");
+    else if (a === "doctor" && typeof window.runConnectionDoctor === "function") window.runConnectionDoctor();
+    else if (a === "dbs") navigateToTab("dbs", "dbsGrid", true);
+    else if (a === "uri") { const q = document.getElementById("quickGenUriBtn"); if (q) q.click(); }
+    else if (a === "cli") navigateToTab("cli", null, true);
+  });
+
+  // --------------------------------------------------------------------------
+  // 11. UPGRADED COMMAND PALETTE (CTRL+K — SEARCH, DEVICES, ACTIONS, DBs, KEYBOARD)
+  // --------------------------------------------------------------------------
+  function buildCmdkEntries(filter) {
+    const f = (filter || "").trim().toLowerCase();
+    const entries = [];
+
+    SIDEBAR_GROUPS.forEach((g) => {
+      g.items.forEach((it) => {
+        entries.push({
+          group: "Navigation",
+          label: it.label + " (" + g.label + ")",
+          run: () => navigateToTab(it.tab, it.anchor || null, true)
+        });
+      });
+    });
+
+    if (window.state && Array.isArray(window.state.nodes)) {
+      window.state.nodes.forEach((n) => {
+        entries.push({
+          group: "Switch Active Node",
+          label: (n.online ? "LIVE · " : "OFFLINE · ") + n.nodeName + " (" + n.nodeId + ")",
+          run: () => { if (typeof window.selectActiveNode === "function") window.selectActiveNode(n.nodeId); }
+        });
+      });
+    }
+
+    [
+      { label: "Link a New Device (Android / PC)", run: () => window.openModal("linkGuideModal") },
+      { label: "Generate REDRELAY_URI / Create API Token", run: () => { navigateToTab("dbs", "tokensDirectoryCard", true); window.openModal("newTokenModal"); } },
+      { label: "Run Connection Doctor", run: () => { navigateToTab("overview", null, true); if (typeof window.runConnectionDoctor === "function") window.runConnectionDoctor(); } },
+      { label: "Sync Live Hardware Telemetry", run: () => { if (typeof window.syncTelemetryNow === "function") window.syncTelemetryNow(); } },
+      { label: "Create Local Backup Snapshot", run: () => { const b = document.getElementById("backupBtn"); if (b) b.click(); } },
+      { label: "Add New Key in Data Browser", run: () => { navigateToTab("browser", null, true); window.openModal("newKeyModal"); } },
+      { label: "Toggle Dark / Light Theme", run: () => { const b = document.getElementById("v5ThemeBtn"); if (b) b.click(); } },
+      { label: "Start Interactive Guided Tour", run: () => startGuidedTour() }
+    ].forEach((a) => entries.push({ group: "Quick Actions", label: a.label, run: a.run }));
+
+    return f ? entries.filter((x) => (x.label + " " + x.group).toLowerCase().includes(f)) : entries;
+  }
+
+  let currentCmdkEntries = [];
+  window.renderCmdk = function v5RenderCmdk(filter) {
+    currentCmdkEntries = buildCmdkEntries(filter);
+    cmdkKbIdx = 0;
+    const listEl = document.getElementById("cmdkList");
+    if (!listEl) return;
+    if (!currentCmdkEntries.length) {
+      listEl.innerHTML = '<div class="empty-state" style="padding:18px;"><h4>No matches found</h4><p style="margin:0;">Try searching for "CLI", "Tokens", "Alerts", "Backup", or a node name.</p></div>';
+      return;
+    }
+    let lastGroup = "";
+    listEl.innerHTML = currentCmdkEntries.map((it, i) => {
+      const hdr = it.group !== lastGroup ? ('<div class="cmdk-group-label">' + window.esc(it.group) + "</div>") : "";
+      lastGroup = it.group;
+      return hdr + '<div class="cmdk-item' + (i === 0 ? " kb-active" : "") + '" data-v5-cmdk="' + i + '"><span>' + window.esc(it.label) + '</span><span class="kbd">↵</span></div>';
+    }).join("");
+  };
+
+  const cmdkList = document.getElementById("cmdkList");
+  if (cmdkList) {
+    cmdkList.addEventListener("click", (e) => {
+      const row = e.target.closest("[data-v5-cmdk]");
+      if (!row) return;
+      const item = currentCmdkEntries[Number(row.getAttribute("data-v5-cmdk"))];
+      window.closeModal("cmdkModal");
+      if (item && typeof item.run === "function") item.run();
+    });
+  }
+
+  const cmdkInput = document.getElementById("cmdkInput");
+  if (cmdkInput) {
+    cmdkInput.addEventListener("keydown", (e) => {
+      const rows = Array.from(document.querySelectorAll("#cmdkList .cmdk-item"));
+      if (!rows.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        cmdkKbIdx = (cmdkKbIdx + 1) % rows.length;
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        cmdkKbIdx = (cmdkKbIdx - 1 + rows.length) % rows.length;
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const item = currentCmdkEntries[cmdkKbIdx];
+        window.closeModal("cmdkModal");
+        if (item && typeof item.run === "function") item.run();
+        return;
+      } else {
+        return;
+      }
+      rows.forEach((r, idx) => r.classList.toggle("kb-active", idx === cmdkKbIdx));
+      if (rows[cmdkKbIdx]) rows[cmdkKbIdx].scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // 12. HIDPI SMOOTH BEZIER CHARTS WITH GLOWING ENDPOINT
+  // --------------------------------------------------------------------------
+  window.drawLineChart = function v5BezierChart(canvasId, series, color, fillRgba, unit) {
+    const c = document.getElementById(canvasId);
+    if (!c || c.clientWidth === 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 2, 2);
+    const cssW = c.clientWidth;
+    const cssH = c.clientHeight || 178;
+    c.width = Math.max(260, Math.round(cssW * dpr));
+    c.height = Math.round(cssH * dpr);
+    const ctx = c.getContext("2d");
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const vals = series && series.length >= 2 ? series : [0, ...(series || []), 0];
+    const max = Math.max(unit === "MB" ? 2 : 10, ...vals) * 1.18;
+    const padT = 18, padB = 22, padL = 10, padR = 14;
+    const plotW = cssW - padL - padR;
+    const plotH = cssH - padT - padB;
+    const isLight = document.documentElement.getAttribute("data-theme") === "light";
+
+    ctx.strokeStyle = isLight ? "rgba(15,23,42,0.07)" : "rgba(148,163,184,0.11)";
+    ctx.fillStyle = isLight ? "rgba(15,23,42,0.52)" : "rgba(148,163,184,0.62)";
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.lineWidth = 1;
+
+    for (let i = 0; i <= 3; i++) {
+      const y = padT + (plotH / 3) * i;
+      ctx.beginPath();
+      ctx.setLineDash([3, 4]);
+      ctx.moveTo(padL, y);
+      ctx.lineTo(cssW - padR, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const label = (max - (max / 3) * i).toFixed(unit === "MB" ? 1 : 0) + unit;
+      ctx.fillText(label, padL + 2, y - 5);
+    }
+
+    const pts = vals.map((v, i) => ({
+      x: padL + (i / Math.max(1, vals.length - 1)) * plotW,
+      y: padT + plotH - (v / max) * plotH
+    }));
+
+    const trace = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const xc = (pts[i].x + pts[i + 1].x) / 2;
+        const yc = (pts[i].y + pts[i + 1].y) / 2;
+        ctx.quadraticCurveTo(pts[i].x, pts[i].y, xc, yc);
+      }
+      ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+    };
+
+    trace();
+    ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+    ctx.lineTo(pts[0].x, padT + plotH);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+    grad.addColorStop(0, fillRgba);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    trace();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+
+    const end = pts[pts.length - 1];
+    ctx.beginPath();
+    ctx.arc(end.x, end.y, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = fillRgba;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(end.x, end.y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  // --------------------------------------------------------------------------
+  // 13. INTERACTIVE 4-STEP GUIDED TOUR
+  // --------------------------------------------------------------------------
+  const TOUR_STEPS = [
+    { tab: "overview", title: "1/4 · Live Infrastructure Overview", body: "Track real-time WSS uplink status, Redis memory, ops/sec, latency waterfalls, and run Connection Doctor anytime." },
+    { tab: "dbs", anchor: "tokensDirectoryCard", title: "2/4 · Connect Apps with REDRELAY_URI", body: "Issue scoped jrt_ API tokens with DB and key-prefix restrictions, then drop one REDRELAY_URI line into your .env." },
+    { tab: "browser", title: "3/4 · Visual Data Browser & Web CLI", body: "Search keys across all 32 Redis DBs, inspect/edit JSON safely, or execute live commands and pipelines in Web CLI." },
+    { tab: "alerts", title: "4/4 · Alerts, Encrypted Backups & Security", body: "Configure alert thresholds, create AES-256-GCM backups, review MongoDB logs, and manage active sessions." }
+  ];
+
+  function startGuidedTour() {
+    const old = document.getElementById("v5TourCard");
+    if (old) old.remove();
+    let idx = 0;
+    const card = document.createElement("div");
+    card.id = "v5TourCard";
+    card.className = "tour-card";
+
+    const render = () => {
+      const s = TOUR_STEPS[idx];
+      navigateToTab(s.tab, s.anchor || null, false);
+      card.innerHTML =
+        '<div class="flex justify-between items-center mb-10">' +
+          '<strong style="font-size:14.5px;color:var(--brand)">' + s.title + "</strong>" +
+          '<button type="button" class="btn btn-ghost btn-xs" id="v5TourClose">✕</button>' +
+        "</div>" +
+        '<p class="muted" style="font-size:13px;line-height:1.55;">' + s.body + "</p>" +
+        '<div class="tour-dots">' + TOUR_STEPS.map((_, i) => '<span class="' + (i <= idx ? "active" : "") + '"></span>').join("") + "</div>" +
+        '<div class="flex justify-between items-center mt-14">' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="v5TourPrev"' + (idx === 0 ? " disabled" : "") + ">Back</button>" +
+          '<button type="button" class="btn btn-sm" id="v5TourNext">' + (idx === TOUR_STEPS.length - 1 ? "Finish Tour" : "Next →") + "</button>" +
+        "</div>";
+      card.querySelector("#v5TourClose").onclick = () => card.remove();
+      card.querySelector("#v5TourPrev").onclick = () => { if (idx > 0) { idx--; render(); } };
+      card.querySelector("#v5TourNext").onclick = () => {
+        if (idx < TOUR_STEPS.length - 1) { idx++; render(); }
+        else { try { localStorage.setItem("rr_tour_seen_v5", "1"); } catch {} card.remove(); }
+      };
+    };
+    document.body.appendChild(card);
+    render();
+  }
+
+  // Initial sync after app boot
+  setTimeout(() => {
+    syncNavAndHeader((window.state && window.state.tab) || "overview", initParams.get("section") || null);
+    refreshNotificationCenter();
+  }, 500);
+})();

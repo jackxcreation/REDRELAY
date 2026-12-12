@@ -3,349 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>REDRELAY — Cloud Console PRO MAX</title>
-<style>
-  :root {
-    --bg: #050811;
-    --bg2: #0b1120;
-    --bg3: #111a2e;
-    --card: rgba(15, 23, 42, 0.78);
-    --card-solid: #0f172a;
-    --border: rgba(148, 163, 184, 0.14);
-    --border-hi: rgba(0, 229, 153, 0.38);
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --green: #00e599;
-    --red: #ff3b5c;
-    --cyan: #38bdf8;
-    --amber: #f59e0b;
-    --purple: #a78bfa;
-    --radius: 14px;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; }
-  body {
-    font-family: var(--sans);
-    background:
-      radial-gradient(ellipse 65% 45% at 12% 8%, rgba(0, 229, 153, 0.10), transparent 55%),
-      radial-gradient(ellipse 55% 45% at 88% 12%, rgba(255, 59, 92, 0.10), transparent 55%),
-      radial-gradient(ellipse 50% 45% at 50% 95%, rgba(56, 189, 248, 0.08), transparent 60%),
-      var(--bg);
-    background-attachment: fixed;
-    color: var(--text);
-    overflow-x: clip;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  ::-webkit-scrollbar { width: 7px; height: 7px; }
-  ::-webkit-scrollbar-track { background: rgba(255,255,255,0.02); }
-  ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.25); border-radius: 99px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(148,163,184,0.45); }
-
-  /* Animated 3-Layer Redis Stack Logo (Exact v6.0 Signature) */
-  .redis-anim { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
-  .redis-anim svg { width: 100%; height: 100%; filter: drop-shadow(0 0 12px rgba(255,59,92,0.45)); }
-  .layer-top { animation: floatTop 2.8s ease-in-out infinite; }
-  .layer-mid { animation: floatMid 2.8s ease-in-out infinite; }
-  .layer-bot { animation: floatBot 2.8s ease-in-out infinite; }
-  @keyframes floatTop { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-  @keyframes floatMid { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
-  @keyframes floatBot { 0%,100% { transform: translateY(0); } 50% { transform: translateY(1.5px); } }
-  @keyframes pulseDot { 0%,100% { box-shadow: 0 0 0 0 rgba(0,229,153,0.75); } 70% { box-shadow: 0 0 0 9px rgba(0,229,153,0); } }
-  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-
-  .hidden { display: none !important; }
-  .mono { font-family: var(--mono); font-size: 12.5px; }
-  .muted { color: var(--muted); }
-  .flex { display: flex; }
-  .items-center { align-items: center; }
-  .justify-between { justify-content: space-between; }
-  .gap-6 { gap: 6px; }
-  .gap-8 { gap: 8px; }
-  .gap-12 { gap: 12px; }
-  .wrap { flex-wrap: wrap; }
-  .mt-8 { margin-top: 8px; }
-  .mt-12 { margin-top: 12px; }
-  .mt-14 { margin-top: 14px; }
-  .mb-10 { margin-bottom: 10px; }
-  .mb-14 { margin-bottom: 14px; }
-
-  .pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    background: rgba(255,255,255,0.05); border: 1px solid var(--border);
-  }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: pulseDot 2s infinite; }
-  .dot.red { background: var(--red); animation: none; }
-  .dot.amber { background: var(--amber); animation: none; }
-
-  /* Auth & Pair Screen */
-  .auth-wrap { min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-  .auth-card {
-    width: 100%; max-width: 465px; background: var(--card); backdrop-filter: blur(20px);
-    border: 1px solid var(--border); border-radius: 22px; padding: 34px 30px;
-    box-shadow: 0 30px 70px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.03) inset;
-    animation: fadeIn 0.35s ease;
-  }
-  .auth-head { text-align: center; margin-bottom: 22px; }
-  .auth-head h1 { font-size: 22px; margin-top: 12px; letter-spacing: -0.4px; }
-  .auth-head p { color: var(--muted); font-size: 13px; margin-top: 6px; line-height: 1.45; }
-
-  .field { margin-bottom: 14px; }
-  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 600; }
-  input, select, textarea {
-    width: 100%; background: rgba(5, 8, 17, 0.85); border: 1px solid var(--border);
-    color: var(--text); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; outline: none;
-    transition: border-color 0.18s, box-shadow 0.18s;
-  }
-  input:focus, select:focus, textarea:focus { border-color: var(--green); box-shadow: 0 0 0 3px rgba(0,229,153,0.14); }
-  select option { background: #0b1120; color: #f1f5f9; }
-  input[type="checkbox"] { width: auto; accent-color: var(--green); cursor: pointer; }
-
-  .btn {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 9px 14px; border-radius: 10px; border: 1px solid transparent;
-    font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.16s;
-    background: linear-gradient(135deg, #00e599, #00c482); color: #031910;
-    user-select: none; white-space: nowrap; text-decoration: none;
-  }
-  .btn:hover { filter: brightness(1.08); transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0,229,153,0.22); }
-  .btn:active { transform: translateY(0); }
-  .btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
-  .btn-ghost { background: rgba(255,255,255,0.05); color: var(--text); border-color: var(--border); box-shadow: none; }
-  .btn-ghost:hover { border-color: var(--cyan); color: var(--cyan); box-shadow: none; }
-  .btn-cyan { background: rgba(56,189,248,0.14); color: var(--cyan); border-color: rgba(56,189,248,0.35); box-shadow: none; }
-  .btn-cyan:hover { background: var(--cyan); color: #04131c; }
-  .btn-amber { background: rgba(245,158,11,0.15); color: var(--amber); border-color: rgba(245,158,11,0.35); box-shadow: none; }
-  .btn-amber:hover { background: var(--amber); color: #1b1002; }
-  .btn-danger { background: rgba(255,59,92,0.14); color: var(--red); border-color: rgba(255,59,92,0.35); box-shadow: none; }
-  .btn-danger:hover { background: var(--red); color: #fff; }
-  .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
-  .btn-xs { padding: 3px 8px; font-size: 11px; border-radius: 6px; }
-  .btn-block { width: 100%; padding: 11px; font-size: 14px; }
-
-  .alert { padding: 11px 13px; border-radius: 10px; font-size: 13px; margin-bottom: 14px; border: 1px solid; line-height: 1.45; }
-  .alert-err { background: rgba(255,59,92,0.12); border-color: rgba(255,59,92,0.4); color: #fda4af; }
-  .alert-ok { background: rgba(0,229,153,0.12); border-color: rgba(0,229,153,0.4); color: #6ee7b7; }
-  .alert-info { background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.4); color: #7dd3fc; }
-
-  /* Layout */
-  .app { display: grid; grid-template-columns: 262px 1fr; min-height: 100dvh; }
-  .sidebar {
-    background: rgba(8, 12, 24, 0.94); backdrop-filter: blur(16px);
-    border-right: 1px solid var(--border);
-    padding: 18px 14px; display: flex; flex-direction: column; gap: 13px;
-    position: sticky; top: 0; height: 100dvh; z-index: 40;
-  }
-  .brand { display: flex; align-items: center; gap: 11px; padding: 4px 6px; }
-  .brand-title { font-weight: 800; font-size: 15.5px; letter-spacing: 0.4px; }
-  .brand-sub { font-size: 10.5px; color: var(--green); font-family: var(--mono); letter-spacing: 0.6px; }
-
-  .device-switcher {
-    background: rgba(255,255,255,0.03); border: 1px solid var(--border);
-    border-radius: 12px; padding: 9px 10px;
-  }
-  .device-switcher-label {
-    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.6px;
-    color: var(--muted); font-weight: 700; margin-bottom: 6px;
-    display: flex; justify-content: space-between; align-items: center;
-  }
-
-  .cmdk-trigger {
-    width: 100%; display: flex; justify-content: space-between; align-items: center;
-    background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--muted);
-    padding: 8px 11px; border-radius: 10px; font-size: 12.5px; cursor: pointer; transition: 0.15s;
-  }
-  .cmdk-trigger:hover { border-color: var(--cyan); color: var(--text); }
-  .kbd { font-family: var(--mono); font-size: 10.5px; padding: 2px 6px; border-radius: 5px; background: rgba(255,255,255,0.08); border: 1px solid var(--border); }
-
-  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; overflow-y: auto; }
-  .nav button {
-    width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
-    color: var(--muted); padding: 10px 12px; border-radius: 10px; font-size: 13.5px;
-    font-weight: 600; cursor: pointer; display: flex; align-items: center; gap: 10px; transition: all 0.15s;
-  }
-  .nav button:hover { background: rgba(255,255,255,0.045); color: var(--text); }
-  .nav button.active {
-    background: linear-gradient(90deg, rgba(0,229,153,0.16), rgba(0,229,153,0.04));
-    color: var(--green); border-color: rgba(0,229,153,0.3);
-  }
-  .side-foot { border-top: 1px solid var(--border); padding-top: 12px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 8px; }
-
-  .main { padding: 22px 26px 40px; max-width: 1480px; width: 100%; min-width: 0; }
-  .topbar {
-    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
-    margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
-  }
-  .topbar h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.3px; }
-  .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-  .grid { display: grid; gap: 14px; }
-  .grid-4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
-  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(305px, 1fr)); }
-  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
-
-  .card {
-    background: var(--card); backdrop-filter: blur(14px);
-    border: 1px solid var(--border); border-radius: var(--radius); padding: 18px;
-    animation: fadeIn 0.22s ease; min-width: 0;
-  }
-  .card:hover { border-color: rgba(148,163,184,0.24); }
-  .card-active { border-color: var(--border-hi) !important; box-shadow: 0 0 24px rgba(0,229,153,0.08); }
-  .card-title {
-    font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.75px; color: var(--muted);
-    font-weight: 700; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
-  }
-  .kpi { font-size: 27px; font-weight: 800; letter-spacing: -0.6px; }
-  .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
-
-  .bar-bg { height: 7px; border-radius: 99px; background: rgba(255,255,255,0.07); overflow: hidden; margin-top: 10px; }
-  .bar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--green), var(--cyan)); transition: width 0.45s ease; }
-
-  .spec-row {
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding: 8px 0; border-bottom: 1px solid rgba(148,163,184,0.08); font-size: 13px;
-  }
-
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip {
-    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer;
-    background: rgba(255,255,255,0.04); border: 1px solid var(--border); color: var(--muted); transition: 0.15s;
-  }
-  .chip:hover { color: var(--text); border-color: rgba(148,163,184,0.35); }
-  .chip.active { background: rgba(0,229,153,0.16); color: var(--green); border-color: rgba(0,229,153,0.4); }
-
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; padding: 9px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-  td { padding: 10px; border-bottom: 1px solid rgba(148,163,184,0.08); vertical-align: middle; }
-  tr:hover td { background: rgba(255,255,255,0.025); }
-  tr.selected-row td { background: rgba(0,229,153,0.08); }
-
-  .badge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; font-family: var(--mono); display: inline-block; }
-  .b-green { background: rgba(0,229,153,0.15); color: var(--green); }
-  .b-cyan { background: rgba(56,189,248,0.15); color: var(--cyan); }
-  .b-red { background: rgba(255,59,92,0.15); color: var(--red); }
-  .b-amber { background: rgba(245,158,11,0.16); color: var(--amber); }
-  .b-purple { background: rgba(167,139,250,0.16); color: var(--purple); }
-
-  .cli-box {
-    background: #04070f; border: 1px solid var(--border); border-radius: 12px; padding: 14px;
-    font-family: var(--mono); font-size: 12.5px; height: 420px; overflow-y: auto;
-    white-space: pre-wrap; word-break: break-word; line-height: 1.55;
-  }
-  .cli-in-wrap { position: relative; flex: 1; }
-  .cli-ac {
-    position: absolute; bottom: 100%; left: 0; right: 0; margin-bottom: 6px;
-    background: #0d1528; border: 1px solid var(--border-hi); border-radius: 10px;
-    max-height: 220px; overflow-y: auto; z-index: 30; box-shadow: 0 12px 30px rgba(0,0,0,0.6);
-  }
-  .cli-ac-item {
-    padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; gap: 10px;
-    font-family: var(--mono); font-size: 12px; border-bottom: 1px solid rgba(148,163,184,0.07);
-  }
-  .cli-ac-item:hover { background: rgba(0,229,153,0.14); }
-  .cli-prompt { color: var(--green); font-weight: 700; margin-top: 6px; }
-  .cli-out { color: #cbd5e1; margin: 3px 0 8px 0; }
-  .cli-err { color: var(--red); margin: 3px 0 8px 0; }
-
-  .code-box {
-    background: #04070f; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
-    font-family: var(--mono); font-size: 12px; color: #a5f3fc; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
-  }
-  .endpoint-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    background: #04070f; border: 1px solid var(--border); border-radius: 10px; padding: 8px 11px; margin-bottom: 8px;
-  }
-  .endpoint-val { font-family: var(--mono); font-size: 12px; color: #a5f3fc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .gauge-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
-  .stat-tile { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 11px; padding: 12px; }
-  .stat-tile-v { font-size: 19px; font-weight: 800; margin-top: 2px; }
-
-  .modal-bg {
-    position: fixed; inset: 0; background: rgba(2, 6, 16, 0.78); backdrop-filter: blur(7px);
-    display: flex; align-items: center; justify-content: center; z-index: 120; padding: 16px;
-  }
-  .modal {
-    background: var(--bg2); border: 1px solid rgba(148,163,184,0.22); border-radius: 18px;
-    width: 100%; max-width: 560px; padding: 22px; max-height: 90vh; overflow-y: auto;
-    box-shadow: 0 28px 70px rgba(0,0,0,0.7); animation: fadeIn 0.18s ease;
-  }
-  .modal-lg { max-width: 720px; }
-  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; gap: 10px; }
-  .modal-head h3 { font-size: 17px; font-weight: 700; }
-
-  .cmdk-item {
-    display: flex; justify-content: space-between; align-items: center; padding: 10px 12px;
-    border-radius: 10px; cursor: pointer; font-size: 13.5px; transition: 0.12s;
-  }
-  .cmdk-item:hover { background: rgba(0,229,153,0.14); color: var(--green); }
-
-  .toast-stack { position: fixed; bottom: 20px; right: 20px; z-index: 220; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }
-  .toast {
-    background: #0d1528; border: 1px solid var(--green); color: var(--text);
-    padding: 11px 15px; border-radius: 12px; font-size: 13px; font-weight: 600;
-    box-shadow: 0 14px 36px rgba(0,0,0,0.6); animation: fadeIn 0.2s ease;
-  }
-  .toast.err { border-color: var(--red); }
-
-  canvas.chart { width: 100%; height: 165px; display: block; }
-
-  .mobile-menu-btn { display: none; }
-  @media (max-width: 900px) {
-    .app { grid-template-columns: 1fr; }
-    .sidebar {
-      position: fixed; left: -280px; top: 0; width: 266px; height: 100dvh;
-      transition: left 0.22s ease; box-shadow: 10px 0 40px rgba(0,0,0,0.7);
-    }
-    .sidebar.open { left: 0; }
-    .mobile-menu-btn { display: inline-flex; }
-    .main { padding: 14px 14px 50px; }
-    .grid-2, .grid-3 { grid-template-columns: 1fr; }
-  }
-
-  /* v3.0.0 Accessibility, Focus Rings, Reduced Motion, Sub-Nav, Waterfall & Mobile-First Breakpoints */
-  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
-    outline: 2px solid var(--cyan); outline-offset: 2px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .layer-top, .layer-mid, .layer-bot, .dot, .card, .auth-card, .modal, .toast {
-      animation: none !important; transition: none !important;
-    }
-  }
-  .subnav-bar {
-    display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 16px;
-    padding: 6px; background: rgba(15, 23, 42, 0.65); border: 1px solid var(--border);
-    border-radius: 12px;
-  }
-  .subnav-bar .chip { border-radius: 8px; padding: 7px 13px; }
-  .wf-list { display: flex; flex-direction: column; gap: 8px; }
-  .wf-row { background: rgba(4,7,16,0.72); border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; }
-  .wf-track { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,0.06); margin-top: 6px; }
-  .wf-seg-hub { background: var(--purple); }
-  .wf-seg-net { background: var(--cyan); }
-  .wf-seg-ag { background: var(--amber); }
-  .wf-seg-red { background: var(--green); }
-  .step-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-radius: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border); margin-bottom: 8px; }
-  .step-item.done { border-color: rgba(0,229,153,0.35); background: rgba(0,229,153,0.06); }
-  .table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  @media (max-width: 768px) {
-    .btn, .chip, .nav button { min-height: 42px; }
-    .btn-xs { min-height: 36px; padding: 6px 11px; font-size: 12px; }
-    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .topbar h2 { font-size: 17px; }
-    .kpi { font-size: 22px; }
-    table { min-width: 560px; }
-  }
-  @media (max-width: 480px) {
-    .grid-4, .gauge-grid { grid-template-columns: 1fr; }
-    .main { padding: 10px 10px 44px; }
-    .card { padding: 14px; }
-    .topbar-right { width: 100%; justify-content: flex-start; }
-  }
-</style>
+<title>REDRELAY — Central Hub Console V5</title>
+<link rel="stylesheet" href="/redrelay-v5.css" />
 </head>
 <body>
 <div id="hubWakeBanner" class="alert alert-info hidden" role="status" aria-live="polite" style="position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:260;max-width:520px;width:92%;box-shadow:0 12px 32px rgba(0,0,0,0.6);">⏳ Waking up RedRelay Central Hub (free tier cold start takes ~30–60s)... Please wait, your phone is NOT necessarily offline.</div>
@@ -441,7 +100,7 @@
       </div>
       <div>
         <div class="brand-title">REDRELAY</div>
-        <div class="brand-sub">CLOUD PRO MAX</div>
+        <div class="brand-sub">CENTRAL HUB V5</div>
       </div>
     </div>
 
@@ -849,6 +508,13 @@
           <button type="button" class="btn btn-sm" id="openNewDbBtn">+ Configure Database</button>
         </div>
       </div>
+            <div class="card mb-14" id="tokensDirectoryCard">
+        <div class="card-title">
+          <span>REDRELAY_URI &amp; Scoped API Tokens <span id="v5TokensCountBadge" class="badge b-cyan">0 active</span></span>
+          <button type="button" class="btn btn-sm" onclick="openModal('newTokenModal')">+ New API Token</button>
+        </div>
+        <div id="v5TokensDirBody"><div class="muted" style="font-size:13px;">Loading tokens...</div></div>
+      </div>
       <div class="grid grid-3" id="dbsGrid"></div>
     </section>
 
@@ -1073,7 +739,7 @@
     <!-- ==================== TAB 7: SETTINGS & SECURITY ==================== -->
     <section id="tab-settings" class="hidden">
       <div class="grid grid-2 mb-14">
-        <div class="card">
+        <div class="card" id="setSecRedis">
           <div class="card-title">Live Redis Memory &amp; Eviction Policy (On Active Phone)</div>
           <form id="redisSettingsForm">
             <div class="field">
@@ -1133,7 +799,7 @@
         </div>
       </div>
 
-      <div class="card mb-14">
+      <div class="card mb-14" id="setSecPrivacy">
         <div class="card-title">Device Privacy &amp; Telemetry Controls <span class="badge b-cyan">GPS OFF BY DEFAULT</span></div>
         <div class="flex gap-12 wrap items-center mb-10">
           <label class="flex items-center gap-6" style="font-size:13px;cursor:pointer;"><input type="checkbox" id="privDeviceInfo" checked /> Device Specs</label>
@@ -1149,7 +815,7 @@
       </div>
 
       <div class="grid grid-2">
-        <div class="card">
+        <div class="card" id="setSecAccount">
           <div class="card-title">Change Cloud Account Password</div>
           <form id="changePassForm">
             <div class="field"><label>Current Password</label><input id="cpOld" type="password" required /></div>
@@ -1158,7 +824,7 @@
           </form>
         </div>
 
-        <div class="card">
+        <div class="card" id="setSecSessions">
           <div class="card-title">
             Active Cloud Login Sessions
             <button type="button" class="btn btn-danger btn-xs" id="revokeOtherSessBtn">Logout Other Devices</button>
@@ -1594,6 +1260,10 @@ function populateDbSelects(dbMeta) {
 // ==============================================================================
 function showAuth() {
   stopSse();
+  const cur = location.pathname + location.search;
+  const qs = cur && cur !== "/" && cur !== "/console" ? ("?next=" + encodeURIComponent(cur)) : "";
+  location.assign("/login" + qs);
+  return;
   $("consoleView").classList.add("hidden");
   $("pairView").classList.add("hidden");
   $("authView").classList.remove("hidden");
@@ -1656,7 +1326,7 @@ $("signupForm").addEventListener("submit", async (e) => {
 $("logoutBtn").addEventListener("click", async () => {
   await api("/api/auth/logout", { method: "POST" }).catch(() => {});
   state.user = null;
-  showAuth();
+  location.assign("/login");
 });
 
 function clearPendingPairCode() {
@@ -3719,5 +3389,6 @@ init = async function () {
 
 init();
 </script>
+  <script src="/redrelay-v5.js" defer></script>
 </body>
 </html>

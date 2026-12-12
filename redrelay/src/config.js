@@ -252,7 +252,7 @@ function writeJsonAtomic(filePath, data, mode) {
 function migrateConfig(cfg) {
   let dirty = false;
   // Auto-migrate legacy hub URL to unified central hub
-  if (!cfg.hubUrl || cfg.hubUrl === "https://redrelay-hub.onrender.com" || cfg.hubUrl === "https://redrelay-hub.onrender.com/") {
+  if (!cfg.hubUrl || cfg.hubUrl === "https://redrelay-hub.onrender.com" || cfg.hubUrl === "https://redrelay-hub.onrender.com/" || cfg.hubUrl === "https://tumhara-hub.onrender.com" || cfg.hubUrl === "https://tumhara-hub.onrender.com/") {
     cfg.hubUrl = validateHubUrl(DEFAULT_HUB_URL);
     cfg.wsUrl = null;
     dirty = true;

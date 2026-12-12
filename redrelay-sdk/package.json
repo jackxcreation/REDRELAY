@@ -8,9 +8,38 @@
     "bench": "node benchmark.js",
     "test": "node --test tests/*.test.js"
   },
-  "keywords": ["redis", "ioredis", "redrelay", "websocket", "sdk", "edge-database"],
-  "license": "MIT",
-  "engines": { "node": ">=20.0.0" },
-  "dependencies": { "ws": "^8.18.0" },
-  "files": ["src/", "types/", "benchmark.js", "LICENSE", "README.md"]
+  "keywords": [
+    "redis",
+    "ioredis",
+    "redrelay",
+    "websocket",
+    "sdk",
+    "edge-database"
+  ],
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "files": [
+    "src/",
+    "types/",
+    "benchmark.js",
+    "LICENSE",
+    "README.md"
+  ],
+  "author": {
+    "name": "Chandan Tripathy",
+    "url": "https://github.com/jackxcreation"
+  },
+  "homepage": "https://redrelay.onrender.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jackxcreation/REDRELAY.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jackxcreation/REDRELAY/issues"
+  }
 }

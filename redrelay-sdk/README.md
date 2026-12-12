@@ -10,7 +10,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-38bdf8?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Types%20Included-a78bfa?style=for-the-badge&logo=typescript&logoColor=white)](types/index.d.ts)
 [![Dependencies](https://img.shields.io/badge/Runtime%20Deps-1%20(ws)-f59e0b?style=for-the-badge)](package.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-ff3b5c?style=for-the-badge)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](LICENSE)
 
 [**Cloud Console**](https://redrelay.onrender.com) · [**30-Second Quickstart**](#-30-second-quickstart) · [**Unified URI**](#-single-env-redrelay_uri-format) · [**API Reference**](#-api-reference) · [**Production Patterns**](#-production-patterns) · [**Benchmark**](#-real-e2e-benchmark)
 
@@ -280,4 +280,4 @@ Add `--full` for extended concurrency stress testing.
 
 ## 📄 License
 
-MIT © 2026 [RedRelay](https://github.com/jackxcreation/REDRELAY)
+Copyright © 2026 Chandan Tripathy ([RedRelay](https://github.com/jackxcreation/REDRELAY)) — All Rights Reserved. Personal/internal use only; modification & resale prohibited.

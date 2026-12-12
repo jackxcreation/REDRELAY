@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sign In — RedRelay Central Hub</title>
+<link rel="stylesheet" href="/redrelay-v5.css" />
+</head>
+<body data-auth-page="login">
+<div class="auth-page">
+  <section class="auth-showcase">
+    <div class="auth-showcase-brand">
+      <div class="redis-anim" style="width:40px;height:40px;">
+        <svg viewBox="0 0 64 64" fill="none">
+          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#9f1239" stroke="#f43f5e" stroke-width="1.5"/></g>
+          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#f43f5e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">REDRELAY</div>
+        <div class="brand-sub">CENTRAL HUB V5</div>
+      </div>
+    </div>
+
+    <div class="auth-showcase-hero">
+      <div class="auth-eyebrow">Self-Hosted Edge Redis Control Plane</div>
+      <h1>Manage your Android &amp; PC Redis nodes from one secure cloud console.</h1>
+      <p>Connect idle hardware over outbound TLS WebSockets with zero port-forwarding, 32 isolated Redis databases, scoped API tokens, and encrypted local backups.</p>
+      <div class="auth-feature-list">
+        <div class="auth-feature-item">
+          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+          <div><strong>Zero Open Ports · Outbound TLS WSS</strong><span>Works cleanly behind CGNAT, 4G/5G, and home Wi-Fi with owner-isolated node credentials.</span></div>
+        </div>
+        <div class="auth-feature-item">
+          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></div>
+          <div><strong>Visual Data Browser &amp; Web CLI</strong><span>Inspect keys, edit JSON, run pipelines, and issue single-line REDRELAY_URI credentials.</span></div>
+        </div>
+        <div class="auth-feature-item">
+          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
+          <div><strong>Live Telemetry, Alerts &amp; AES-256-GCM Backups</strong><span>Track RTT waterfalls, thermal guards, MongoDB audit logs, and verified RDB snapshots.</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="auth-security-foot">
+      <span>HttpOnly Sessions</span><span>·</span><span>CSRF Header Protected</span><span>·</span><span>Strict CSP Enforced</span>
+    </div>
+  </section>
+
+  <main class="auth-panel">
+    <div class="auth-top-actions">
+      <button type="button" id="authThemeBtn" class="btn btn-ghost btn-sm" aria-label="Toggle theme">Theme</button>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-head">
+        <div class="redis-anim" style="width:46px;height:46px;">
+          <svg viewBox="0 0 64 64" fill="none">
+            <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#9f1239" stroke="#f43f5e" stroke-width="1.5"/></g>
+            <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+            <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#f43f5e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+          </svg>
+        </div>
+        <h2>Sign in to RedRelay</h2>
+        <p>Enter your account credentials to access your edge Redis console.</p>
+      </div>
+
+      <div id="authPairBanner" class="alert alert-info hidden">
+        Device pairing request detected. Sign in to review and approve your edge node.
+      </div>
+      <div id="authErrorBox" class="alert alert-err hidden" role="alert"></div>
+
+      <form id="v5LoginForm" novalidate>
+        <div class="field">
+          <label for="loginIdentifier">Username or Email</label>
+          <input id="loginIdentifier" name="identifier" type="text" autocomplete="username" placeholder="e.g. jack09 or you@domain.com" required />
+          <div class="field-err" id="loginIdentifierErr"></div>
+        </div>
+
+        <div class="field">
+          <label for="loginPassword">Password</label>
+          <div class="input-pw-wrap">
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required />
+            <button type="button" class="pw-toggle-btn" data-toggle-pw="loginPassword" aria-label="Show password"></button>
+          </div>
+          <div class="field-err" id="loginPasswordErr"></div>
+        </div>
+
+        <button id="loginSubmitBtn" class="btn btn-block" type="submit">Sign In to Console</button>
+      </form>
+
+      <div class="auth-trust-note">
+        Protected by HttpOnly session cookies, server-side auth &amp; CSRF validation.
+      </div>
+
+      <div class="auth-switch">
+        New to RedRelay? <a id="toSignupLink" href="/signup">Create a free account</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="/redrelay-auth-v5.js" defer></script>
+</body>
+</html>

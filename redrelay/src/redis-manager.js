@@ -140,6 +140,21 @@ class RedisManager {
 
     if (backend.type === "missing") {
       const plat = detectPlatform();
+      if (plat.isTermux) {
+        try {
+          spawnSync("pkg", ["install", "-y", "redis"], { stdio: "inherit", timeout: 120000 });
+          const retried = this.resolveBackend();
+          if (retried && retried.type !== "missing") {
+            backend.type = retried.type;
+            backend.binary = retried.binary;
+            this.activeBackend = retried.type;
+          }
+        } catch {}
+      }
+    }
+
+    if (backend.type === "missing") {
+      const plat = detectPlatform();
       const hint = plat.osFamily === "windows"
         ? "Install Redis on Windows via: winget install -e --id Redis.Redis (or Docker Desktop / WSL Ubuntu with redis-server)"
         : plat.osFamily === "macos"
@@ -187,8 +202,16 @@ class RedisManager {
       this.proc.on("exit", () => { this.proc = null; try { fs.unlinkSync(REDIS_PID_FILE); } catch {} });
     }
 
+    // Reset stale pre-boot clients (e.g. TCP fallback cached before unixsocket existed)
+    for (const c of this.clients.values()) { try { c.disconnect(); } catch {} }
+    this.clients.clear();
+
     for (let i = 0; i < 25; i++) {
       await new Promise((r) => setTimeout(r, 300));
+      if (this.cfg.redisUseUnixSocket && process.platform !== "win32" && fs.existsSync(REDIS_SOCK_FILE)) {
+        for (const c of this.clients.values()) { try { c.disconnect(); } catch {} }
+        this.clients.clear();
+      }
       if (await this.isLocalPingOk()) return true;
     }
     throw new Error("Local Redis (" + backend.type + ") failed to start. Check " + REDIS_LOG_FILE);

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Create Account — RedRelay Central Hub</title>
+<link rel="stylesheet" href="/redrelay-v5.css" />
+</head>
+<body data-auth-page="signup">
+<div class="auth-page">
+  <section class="auth-showcase">
+    <div class="auth-showcase-brand">
+      <div class="redis-anim" style="width:40px;height:40px;">
+        <svg viewBox="0 0 64 64" fill="none">
+          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#9f1239" stroke="#f43f5e" stroke-width="1.5"/></g>
+          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#f43f5e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">REDRELAY</div>
+        <div class="brand-sub">CENTRAL HUB V5</div>
+      </div>
+    </div>
+
+    <div class="auth-showcase-hero">
+      <div class="auth-eyebrow">Launch in Under 60 Seconds</div>
+      <h1>Turn any Android phone or PC into a private 24x7 Redis node.</h1>
+      <p>Create your RedRelay workspace account, link your first device with a single command, and connect your backend apps with one scoped REDRELAY_URI.</p>
+      <div class="auth-feature-list">
+        <div class="auth-feature-item">
+          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777z"/></svg></div>
+          <div><strong>Owner-Isolated Multi-Tenant Security</strong><span>Every linked node, database, and scoped jrt_ token is cryptographically bound to your account.</span></div>
+        </div>
+        <div class="auth-feature-item">
+          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></div>
+          <div><strong>1-Click Browser Device Pairing</strong><span>Run npm install -g redrelay &amp;&amp; redrelay start and approve the device securely in your browser.</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="auth-security-foot">
+      <span>Scrypt Password Hashing</span><span>·</span><span>Session Management</span><span>·</span><span>Rate Limited Auth</span>
+    </div>
+  </section>
+
+  <main class="auth-panel">
+    <div class="auth-top-actions">
+      <button type="button" id="authThemeBtn" class="btn btn-ghost btn-sm" aria-label="Toggle theme">Theme</button>
+    </div>
+
+    <div class="auth-card">
+      <div class="auth-head">
+        <div class="redis-anim" style="width:46px;height:46px;">
+          <svg viewBox="0 0 64 64" fill="none">
+            <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#9f1239" stroke="#f43f5e" stroke-width="1.5"/></g>
+            <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+            <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#f43f5e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+          </svg>
+        </div>
+        <h2>Create your account</h2>
+        <p>Start managing your self-hosted Redis infrastructure in seconds.</p>
+      </div>
+
+      <div id="authPairBanner" class="alert alert-info hidden">
+        Device pairing request detected. Create your account to approve &amp; link your device.
+      </div>
+      <div id="authErrorBox" class="alert alert-err hidden" role="alert"></div>
+
+      <form id="v5SignupForm" novalidate>
+        <div class="field">
+          <label for="suUsername">Username <span class="muted" style="font-weight:500;">3–24 chars (a-z, 0-9, _ or -)</span></label>
+          <input id="suUsername" name="username" type="text" autocomplete="username" placeholder="e.g. jack09" required minlength="3" maxlength="24" />
+          <div class="field-err" id="suUsernameErr"></div>
+        </div>
+
+        <div class="field">
+          <label for="suEmail">Email Address</label>
+          <input id="suEmail" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
+          <div class="field-err" id="suEmailErr"></div>
+        </div>
+
+        <div class="field">
+          <label for="suPassword">Password <span class="muted" style="font-weight:500;">Min 8 characters</span></label>
+          <div class="input-pw-wrap">
+            <input id="suPassword" name="password" type="password" autocomplete="new-password" placeholder="Create a strong password" required minlength="8" />
+            <button type="button" class="pw-toggle-btn" data-toggle-pw="suPassword" aria-label="Show password"></button>
+          </div>
+          <div class="pw-meter-bars" id="pwMeterBars"><span></span><span></span><span></span><span></span></div>
+          <div class="pw-meter-meta"><span id="pwStrengthLabel">Password strength</span><span id="pwLenCount">0 chars</span></div>
+          <div class="pw-checks" id="pwChecks">
+            <span data-chk="len">○ 8+ characters</span>
+            <span data-chk="case">○ Upper &amp; lowercase</span>
+            <span data-chk="num">○ Number (0–9)</span>
+            <span data-chk="sym">○ Symbol (!@#...)</span>
+          </div>
+          <div class="field-err" id="suPasswordErr"></div>
+        </div>
+
+        <button id="signupSubmitBtn" class="btn btn-block" type="submit">Create Account &amp; Enter Console</button>
+      </form>
+
+      <div class="auth-switch">
+        Already have an account? <a id="toLoginLink" href="/login">Sign in instead</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="/redrelay-auth-v5.js" defer></script>
+</body>
+</html>

@@ -965,8 +965,60 @@ app.get("/audit", authenticateGateway, async (req, res) => {
 });
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
-app.use(express.static(PUBLIC_DIR));
-app.get(["/", "/pair", "/dashboard", "/console"], (req, res) => res.sendFile(path.join(PUBLIC_DIR, "index.html")));
+
+function sanitizeNextPath(raw) {
+  if (typeof raw !== "string") return "/console";
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) return "/console";
+  if (/[\r\n\0]/.test(trimmed)) return "/console";
+  try {
+    const parsed = new URL(trimmed, "http://redrelay.local");
+    if (parsed.origin !== "http://redrelay.local") return "/console";
+    const allowed = ["/", "/console", "/dashboard", "/pair"];
+    if (!allowed.includes(parsed.pathname)) return "/console";
+    return parsed.pathname + parsed.search;
+  } catch {
+    return "/console";
+  }
+}
+
+async function resolveSessionUserSafe(req) {
+  if (mongoose.connection.readyState !== 1) return { dbReady: false, session: null };
+  try {
+    const session = await resolveSessionUser(req);
+    return { dbReady: true, session };
+  } catch {
+    return { dbReady: false, session: null };
+  }
+}
+
+app.use(express.static(PUBLIC_DIR, { index: false }));
+
+app.get("/login", async (req, res) => {
+  const { dbReady, session } = await resolveSessionUserSafe(req);
+  if (dbReady && session) {
+    return res.redirect(302, sanitizeNextPath(req.query.next));
+  }
+  return res.sendFile(path.join(PUBLIC_DIR, "login.html"));
+});
+
+app.get("/signup", async (req, res) => {
+  const { dbReady, session } = await resolveSessionUserSafe(req);
+  if (dbReady && session) {
+    return res.redirect(302, sanitizeNextPath(req.query.next));
+  }
+  return res.sendFile(path.join(PUBLIC_DIR, "signup.html"));
+});
+
+app.get(["/", "/pair", "/dashboard", "/console"], async (req, res) => {
+  const { dbReady, session } = await resolveSessionUserSafe(req);
+  if (dbReady && !session) {
+    const targetNext = req.originalUrl && req.originalUrl !== "/" ? sanitizeNextPath(req.originalUrl) : "";
+    const qs = targetNext && targetNext !== "/console" ? ("?next=" + encodeURIComponent(targetNext)) : "";
+    return res.redirect(302, "/login" + qs);
+  }
+  return res.sendFile(path.join(PUBLIC_DIR, "index.html"));
+});
 
 const server = http.createServer(app);
 server.keepAliveTimeout = 65000;
@@ -1007,4 +1059,4 @@ async function start() {
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });
-module.exports = { app, server, start };
+module.exports = { app, server, start, sanitizeNextPath };

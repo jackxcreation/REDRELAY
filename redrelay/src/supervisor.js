@@ -42,7 +42,7 @@ class DaemonSupervisor {
   }
 }
 
-if (require.main === module) {
+if (require.main === module || process.argv[2] === "_supervisor") {
   ensureDirs();
   if (!acquireDaemonLock()) {
     console.error("[Supervisor] Another RedRelay supervisor/daemon holds the lock. Exiting.");
