@@ -3,8 +3,8 @@
 
   const EYE_OPEN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
   const EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
-  const ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
-  const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+  const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
   function sanitizeNext(raw) {
     if (typeof raw !== "string") return "/console";
@@ -21,7 +21,7 @@
     }
   }
 
-  // Theme initialization
+  // Theme initialization (UI preference only — zero secrets stored)
   const savedTheme = localStorage.getItem("rr_theme_v5") || localStorage.getItem("rr_theme_v4") || "dark";
   document.documentElement.setAttribute("data-theme", savedTheme);
   const themeBtn = document.getElementById("authThemeBtn");
@@ -54,7 +54,7 @@
   if (toSignup && carryQs) toSignup.href = "/signup" + carryQs;
   if (toLogin && carryQs) toLogin.href = "/login" + carryQs;
 
-  // Redirect authenticated users cleanly to console / safeNext
+  // Redirect already-authenticated users cleanly to console / safeNext
   fetch("/api/auth/me", { credentials: "same-origin" })
     .then((r) => r.json())
     .then((d) => {
@@ -70,11 +70,13 @@
     const input = document.getElementById(targetId);
     if (!input) return;
     btn.innerHTML = EYE_OPEN;
+    btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
       const show = input.type === "password";
       input.type = show ? "text" : "password";
       btn.innerHTML = show ? EYE_OFF : EYE_OPEN;
       btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      btn.setAttribute("aria-pressed", String(show));
     });
   });
 
@@ -90,29 +92,49 @@
     box.classList.remove("hidden");
   }
 
+  function setFieldError(inputEl, errEl, msg) {
+    if (errEl) errEl.textContent = msg || "";
+    if (inputEl) {
+      const hasErr = Boolean(msg);
+      inputEl.classList.toggle("is-invalid", hasErr);
+      inputEl.setAttribute("aria-invalid", hasErr ? "true" : "false");
+    }
+  }
+
+  function bindLiveClear(inputEl, errEl) {
+    if (!inputEl) return;
+    inputEl.addEventListener("input", () => {
+      if (inputEl.classList.contains("is-invalid")) setFieldError(inputEl, errEl, "");
+    });
+  }
+
   function setLoading(btn, loading, idleText, busyText) {
     if (!btn) return;
     btn.disabled = loading;
-    btn.innerHTML = loading ? ('<span class="spinner"></span><span>' + busyText + "</span>") : idleText;
+    btn.setAttribute("aria-busy", loading ? "true" : "false");
+    btn.innerHTML = loading ? ('<span class="spinner" aria-hidden="true"></span><span>' + busyText + "</span>") : idleText;
   }
 
   // Login Form
   const loginForm = document.getElementById("v5LoginForm");
   if (loginForm) {
+    const idIn = document.getElementById("loginIdentifier");
+    const pwIn = document.getElementById("loginPassword");
+    const idErr = document.getElementById("loginIdentifierErr");
+    const pwErr = document.getElementById("loginPasswordErr");
+    bindLiveClear(idIn, idErr);
+    bindLiveClear(pwIn, pwErr);
+
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       showError("");
-      const idIn = document.getElementById("loginIdentifier");
-      const pwIn = document.getElementById("loginPassword");
-      const idErr = document.getElementById("loginIdentifierErr");
-      const pwErr = document.getElementById("loginPasswordErr");
-      idErr.textContent = "";
-      pwErr.textContent = "";
+      setFieldError(idIn, idErr, "");
+      setFieldError(pwIn, pwErr, "");
 
       const identifier = idIn.value.trim();
       const password = pwIn.value;
-      if (!identifier) { idErr.textContent = "Enter your username or email address."; idIn.focus(); return; }
-      if (!password) { pwErr.textContent = "Enter your password."; pwIn.focus(); return; }
+      if (!identifier) { setFieldError(idIn, idErr, "Enter your username or email address."); idIn.focus(); return; }
+      if (!password) { setFieldError(pwIn, pwErr, "Enter your password."); pwIn.focus(); return; }
 
       const btn = document.getElementById("loginSubmitBtn");
       setLoading(btn, true, "Sign In to Console", "Signing in...");
@@ -169,24 +191,30 @@
   }
 
   if (signupForm) {
+    const uIn = document.getElementById("suUsername");
+    const eIn = document.getElementById("suEmail");
+    const pIn = document.getElementById("suPassword");
+    const uErr = document.getElementById("suUsernameErr");
+    const eErr = document.getElementById("suEmailErr");
+    const pErr = document.getElementById("suPasswordErr");
+    bindLiveClear(uIn, uErr);
+    bindLiveClear(eIn, eErr);
+    bindLiveClear(pIn, pErr);
+
     signupForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       showError("");
-      const uIn = document.getElementById("suUsername");
-      const eIn = document.getElementById("suEmail");
-      const pIn = document.getElementById("suPassword");
-      const uErr = document.getElementById("suUsernameErr");
-      const eErr = document.getElementById("suEmailErr");
-      const pErr = document.getElementById("suPasswordErr");
-      uErr.textContent = ""; eErr.textContent = ""; pErr.textContent = "";
+      setFieldError(uIn, uErr, "");
+      setFieldError(eIn, eErr, "");
+      setFieldError(pIn, pErr, "");
 
       const username = uIn.value.trim().toLowerCase();
       const email = eIn.value.trim().toLowerCase();
       const password = pIn.value;
 
-      if (!/^[a-z0-9_-]{3,24}$/.test(username)) { uErr.textContent = "Username must be 3–24 chars (a-z, 0-9, _, -)."; uIn.focus(); return; }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { eErr.textContent = "Enter a valid email address."; eIn.focus(); return; }
-      if (password.length < 8) { pErr.textContent = "Password must be at least 8 characters."; pIn.focus(); return; }
+      if (!/^[a-z0-9_-]{3,24}$/.test(username)) { setFieldError(uIn, uErr, "Username must be 3–24 chars (a-z, 0-9, _, -)."); uIn.focus(); return; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFieldError(eIn, eErr, "Enter a valid email address."); eIn.focus(); return; }
+      if (password.length < 8) { setFieldError(pIn, pErr, "Password must be at least 8 characters."); pIn.focus(); return; }
 
       const btn = document.getElementById("signupSubmitBtn");
       setLoading(btn, true, "Create Account & Enter Console", "Creating account...");

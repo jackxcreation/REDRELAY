@@ -18,91 +18,89 @@
     lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
     users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
     chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
     panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
-    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
-    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-    sync: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
-    logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
-    help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
-    cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
-    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
-    err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
-    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
-    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+    sync: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>',
+    logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+    help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
+    code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+    ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+    err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
   };
 
+  // Exact 5-Group Infrastructure IA
   const SIDEBAR_GROUPS = [
     {
       id: "overview", label: "Overview",
       items: [
-        { id: "nav-overview", tab: "overview", label: "Overview & Live Monitor", icon: "overview" },
-        { id: "nav-perf", tab: "perf", label: "Performance Center", icon: "perf" }
+        { id: "nav-overview", tab: "overview", label: "Overview", icon: "overview" },
+        { id: "nav-perf", tab: "perf", label: "Performance", icon: "perf" }
       ]
     },
     {
-      id: "fleet", label: "Nodes & Fleet",
+      id: "infrastructure", label: "Infrastructure",
       items: [
-        { id: "nav-devices", tab: "devices", label: "Devices & Hardware Telemetry", icon: "devices" }
+        { id: "nav-devices", tab: "devices", label: "Devices & Fleet", icon: "devices" },
+        { id: "nav-apps", tab: "apps", label: "Applications", icon: "apps" },
+        { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases & Connections", icon: "dbs" },
+        { id: "nav-tokens", tab: "dbs", anchor: "tokensDirectoryCard", label: "API Tokens & URIs", icon: "tokens" }
       ]
     },
     {
       id: "data", label: "Data Workspace",
       items: [
         { id: "nav-browser", tab: "browser", label: "Data Browser", icon: "browser" },
-        { id: "nav-cli", tab: "cli", label: "Interactive Web CLI", icon: "cli" }
-      ]
-    },
-    {
-      id: "connections", label: "Connections & Access",
-      items: [
-        { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases (0–31)", icon: "dbs" },
-        { id: "nav-tokens", tab: "dbs", anchor: "tokensDirectoryCard", label: "REDRELAY_URI & API Tokens", icon: "tokens" },
-        { id: "nav-apps", tab: "apps", label: "Connected Applications", icon: "apps" }
+        { id: "nav-cli", tab: "cli", label: "Web CLI", icon: "cli" }
       ]
     },
     {
       id: "reliability", label: "Reliability",
       items: [
-        { id: "nav-alerts", tab: "alerts", label: "Alert Center", icon: "alerts", badgeId: "navAlertCount" },
-        { id: "nav-backups", tab: "backups", label: "Backup & Restore", icon: "backups" },
+        { id: "nav-alerts", tab: "alerts", label: "Alerts", icon: "alerts", badgeId: "navAlertCount" },
+        { id: "nav-backups", tab: "backups", label: "Backups", icon: "backups" },
         { id: "nav-logs", tab: "logs", label: "Activity & Error Logs", icon: "logs" }
       ]
     },
     {
-      id: "security", label: "Security & Settings",
+      id: "system", label: "System",
       items: [
-        { id: "nav-set-redis", tab: "settings", anchor: "setSecRedis", label: "Redis Configuration", icon: "settings" },
-        { id: "nav-set-privacy", tab: "settings", anchor: "setSecPrivacy", label: "Privacy Controls", icon: "shield" },
-        { id: "nav-set-account", tab: "settings", anchor: "setSecAccount", label: "Account Security", icon: "lock" },
-        { id: "nav-set-sessions", tab: "settings", anchor: "setSecSessions", label: "Active Sessions", icon: "users" }
+        { id: "nav-settings", tab: "settings", label: "Settings & Security", icon: "settings" }
       ]
     }
   ];
 
   const TAB_META = {
-    overview: { crumb: "Overview", title: "Overview & Live Monitor", desc: "Real-time node health, Redis memory, throughput, latency waterfall, and Connection Doctor." },
-    perf: { crumb: "Overview", title: "Performance Center", desc: "Measured Hub-to-Agent RTT percentiles, E2E probes, and keyspace command insights." },
-    devices: { crumb: "Nodes & Fleet", title: "Devices & Hardware Telemetry", desc: "Manage linked Android/PC nodes, CPU/RAM/battery/thermal telemetry, and remote controls." },
-    browser: { crumb: "Data Workspace", title: "Data Browser", desc: "Browse 32 Redis databases, inspect/edit JSON keys, manage TTLs, clone, or bulk delete." },
-    cli: { crumb: "Data Workspace", title: "Interactive Web CLI", desc: "Execute live Redis commands and atomic MULTI/EXEC pipelines directly on your active node." },
-    dbs: { crumb: "Connections & Access", title: "Databases & REDRELAY_URI Tokens", desc: "Configure isolated Redis DBs (0–31) and issue least-privilege jrt_ API tokens." },
-    apps: { crumb: "Connections & Access", title: "Connected Applications", desc: "Monitor live SDK/WebSocket clients connected to your node and revoke sessions anytime." },
-    alerts: { crumb: "Reliability", title: "Alert Center", desc: "Acknowledge/resolve operational alerts and customize memory, latency, and thermal thresholds." },
-    backups: { crumb: "Reliability", title: "Backup & Restore", desc: "Create, verify, and restore streaming AES-256-GCM encrypted RDB snapshots on device." },
-    logs: { crumb: "Reliability", title: "Activity & Error Logs", desc: "Inspect persisted MongoDB audit records, error logs, and the live SSE device audit stream." },
-    settings: { crumb: "Security & Settings", title: "Settings & Security", desc: "Configure live Redis policies, privacy controls, account password, and active login sessions." }
+    overview: { crumb: "Overview", title: "Overview & Live Monitor", desc: "Real-time hub health, Redis memory, throughput, latency waterfall, and Connection Doctor." },
+    perf: { crumb: "Overview / Performance", title: "Performance Center", desc: "Measured Hub-to-Node RTT percentiles, remote probes, and keyspace command analytics." },
+    devices: { crumb: "Infrastructure / Fleet", title: "Devices & Fleet", desc: "Manage Android Termux, desktop, Render, and GitHub nodes with live hardware telemetry and auto-failover." },
+    apps: { crumb: "Infrastructure / Applications", title: "Connected Applications", desc: "Monitor live SDK and WebSocket clients connected to your active node and revoke sessions instantly." },
+    dbs: { crumb: "Infrastructure / Databases", title: "Databases & Connections", desc: "Configure isolated Redis logical databases (0–31), manage scoped jrt_ tokens, and generate REDRELAY_URI links." },
+    browser: { crumb: "Data Workspace / Browser", title: "Data Browser", desc: "Search and filter keys across 32 Redis databases, edit JSON payloads, manage TTLs, clone, or bulk delete." },
+    cli: { crumb: "Data Workspace / Web CLI", title: "Web CLI", desc: "Execute live Redis commands and atomic MULTI/EXEC pipelines directly on your active node." },
+    alerts: { crumb: "Reliability / Alerts", title: "Alert Center", desc: "Track operational incidents, acknowledge or resolve alerts, and customize thresholds and webhooks." },
+    backups: { crumb: "Reliability / Backups", title: "Backup & Restore", desc: "Create, verify SHA-256 checksums, and restore AES-256-GCM encrypted RDB snapshots." },
+    logs: { crumb: "Reliability / Logs", title: "Activity & Error Logs", desc: "Audit persisted MongoDB records, inspect Hub error logs, and monitor the live SSE node stream." },
+    settings: { crumb: "System / Settings", title: "Settings & Security", desc: "Configure Redis memory/eviction policies, power guard, telemetry privacy, account password, and sessions." }
   };
 
   let activeNavId = "nav-overview";
   let notifCache = [];
   let cmdkKbIdx = 0;
   let lastFocusedEl = null;
+  let lastSyncAt = null;
+  let fleetFilterState = { query: "", status: "all", sort: "online" };
+  let activeSettingsTab = "all";
 
   // --------------------------------------------------------------------------
-  // 1. THEME & DESKTOP SIDEBAR COLLAPSE PREFERENCES (UI ONLY, ZERO SECRETS)
+  // 1. THEME & SIDEBAR COLLAPSE PREFERENCES (UI ONLY, ZERO SECRETS)
   // --------------------------------------------------------------------------
   const savedTheme = localStorage.getItem("rr_theme_v5") || localStorage.getItem("rr_theme_v4") || "dark";
   document.documentElement.setAttribute("data-theme", savedTheme);
@@ -113,7 +111,261 @@
   }
 
   // --------------------------------------------------------------------------
-  // 2. UPGRADED TOAST NOTIFICATION SYSTEM (BACKWARD COMPATIBLE)
+  // 2. REUSABLE ACCESSIBLE CUSTOM SELECTOR (RedRelaySelect)
+  // --------------------------------------------------------------------------
+  const customSelectMap = new WeakMap();
+  const customSelectInstances = [];
+
+  function closeAllCustomSelects(exceptWrap) {
+    customSelectInstances.forEach((inst) => {
+      if (inst.wrap !== exceptWrap) inst.close();
+    });
+  }
+
+  function enhanceSelect(selectEl, opts) {
+    if (!selectEl || selectEl.tagName !== "SELECT") return null;
+    if (customSelectMap.has(selectEl)) {
+      const existing = customSelectMap.get(selectEl);
+      existing.sync();
+      return existing;
+    }
+
+    const cfg = opts || {};
+    const wrap = document.createElement("div");
+    wrap.className = "rr-select" + (cfg.compact ? " compact" : "");
+    if (selectEl.style.width) {
+      wrap.style.width = selectEl.style.width;
+    }
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "rr-select-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    if (cfg.ariaLabel) trigger.setAttribute("aria-label", cfg.ariaLabel);
+
+    const valSpan = document.createElement("span");
+    valSpan.className = "rr-select-val";
+    const chevSpan = document.createElement("span");
+    chevSpan.className = "rr-select-chev";
+    chevSpan.innerHTML = SVG.chev;
+    trigger.appendChild(valSpan);
+    trigger.appendChild(chevSpan);
+
+    const panel = document.createElement("div");
+    panel.className = "rr-select-panel hidden";
+    panel.setAttribute("role", "listbox");
+
+    const searchWrap = document.createElement("div");
+    searchWrap.className = "rr-select-search hidden";
+    const searchInput = document.createElement("input");
+    searchInput.type = "text";
+    searchInput.placeholder = "Filter options...";
+    searchInput.setAttribute("aria-label", "Filter options");
+    searchWrap.appendChild(searchInput);
+
+    const listEl = document.createElement("div");
+    listEl.className = "rr-select-list";
+    panel.appendChild(searchWrap);
+    panel.appendChild(listEl);
+
+    selectEl.parentNode.insertBefore(wrap, selectEl);
+    wrap.appendChild(selectEl);
+    wrap.appendChild(trigger);
+    wrap.appendChild(panel);
+    selectEl.classList.add("sr-only");
+    selectEl.tabIndex = -1;
+
+    let isOpen = false;
+    let kbIdx = -1;
+    let visibleBtns = [];
+
+    function parseOptVisual(text) {
+      const t = String(text || "");
+      if (t.startsWith("● ")) return { dot: "on", clean: t.slice(2) };
+      if (t.startsWith("○ ")) return { dot: "off", clean: t.slice(2) };
+      return { dot: null, clean: t };
+    }
+
+    function renderTrigger() {
+      trigger.disabled = Boolean(selectEl.disabled);
+      const selOpt = selectEl.options[selectEl.selectedIndex];
+      const rawText = selOpt ? selOpt.textContent : (cfg.placeholder || "Select...");
+      const parsed = parseOptVisual(rawText);
+      const lead = parsed.dot
+        ? ('<span class="rr-opt-dot ' + parsed.dot + '" aria-hidden="true"></span>')
+        : (cfg.icon ? ('<span class="rr-select-ic" aria-hidden="true">' + (SVG[cfg.icon] || "") + "</span>") : "");
+      valSpan.innerHTML = lead + '<span style="overflow:hidden;text-overflow:ellipsis;">' + window.esc(parsed.clean) + "</span>";
+    }
+
+    function renderList(filterText) {
+      const q = (filterText || "").trim().toLowerCase();
+      const optsArr = Array.from(selectEl.options);
+      const searchable = cfg.searchable !== undefined ? cfg.searchable : (optsArr.length > 8);
+      searchWrap.classList.toggle("hidden", !searchable);
+
+      const filtered = optsArr.filter((o) => !q || String(o.textContent || "").toLowerCase().includes(q));
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="rr-select-empty">No matching options</div>';
+        visibleBtns = [];
+        kbIdx = -1;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((o) => {
+        const isSel = o.value === selectEl.value && o.selected;
+        const parsed = parseOptVisual(o.textContent);
+        const dotHtml = parsed.dot ? ('<span class="rr-opt-dot ' + parsed.dot + '" aria-hidden="true"></span>') : "";
+        return '<button type="button" role="option" class="rr-select-opt' + (isSel ? " selected" : "") + '"' +
+          ' aria-selected="' + (isSel ? "true" : "false") + '"' +
+          ' data-val="' + window.esc(o.value) + '"' + (o.disabled ? " disabled" : "") + ">" +
+          '<span class="rr-select-opt-main">' + dotHtml + "<span>" + window.esc(parsed.clean) + "</span></span>" +
+          '<span class="rr-select-check" aria-hidden="true">' + SVG.check + "</span>" +
+        "</button>";
+      }).join("");
+
+      visibleBtns = Array.from(listEl.querySelectorAll(".rr-select-opt:not(:disabled)"));
+      kbIdx = Math.max(0, visibleBtns.findIndex((b) => b.classList.contains("selected")));
+    }
+
+    function open() {
+      if (selectEl.disabled || isOpen) return;
+      closeAllCustomSelects(wrap);
+      isOpen = true;
+      searchInput.value = "";
+      renderList("");
+
+      // Auto flip-up when near bottom of viewport
+      const rect = trigger.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      wrap.classList.toggle("drop-up", spaceBelow < 240 && rect.top > 240);
+
+      panel.classList.remove("hidden");
+      wrap.classList.add("open");
+      trigger.setAttribute("aria-expanded", "true");
+
+      if (!searchWrap.classList.contains("hidden")) {
+        setTimeout(() => searchInput.focus(), 20);
+      } else if (visibleBtns[kbIdx]) {
+        visibleBtns[kbIdx].scrollIntoView({ block: "nearest" });
+      }
+    }
+
+    function close(restoreFocus) {
+      if (!isOpen) return;
+      isOpen = false;
+      panel.classList.add("hidden");
+      wrap.classList.remove("open");
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) trigger.focus();
+    }
+
+    function pickValue(val) {
+      const changed = selectEl.value !== val;
+      selectEl.value = val;
+      renderTrigger();
+      close(true);
+      if (changed) {
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    function moveKb(delta) {
+      if (!visibleBtns.length) return;
+      kbIdx = (kbIdx + delta + visibleBtns.length) % visibleBtns.length;
+      visibleBtns.forEach((b, i) => b.classList.toggle("kb-focus", i === kbIdx));
+      if (visibleBtns[kbIdx]) visibleBtns[kbIdx].scrollIntoView({ block: "nearest" });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isOpen) close(false);
+      else open();
+    });
+
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (!isOpen) open();
+        else if (e.key === "ArrowDown") moveKb(1);
+        else if (e.key === "ArrowUp") moveKb(-1);
+        else if (visibleBtns[kbIdx]) pickValue(visibleBtns[kbIdx].getAttribute("data-val"));
+      } else if (e.key === "Escape") {
+        close(true);
+      }
+    });
+
+    searchInput.addEventListener("input", () => renderList(searchInput.value));
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); moveKb(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); moveKb(-1); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        if (visibleBtns[kbIdx]) pickValue(visibleBtns[kbIdx].getAttribute("data-val"));
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close(true);
+      }
+    });
+
+    listEl.addEventListener("click", (e) => {
+      const btn = e.target.closest(".rr-select-opt");
+      if (!btn || btn.disabled) return;
+      e.stopPropagation();
+      pickValue(btn.getAttribute("data-val"));
+    });
+
+    selectEl.addEventListener("change", renderTrigger);
+
+    // Sync automatically whenever options are updated dynamically (populateDbSelects, loadNodes, etc.)
+    const mo = new MutationObserver(() => {
+      renderTrigger();
+      if (isOpen) renderList(searchInput.value);
+    });
+    mo.observe(selectEl, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
+
+    const inst = { wrap, selectEl, open, close, sync: renderTrigger };
+    customSelectMap.set(selectEl, inst);
+    customSelectInstances.push(inst);
+    renderTrigger();
+    return inst;
+  }
+
+  function syncAllCustomSelects() {
+    customSelectInstances.forEach((inst) => inst.sync());
+  }
+
+  function enhanceAllPageSelects() {
+    const configs = {
+      nodeSelect: { compact: true, icon: "devices", searchable: true, ariaLabel: "Active Edge Node" },
+      benchDb: { compact: true, icon: "dbs", searchable: true, ariaLabel: "Benchmark Database" },
+      benchType: { compact: true, icon: "perf", searchable: false, ariaLabel: "Benchmark Type" },
+      benchOps: { compact: true, icon: "overview", searchable: false, ariaLabel: "Operation Count" },
+      probeSamples: { compact: true, icon: "perf", searchable: false, ariaLabel: "Probe Samples" },
+      browserDb: { compact: true, icon: "browser", searchable: true, ariaLabel: "Data Browser Database" },
+      cliDb: { compact: true, icon: "cli", searchable: true, ariaLabel: "Web CLI Database" },
+      setEvictPolicy: { compact: false, icon: "settings", searchable: false, ariaLabel: "Eviction Policy" },
+      setPowerOverride: { compact: false, icon: "overview", searchable: false, ariaLabel: "Power Profile Override" },
+      ndIndex: { compact: false, icon: "dbs", searchable: true, ariaLabel: "Database Index" },
+      ndRole: { compact: false, icon: "shield", searchable: false, ariaLabel: "Token Role" },
+      ntRole: { compact: false, icon: "shield", searchable: false, ariaLabel: "Token Role" },
+      nkType: { compact: false, icon: "browser", searchable: false, ariaLabel: "Key Data Type" },
+      kamToDb: { compact: false, icon: "dbs", searchable: true, ariaLabel: "Destination Database" },
+      v5StandbySelect: { compact: true, icon: "devices", searchable: true, ariaLabel: "Standby Failover Node" }
+    };
+    document.querySelectorAll("select").forEach((sel) => {
+      if (!customSelectMap.has(sel)) {
+        enhanceSelect(sel, configs[sel.id] || { compact: false });
+      }
+    });
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".rr-select")) closeAllCustomSelects(null);
+  });
+
+  // --------------------------------------------------------------------------
+  // 3. UPGRADED TOAST NOTIFICATION SYSTEM (INCLUDING PERSISTENT CRITICAL ALERTS)
   // --------------------------------------------------------------------------
   window.toast = function v5Toast(msg, optsOrErr) {
     const stack = document.getElementById("toastStack");
@@ -122,19 +374,27 @@
       ? optsOrErr
       : { type: optsOrErr ? "error" : "success" };
     const type = opts.type || "info";
-    const duration = opts.duration !== undefined ? opts.duration : (type === "loading" ? 0 : 3600);
+    const isCritical = type === "critical";
+    const duration = opts.duration !== undefined ? opts.duration : ((type === "loading" || isCritical) ? 0 : 3800);
 
-    // Prevent toast spam: cap stack at 4
-    while (stack.children.length >= 4) stack.firstElementChild.remove();
+    // Keep persistent critical alerts while capping normal stack at 4
+    const nonCritical = Array.from(stack.children).filter((c) => !c.classList.contains("critical"));
+    while (nonCritical.length >= 4) {
+      const oldest = nonCritical.shift();
+      if (oldest) oldest.remove();
+    }
 
     const el = document.createElement("div");
     el.className = "toast " + type + (type === "error" ? " err" : "");
-    el.setAttribute("role", type === "error" ? "alert" : "status");
+    el.setAttribute("role", (type === "error" || isCritical) ? "alert" : "status");
 
-    const ic = type === "loading" ? '<span class="spinner"></span>' : (SVG[type === "error" ? "err" : type === "warning" ? "warn" : type === "info" ? "info" : "ok"] || SVG.info);
-    const titleHtml = opts.title ? ('<div class="toast-title">' + window.esc(opts.title) + "</div>") : "";
+    const ic = type === "loading"
+      ? '<span class="spinner"></span>'
+      : (SVG[(type === "error" || isCritical) ? "err" : type === "warning" ? "warn" : type === "info" ? "info" : "ok"] || SVG.info);
+    const titleText = opts.title || (isCritical ? "Critical Infrastructure Alert" : "");
+    const titleHtml = titleText ? ('<div class="toast-title">' + window.esc(titleText) + "</div>") : "";
     const actionHtml = opts.action && opts.action.label
-      ? ('<div class="mt-8"><button type="button" class="btn btn-ghost btn-xs v5-toast-act">' + window.esc(opts.action.label) + "</button></div>")
+      ? ('<div class="mt-8"><button type="button" class="btn ' + (isCritical ? "btn-danger" : "btn-ghost") + ' btn-xs v5-toast-act">' + window.esc(opts.action.label) + "</button></div>")
       : "";
 
     el.innerHTML =
@@ -143,7 +403,9 @@
       '<button type="button" class="toast-close" aria-label="Dismiss notification">✕</button>' +
       (duration > 0 ? '<div class="toast-bar" style="animation-duration:' + duration + 'ms;"></div>' : "");
 
+    let timer = null;
     const dismiss = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
       if (el.classList.contains("closing")) return;
       el.classList.add("closing");
       setTimeout(() => el.remove(), 190);
@@ -155,13 +417,37 @@
       if (actBtn) actBtn.addEventListener("click", () => { opts.action.onClick(); dismiss(); });
     }
     stack.appendChild(el);
-    if (duration > 0) setTimeout(dismiss, duration);
+    if (duration > 0) timer = setTimeout(dismiss, duration);
     return { dismiss, el };
   };
 
+  // Copy button micro-interaction feedback
+  document.addEventListener("click", (e) => {
+    const copyBtn = e.target.closest('[data-action="copy-el"], [data-action="copy-raw"]');
+    if (!copyBtn || copyBtn.dataset.copyLock === "1") return;
+    const origHtml = copyBtn.innerHTML;
+    copyBtn.dataset.copyLock = "1";
+    copyBtn.classList.add("is-copied");
+    copyBtn.innerHTML = SVG.check + "<span>Copied</span>";
+    setTimeout(() => {
+      copyBtn.classList.remove("is-copied");
+      copyBtn.innerHTML = origHtml;
+      delete copyBtn.dataset.copyLock;
+    }, 1250);
+  });
+
   // --------------------------------------------------------------------------
-  // 3. ENHANCED CONFIRMATION MODAL (KEYBOARD + FOCUS MANAGEMENT)
+  // 4. MODAL FOCUS & KEYBOARD MANAGEMENT
   // --------------------------------------------------------------------------
+  const origOpenModal = window.openModal;
+  if (typeof origOpenModal === "function") {
+    window.openModal = function v5OpenModal(id) {
+      lastFocusedEl = document.activeElement;
+      origOpenModal(id);
+      syncAllCustomSelects();
+    };
+  }
+
   const origAskConfirm = window.askConfirm;
   if (typeof origAskConfirm === "function") {
     window.askConfirm = function v5AskConfirm(opts) {
@@ -174,11 +460,12 @@
       }
     };
   }
+
   const origCloseModal = window.closeModal;
   if (typeof origCloseModal === "function") {
     window.closeModal = function v5CloseModal(id) {
       origCloseModal(id);
-      if (id === "confirmModal" && lastFocusedEl && typeof lastFocusedEl.focus === "function") {
+      if (lastFocusedEl && typeof lastFocusedEl.focus === "function") {
         try { lastFocusedEl.focus(); } catch {}
         lastFocusedEl = null;
       }
@@ -187,6 +474,8 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      closeAllCustomSelects(null);
+      closeDeviceDrawer();
       document.querySelectorAll(".popover-panel:not(.hidden)").forEach((p) => p.classList.add("hidden"));
       const openModals = Array.from(document.querySelectorAll(".modal-bg:not(.hidden)")).filter((m) => m.id !== "pairView");
       if (openModals.length) {
@@ -196,12 +485,29 @@
   });
 
   // --------------------------------------------------------------------------
-  // 4. REBUILD SIDEBAR WITH 6 EXPANDABLE GROUPS & DESKTOP COLLAPSE
+  // 5. REBUILD SIDEBAR (5 GROUPS, SLIDING ACTIVE INDICATOR, TOOLTIPS, FOOTER)
   // --------------------------------------------------------------------------
   const sidebar = document.getElementById("sidebar");
   const navMenu = document.getElementById("navMenu");
+  let activeBarEl = null;
+
+  function positionActiveNavBar() {
+    if (!navMenu || !activeBarEl) return;
+    const actBtn = navMenu.querySelector("button.nav-item.active");
+    if (!actBtn || actBtn.offsetParent === null) {
+      activeBarEl.style.opacity = "0";
+      return;
+    }
+    requestAnimationFrame(() => {
+      const top = actBtn.offsetTop + 6;
+      const h = Math.max(18, actBtn.offsetHeight - 12);
+      activeBarEl.style.height = h + "px";
+      activeBarEl.style.transform = "translate3d(0, " + top + "px, 0)";
+      activeBarEl.style.opacity = "1";
+    });
+  }
+
   if (sidebar && navMenu) {
-    // Wrap brand with collapse button
     const brand = sidebar.querySelector(".brand");
     if (brand && !document.getElementById("v5CollapseBtn")) {
       const textWrap = brand.children[1];
@@ -215,47 +521,50 @@
       cBtn.type = "button";
       cBtn.id = "v5CollapseBtn";
       cBtn.className = "btn btn-ghost btn-icon";
-      cBtn.title = "Collapse / expand sidebar";
+      cBtn.title = "Collapse or expand sidebar";
       cBtn.setAttribute("aria-label", "Toggle sidebar");
       cBtn.innerHTML = SVG.panel;
       cBtn.addEventListener("click", () => {
         if (!appShell) return;
         const collapsed = appShell.classList.toggle("sidebar-collapsed");
         try { localStorage.setItem("rr_sidebar_collapsed_v5", collapsed ? "1" : "0"); } catch {}
+        setTimeout(positionActiveNavBar, 260);
       });
       row.appendChild(cBtn);
     }
 
-    // Upgrade Cmd+K trigger icon
     const cmdkBtn = document.getElementById("openCmdkBtn");
     if (cmdkBtn) {
       cmdkBtn.innerHTML = '<div class="flex items-center gap-8">' + SVG.search + '<span>Search or jump...</span></div><span class="kbd">Ctrl+K</span>';
     }
 
-    // Build structured 6-group expandable nav
     let collapsedGroups = {};
     try { collapsedGroups = JSON.parse(localStorage.getItem("rr_nav_groups_v5") || "{}"); } catch {}
 
-    navMenu.innerHTML = SIDEBAR_GROUPS.map((g) => {
-      const isCol = Boolean(collapsedGroups[g.id]);
-      const itemsHtml = g.items.map((it) =>
-        '<button type="button" class="nav-item' + (it.id === activeNavId ? " active" : "") + '"' +
-          ' id="' + it.id + '" data-tab="' + it.tab + '"' +
-          (it.anchor ? (' data-anchor="' + it.anchor + '"') : "") +
-          ' title="' + it.label + '">' +
-          (SVG[it.icon] || SVG.overview) +
-          '<span class="nav-item-label">' + it.label + "</span>" +
-          (it.badgeId ? ('<span class="nav-badge hidden" id="' + it.badgeId + '">0</span>') : "") +
-        "</button>"
-      ).join("");
+    navMenu.innerHTML = '<div class="nav-active-bar" id="v5NavActiveBar" aria-hidden="true"></div>' +
+      SIDEBAR_GROUPS.map((g) => {
+        const isCol = Boolean(collapsedGroups[g.id]);
+        const itemsHtml = g.items.map((it) =>
+          '<button type="button" role="tab" aria-selected="' + (it.id === activeNavId ? "true" : "false") + '"' +
+            ' class="nav-item' + (it.id === activeNavId ? " active" : "") + '"' +
+            ' id="' + it.id + '" data-tab="' + it.tab + '"' +
+            (it.anchor ? (' data-anchor="' + it.anchor + '"') : "") +
+            ' data-tooltip="' + it.label + '" aria-label="' + it.label + '">' +
+            (SVG[it.icon] || SVG.overview) +
+            '<span class="nav-item-label">' + it.label + "</span>" +
+            (it.badgeId ? ('<span class="nav-badge hidden" id="' + it.badgeId + '">0</span>') : "") +
+          "</button>"
+        ).join("");
 
-      return '<div class="nav-group' + (isCol ? " collapsed" : "") + '" data-navgrp="' + g.id + '">' +
-        '<button type="button" class="nav-group-hdr" data-toggle-grp="' + g.id + '" aria-expanded="' + (!isCol) + '">' +
-          "<span>" + g.label + "</span>" + SVG.chev +
-        "</button>" +
-        '<div class="nav-group-items">' + itemsHtml + "</div>" +
-      "</div>";
-    }).join("");
+        return '<div class="nav-group' + (isCol ? " collapsed" : "") + '" data-navgrp="' + g.id + '">' +
+          '<button type="button" class="nav-group-hdr" data-toggle-grp="' + g.id + '" aria-expanded="' + (!isCol) + '">' +
+            "<span>" + g.label + "</span>" + SVG.chev +
+          "</button>" +
+          '<div class="nav-group-items">' + itemsHtml + "</div>" +
+        "</div>";
+      }).join("");
+
+    activeBarEl = document.getElementById("v5NavActiveBar");
 
     navMenu.addEventListener("click", (e) => {
       const grpBtn = e.target.closest("[data-toggle-grp]");
@@ -267,6 +576,7 @@
           grpBtn.setAttribute("aria-expanded", String(!nextCol));
           collapsedGroups[gId] = nextCol;
           try { localStorage.setItem("rr_nav_groups_v5", JSON.stringify(collapsedGroups)); } catch {}
+          positionActiveNavBar();
         }
         return;
       }
@@ -277,7 +587,6 @@
       }
     });
 
-    // Mobile backdrop
     if (!document.getElementById("v5SideBackdrop")) {
       const bd = document.createElement("div");
       bd.id = "v5SideBackdrop";
@@ -288,15 +597,25 @@
         .observe(sidebar, { attributes: true, attributeFilter: ["class"] });
     }
 
-    // Polish sidebar footer
-    const sideFootMeta = sidebar.querySelector(".side-foot > div");
-    if (sideFootMeta) sideFootMeta.classList.add("side-foot-meta");
+    // Upgrade sidebar footer with avatar badge
+    const sideFoot = sidebar.querySelector(".side-foot");
+    const sideFootMeta = sideFoot ? sideFoot.firstElementChild : null;
+    if (sideFootMeta) {
+      sideFootMeta.className = "side-user-row side-foot-meta";
+      if (!document.getElementById("v5SideAvatar")) {
+        const av = document.createElement("span");
+        av.id = "v5SideAvatar";
+        av.className = "side-avatar";
+        av.textContent = "R";
+        sideFootMeta.insertBefore(av, sideFootMeta.firstChild);
+      }
+    }
     const logoutBtn = document.getElementById("logoutBtn");
     if (logoutBtn) logoutBtn.innerHTML = SVG.logout + "<span>Sign Out</span>";
   }
 
   // --------------------------------------------------------------------------
-  // 5. TOPBAR: BREADCRUMB, NOTIFICATION CENTER, THEME SWITCH & PROFILE MENU
+  // 6. COMPACT TOPBAR: BREADCRUMB, OVERFLOW ACTIONS, NOTIFICATIONS, THEME, PROFILE
   // --------------------------------------------------------------------------
   const topbar = document.querySelector(".topbar");
   const topRight = document.querySelector(".topbar-right");
@@ -315,11 +634,59 @@
 
   if (topRight && !document.getElementById("v5NotifWrap")) {
     const syncBtn = document.getElementById("syncTelBtn");
-    if (syncBtn) syncBtn.innerHTML = SVG.sync + "<span>Sync</span>";
     const bkpBtn = document.getElementById("backupBtn");
-    if (bkpBtn) bkpBtn.innerHTML = SVG.backups + "<span>Snapshot</span>";
     const refBtn = document.getElementById("refreshBtn");
-    if (refBtn) refBtn.innerHTML = SVG.sync + "<span>Refresh</span>";
+
+    if (refBtn) {
+      refBtn.className = "btn btn-ghost btn-icon";
+      refBtn.title = "Refresh Console";
+      refBtn.setAttribute("aria-label", "Refresh Console");
+      refBtn.innerHTML = SVG.sync;
+    }
+
+    // Quick Command Palette icon in header
+    const hdrCmdkBtn = document.createElement("button");
+    hdrCmdkBtn.type = "button";
+    hdrCmdkBtn.id = "v5HdrCmdkBtn";
+    hdrCmdkBtn.className = "btn btn-ghost btn-icon";
+    hdrCmdkBtn.title = "Command Palette (Ctrl+K)";
+    hdrCmdkBtn.setAttribute("aria-label", "Open Command Palette");
+    hdrCmdkBtn.innerHTML = SVG.search;
+    hdrCmdkBtn.addEventListener("click", () => { if (typeof window.openCmdk === "function") window.openCmdk(); });
+
+    // Contextual Overflow Actions Menu (hosts existing #syncTelBtn & #backupBtn to keep header compact!)
+    const actWrap = document.createElement("div");
+    actWrap.id = "v5ActionsWrap";
+    actWrap.className = "popover-wrap";
+    actWrap.innerHTML =
+      '<button type="button" id="v5ActionsBtn" class="btn btn-ghost btn-sm" aria-label="Node Actions" aria-expanded="false">' +
+        SVG.more + "<span>Actions</span>" +
+      "</button>" +
+      '<div id="v5ActionsPanel" class="popover-panel sm hidden">' +
+        '<div class="popover-head"><span>Node Actions</span><span class="badge b-cyan">LIVE</span></div>' +
+        '<div class="popover-body" id="v5ActionsBody"></div>' +
+      "</div>";
+
+    const actBody = actWrap.querySelector("#v5ActionsBody");
+    if (syncBtn) {
+      syncBtn.className = "popover-item";
+      syncBtn.innerHTML = SVG.sync + "<span>Sync Live Telemetry</span>";
+      actBody.appendChild(syncBtn);
+    }
+    if (bkpBtn) {
+      bkpBtn.className = "popover-item";
+      bkpBtn.innerHTML = SVG.backups + "<span>Local RDB Snapshot</span>";
+      actBody.appendChild(bkpBtn);
+    }
+    const linkActBtn = document.createElement("button");
+    linkActBtn.type = "button";
+    linkActBtn.className = "popover-item";
+    linkActBtn.innerHTML = SVG.devices + "<span>Link New Device</span>";
+    linkActBtn.addEventListener("click", () => {
+      document.getElementById("v5ActionsPanel").classList.add("hidden");
+      window.openModal("linkGuideModal");
+    });
+    actBody.appendChild(linkActBtn);
 
     // Notification Center Bell
     const notifWrap = document.createElement("div");
@@ -340,6 +707,7 @@
     themeBtn.id = "v5ThemeBtn";
     themeBtn.className = "btn btn-ghost btn-icon";
     themeBtn.title = "Switch Dark / Light Theme";
+    themeBtn.setAttribute("aria-label", "Toggle Theme");
     const syncThemeIcon = () => {
       const cur = document.documentElement.getAttribute("data-theme") || "dark";
       themeBtn.innerHTML = cur === "dark" ? SVG.sun : SVG.moon;
@@ -350,17 +718,9 @@
       document.documentElement.setAttribute("data-theme", next);
       try { localStorage.setItem("rr_theme_v5", next); } catch {}
       syncThemeIcon();
-      window.toast("Switched to " + (next === "dark" ? "Dark" : "Light") + " mode", { type: "info", duration: 2000 });
+      window.toast("Switched to " + (next === "dark" ? "Obsidian Dark" : "Light") + " mode", { type: "info", duration: 2000 });
+      if (typeof window.renderTopbarAndViews === "function") window.renderTopbarAndViews();
     });
-
-    // Guided Tour button
-    const tourBtn = document.createElement("button");
-    tourBtn.type = "button";
-    tourBtn.id = "v5TourBtn";
-    tourBtn.className = "btn btn-ghost btn-icon";
-    tourBtn.title = "Interactive Guided Tour";
-    tourBtn.innerHTML = SVG.help;
-    tourBtn.addEventListener("click", startGuidedTour);
 
     // User Profile Dropdown
     const profWrap = document.createElement("div");
@@ -371,24 +731,41 @@
       '<div id="v5ProfilePanel" class="popover-panel sm hidden">' +
         '<div class="popover-head"><span id="v5ProfileName">Workspace</span><span class="badge b-green">ACTIVE</span></div>' +
         '<div class="popover-body">' +
+          '<button type="button" class="popover-item" data-prof-act="redis">' + SVG.settings + "<span>Redis Configuration</span></button>" +
+          '<button type="button" class="popover-item" data-prof-act="privacy">' + SVG.shield + "<span>Privacy Controls</span></button>" +
           '<button type="button" class="popover-item" data-prof-act="account">' + SVG.lock + "<span>Account Security</span></button>" +
           '<button type="button" class="popover-item" data-prof-act="sessions">' + SVG.users + "<span>Active Sessions</span></button>" +
+          '<div class="popover-sep"></div>' +
           '<button type="button" class="popover-item" data-prof-act="tour">' + SVG.help + "<span>Start Quick Tour</span></button>" +
           '<button type="button" class="popover-item danger" data-prof-act="logout">' + SVG.logout + "<span>Sign Out</span></button>" +
         "</div>" +
       "</div>";
 
+    topRight.appendChild(hdrCmdkBtn);
+    topRight.appendChild(actWrap);
     topRight.appendChild(notifWrap);
-    topRight.appendChild(tourBtn);
     topRight.appendChild(themeBtn);
     topRight.appendChild(profWrap);
 
+    function togglePopover(panelId) {
+      const target = document.getElementById(panelId);
+      document.querySelectorAll(".popover-panel:not(.hidden)").forEach((p) => {
+        if (p !== target) p.classList.add("hidden");
+      });
+      return target ? target.classList.toggle("hidden") === false : false;
+    }
+
+    document.getElementById("v5ActionsBtn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePopover("v5ActionsPanel");
+    });
+    actBody.addEventListener("click", () => {
+      document.getElementById("v5ActionsPanel").classList.add("hidden");
+    });
+
     document.getElementById("v5NotifBtn").addEventListener("click", (e) => {
       e.stopPropagation();
-      document.getElementById("v5ProfilePanel").classList.add("hidden");
-      const p = document.getElementById("v5NotifPanel");
-      const opening = p.classList.toggle("hidden") === false;
-      if (opening) refreshNotificationCenter();
+      if (togglePopover("v5NotifPanel")) refreshNotificationCenter();
     });
     document.getElementById("v5NotifOpenAll").addEventListener("click", () => {
       document.getElementById("v5NotifPanel").classList.add("hidden");
@@ -397,8 +774,7 @@
 
     document.getElementById("v5ProfileBtn").addEventListener("click", (e) => {
       e.stopPropagation();
-      document.getElementById("v5NotifPanel").classList.add("hidden");
-      document.getElementById("v5ProfilePanel").classList.toggle("hidden");
+      togglePopover("v5ProfilePanel");
     });
 
     profWrap.addEventListener("click", (e) => {
@@ -406,7 +782,9 @@
       if (!btn) return;
       document.getElementById("v5ProfilePanel").classList.add("hidden");
       const a = btn.getAttribute("data-prof-act");
-      if (a === "account") navigateToTab("settings", "setSecAccount", true);
+      if (a === "redis") navigateToTab("settings", "setSecRedis", true);
+      else if (a === "privacy") navigateToTab("settings", "setSecPrivacy", true);
+      else if (a === "account") navigateToTab("settings", "setSecAccount", true);
       else if (a === "sessions") navigateToTab("settings", "setSecSessions", true);
       else if (a === "tour") startGuidedTour();
       else if (a === "logout") document.getElementById("logoutBtn").click();
@@ -441,7 +819,7 @@
         return;
       }
       body.innerHTML = notifCache.slice(0, 8).map((a) =>
-        '<div class="notif-row">' +
+        '<div class="notif-row ' + (a.severity === "critical" ? "critical" : "") + '">' +
           '<div class="flex justify-between items-center gap-6">' +
             '<span class="badge ' + (a.severity === "critical" ? "b-red" : "b-amber") + '">' + window.esc(String(a.severity || "warn").toUpperCase()) + "</span>" +
             '<span class="badge ' + (a.status === "resolved" ? "b-green" : "b-cyan") + '">' + window.esc(a.status) + "</span>" +
@@ -477,7 +855,7 @@
   });
 
   // --------------------------------------------------------------------------
-  // 6. OVERVIEW TOPOLOGY, QUICK ACTIONS, CONTEXT STRIP & CLI CHROME
+  // 7. OVERVIEW CONTEXT STRIP, TOPOLOGY HERO, QUICK BAR & CLI CHROME
   // --------------------------------------------------------------------------
   const mainArea = document.getElementById("mainArea");
   const subnav = document.getElementById("groupSubnav");
@@ -485,7 +863,9 @@
     const strip = document.createElement("div");
     strip.id = "v5ContextStrip";
     strip.className = "v5-context-strip";
-    strip.innerHTML = '<div><strong id="v5CtxTitle">Overview &amp; Live Monitor</strong> — <span id="v5CtxDesc">Real-time node health and live Redis operations.</span></div><button type="button" class="btn btn-ghost btn-xs" id="v5CtxLinkBtn">+ Link Device</button>';
+    strip.innerHTML =
+      '<div><strong id="v5CtxTitle">Overview &amp; Live Monitor</strong> — <span id="v5CtxDesc">Real-time hub health and live Redis telemetry.</span></div>' +
+      '<div class="v5-ctx-meta"><span class="mono muted text-xs" id="v5SyncStamp">Synced: --</span><button type="button" class="btn btn-ghost btn-xs" id="v5CtxLinkBtn">+ Link Device</button></div>';
     mainArea.insertBefore(strip, subnav);
     strip.querySelector("#v5CtxLinkBtn").addEventListener("click", () => window.openModal("linkGuideModal"));
   }
@@ -498,12 +878,12 @@
     hero.innerHTML =
       '<div class="v5-flow-node live">' +
         '<div class="v5-flow-ic">' + SVG.code + "</div>" +
-        '<div style="min-width:0"><div class="v5-flow-title">Your Backend &amp; SDK</div><div class="v5-flow-sub">REDRELAY_URI · HTTP / WS</div></div>' +
+        '<div style="min-width:0"><div class="v5-flow-title">Applications &amp; SDK</div><div class="v5-flow-sub">REDRELAY_URI · HTTPS / WSS</div></div>' +
       "</div>" +
       '<div class="v5-flow-wire live" id="v5Wire1"></div>' +
       '<div class="v5-flow-node live">' +
         '<div class="v5-flow-ic">' + SVG.cloud + "</div>" +
-        '<div style="min-width:0"><div class="v5-flow-title">RedRelay Central Hub</div><div class="v5-flow-sub" id="v5HubFlowSub">TLS Gateway Ready</div></div>' +
+        '<div style="min-width:0"><div class="v5-flow-title">RedRelay Central Hub</div><div class="v5-flow-sub" id="v5HubFlowSub">Control Plane Active</div></div>' +
       "</div>" +
       '<div class="v5-flow-wire" id="v5Wire2"></div>' +
       '<div class="v5-flow-node offline" id="v5EdgeFlowNode">' +
@@ -516,10 +896,10 @@
     qbar.className = "v5-quick-bar";
     qbar.innerHTML =
       '<button type="button" class="btn btn-sm" data-qa="gen-uri">' + SVG.tokens + "<span>Generate REDRELAY_URI</span></button>" +
-      '<button type="button" class="btn btn-ghost btn-sm" data-qa="doctor">' + SVG.overview + "<span>Run Connection Doctor</span></button>" +
-      '<button type="button" class="btn btn-ghost btn-sm" data-qa="browser">' + SVG.browser + "<span>Open Data Browser</span></button>" +
-      '<button type="button" class="btn btn-ghost btn-sm" data-qa="cli">' + SVG.cli + "<span>Open Web CLI</span></button>" +
-      '<button type="button" class="btn btn-ghost btn-sm" data-qa="backup">' + SVG.backups + "<span>Create Backup</span></button>" +
+      '<button type="button" class="btn btn-secondary btn-sm" data-qa="doctor">' + SVG.overview + "<span>Run Doctor</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="browser">' + SVG.browser + "<span>Data Browser</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="cli">' + SVG.cli + "<span>Web CLI</span></button>" +
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="backup">' + SVG.backups + "<span>Backups</span></button>" +
       '<button type="button" class="btn btn-ghost btn-sm" data-qa="link">' + SVG.devices + "<span>Link Device</span></button>";
 
     qbar.addEventListener("click", (e) => {
@@ -538,7 +918,6 @@
     tabOverview.insertBefore(hero, qbar);
   }
 
-  // Wrap CLI output with pro terminal header chrome
   const cliOutput = document.getElementById("cliOutput");
   if (cliOutput && !document.getElementById("v5CliChrome")) {
     const chrome = document.createElement("div");
@@ -549,7 +928,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // 7. DEDICATED API TOKENS & REDRELAY_URI DIRECTORY RENDERER (SYNCED TO REAL DATA)
+  // 8. DEDICATED API TOKENS & REDRELAY_URI DIRECTORY
   // --------------------------------------------------------------------------
   function renderTokensDirectory() {
     const body = document.getElementById("v5TokensDirBody");
@@ -562,7 +941,7 @@
         '<div class="empty-state">' +
           '<div class="empty-state-ic">' + SVG.tokens + "</div>" +
           "<h4>No Scoped API Tokens Yet</h4>" +
-          "<p>Create a least-privilege jrt_ token to generate a single-line REDRELAY_URI for your Node.js or backend .env file.</p>" +
+          "<p>Create a least-privilege jrt_ token to generate a single-line REDRELAY_URI for your backend .env file.</p>" +
           '<button type="button" class="btn btn-sm" id="v5EmptyTokBtn">+ Create First Token</button>' +
         "</div>";
       const eb = document.getElementById("v5EmptyTokBtn");
@@ -572,7 +951,7 @@
 
     body.innerHTML =
       '<div class="table-scroll"><table>' +
-        "<thead><tr><th>Token Name</th><th>Role</th><th>Allowed DBs</th><th>Key Prefix</th><th>URI Hint</th><th>Usage</th><th>Actions</th></tr></thead>" +
+        "<thead><tr><th>Token Name</th><th>Role</th><th>Allowed DBs</th><th>Key Prefix</th><th>Masked URI Hint</th><th>Usage</th><th>Actions</th></tr></thead>" +
         "<tbody>" +
           list.map((p) =>
             "<tr>" +
@@ -585,7 +964,7 @@
               '<td><div class="flex gap-6">' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-action="rotate-proj" data-id="' + window.esc(p.id) + '" data-name="' + window.esc(p.name) + '">Rotate</button>' +
                 '<button type="button" class="btn btn-ghost btn-xs" data-action="toggle-proj-role" data-id="' + window.esc(p.id) + '">Role</button>' +
-                '<button type="button" class="btn btn-danger btn-xs" data-action="del-proj" data-id="' + window.esc(p.id) + '" data-name="' + window.esc(p.name) + '">Delete</button>' +
+                '<button type="button" class="btn btn-danger btn-xs" data-action="del-proj" data-id="' + window.esc(p.id) + '" data-name="' + window.esc(p.name) + '">Revoke</button>' +
               "</div></td>" +
             "</tr>"
           ).join("") +
@@ -601,10 +980,60 @@
   }
 
   // --------------------------------------------------------------------------
-  // 8. TAB NAVIGATION, SHAREABLE URL STATE (?tab=...) & ANCHOR HIGHLIGHTING
+  // 9. SETTINGS SUB-NAVIGATION TABS (ORGANIZED SECTIONS, PRESERVES DEEP LINKS)
+  // --------------------------------------------------------------------------
+  function ensureSettingsTabs() {
+    const tabSet = document.getElementById("tab-settings");
+    if (!tabSet || document.getElementById("v5SettingsTabs")) return;
+    const bar = document.createElement("div");
+    bar.id = "v5SettingsTabs";
+    bar.className = "settings-tabs";
+    bar.setAttribute("role", "tablist");
+    bar.setAttribute("aria-label", "Settings Categories");
+    bar.innerHTML =
+      '<button type="button" role="tab" class="chip active" data-settab="all">All Settings</button>' +
+      '<button type="button" role="tab" class="chip" data-settab="redis">Redis &amp; Power</button>' +
+      '<button type="button" role="tab" class="chip" data-settab="privacy">Privacy &amp; Telemetry</button>' +
+      '<button type="button" role="tab" class="chip" data-settab="account">Account &amp; Sessions</button>';
+    tabSet.insertBefore(bar, tabSet.firstChild);
+
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-settab]");
+      if (!btn) return;
+      applySettingsTab(btn.getAttribute("data-settab"));
+    });
+  }
+
+  function applySettingsTab(mode) {
+    activeSettingsTab = mode || "all";
+    const tabSet = document.getElementById("tab-settings");
+    if (!tabSet) return;
+    document.querySelectorAll("#v5SettingsTabs .chip").forEach((c) => {
+      const act = c.getAttribute("data-settab") === activeSettingsTab;
+      c.classList.toggle("active", act);
+      c.setAttribute("aria-selected", act ? "true" : "false");
+    });
+
+    const redisRow = document.getElementById("setSecRedis") ? document.getElementById("setSecRedis").parentElement : null;
+    const privCard = document.getElementById("setSecPrivacy");
+    const accRow = document.getElementById("setSecAccount") ? document.getElementById("setSecAccount").parentElement : null;
+
+    if (redisRow) redisRow.classList.toggle("hidden", activeSettingsTab !== "all" && activeSettingsTab !== "redis");
+    if (privCard) privCard.classList.toggle("hidden", activeSettingsTab !== "all" && activeSettingsTab !== "privacy");
+    if (accRow) accRow.classList.toggle("hidden", activeSettingsTab !== "all" && activeSettingsTab !== "account");
+  }
+
+  ensureSettingsTabs();
+
+  // --------------------------------------------------------------------------
+  // 10. NAVIGATION, SHAREABLE URL STATE (?tab=...) & ANCHOR HIGHLIGHTING
   // --------------------------------------------------------------------------
   function highlightAnchor(anchorId) {
     if (!anchorId) return;
+    if (anchorId === "setSecRedis") applySettingsTab("redis");
+    else if (anchorId === "setSecPrivacy") applySettingsTab("privacy");
+    else if (anchorId === "setSecAccount" || anchorId === "setSecSessions") applySettingsTab("account");
+
     setTimeout(() => {
       const el = document.getElementById(anchorId);
       if (!el) return;
@@ -623,7 +1052,6 @@
     if (ctxT) ctxT.textContent = meta.title;
     if (ctxD) ctxD.textContent = meta.desc;
 
-    // Match exact sidebar item
     let matched = anchorId
       ? document.querySelector('#navMenu button.nav-item[data-tab="' + tab + '"][data-anchor="' + anchorId + '"]')
       : document.querySelector('#navMenu button.nav-item[data-tab="' + tab + '"]');
@@ -635,11 +1063,13 @@
       b.classList.toggle("active", isAct);
       b.setAttribute("aria-selected", isAct ? "true" : "false");
     });
+    positionActiveNavBar();
   }
 
   const origSwitchTab = window.switchTab;
   function navigateToTab(tab, anchorId, pushUrl) {
     if (typeof origSwitchTab === "function") origSwitchTab(tab);
+    if (tab === "settings" && !anchorId) applySettingsTab("all");
     syncNavAndHeader(tab, anchorId);
     if (pushUrl && location.pathname !== "/pair") {
       try {
@@ -652,6 +1082,7 @@
       } catch {}
     }
     if (anchorId) highlightAnchor(anchorId);
+    syncAllCustomSelects();
   }
 
   window.switchTab = function v5SwitchTab(tab) {
@@ -664,7 +1095,6 @@
     if (t && TAB_META[t]) navigateToTab(t, p.get("section") || null, false);
   });
 
-  // Restore ?tab=... on initial load
   const initParams = new URLSearchParams(location.search);
   const initTab = initParams.get("tab");
   if (initTab && TAB_META[initTab] && window.state) {
@@ -672,14 +1102,26 @@
   }
 
   // --------------------------------------------------------------------------
-  // 9. SYNC LIVE TOPOLOGY, USER HEADER & ALERTS BADGE
+  // 11. LIVE TOPOLOGY, STATUS PILL, USER AVATAR & SYNC TIMESTAMP
   // --------------------------------------------------------------------------
   const origRenderTopbar = window.renderTopbarAndViews;
   if (typeof origRenderTopbar === "function") {
     window.renderTopbarAndViews = function v5RenderTopbar() {
       origRenderTopbar();
+      lastSyncAt = new Date();
+      const stamp = document.getElementById("v5SyncStamp");
+      if (stamp) stamp.textContent = "Synced: " + lastSyncAt.toLocaleTimeString();
+
       const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
       const isLive = Boolean(n && n.online);
+
+      const statusText = document.getElementById("statusText");
+      const statusPill = statusText ? statusText.closest(".pill") : null;
+      if (statusPill) {
+        statusPill.classList.toggle("pill-live", isLive);
+        statusPill.classList.toggle("pill-offline", !isLive);
+      }
+
       const w2 = document.getElementById("v5Wire2");
       const ef = document.getElementById("v5EdgeFlowNode");
       const et = document.getElementById("v5EdgeFlowTitle");
@@ -687,13 +1129,16 @@
       if (w2) w2.classList.toggle("live", isLive);
       if (ef) { ef.classList.toggle("live", isLive); ef.classList.toggle("offline", !isLive); }
       if (et) et.textContent = n ? n.nodeName : "No Edge Node Linked";
-      if (es) es.textContent = !n ? "Link Android Termux or PC" : (isLive ? "LIVE WSS · 32 Redis DBs Online" : "Offline — Run: redrelay start");
+      if (es) es.textContent = !n ? "Link Android Termux, PC or Cloud" : (isLive ? "LIVE WSS · 32 Redis DBs Online" : "Offline — Run: redrelay start");
 
       if (window.state && window.state.user) {
+        const uname = window.state.user.username || "admin";
         const hu = document.getElementById("v5HeaderUser");
         const pn = document.getElementById("v5ProfileName");
-        if (hu) hu.textContent = window.state.user.username;
-        if (pn) pn.textContent = "@" + window.state.user.username;
+        const av = document.getElementById("v5SideAvatar");
+        if (hu) hu.textContent = uname;
+        if (pn) pn.textContent = "@" + uname;
+        if (av) av.textContent = uname.slice(0, 2).toUpperCase();
       }
 
       if (n && typeof n.openAlerts === "number") {
@@ -702,11 +1147,12 @@
         if (dot) { dot.textContent = String(n.openAlerts); dot.classList.toggle("hidden", n.openAlerts === 0); }
         if (nb) { nb.textContent = String(n.openAlerts); nb.classList.toggle("hidden", n.openAlerts === 0); }
       }
+      syncAllCustomSelects();
     };
   }
 
   // --------------------------------------------------------------------------
-  // 10. UPGRADED 6-STEP FIRST-TIME ONBOARDING CHECKLIST
+  // 12. 6-STEP FIRST-TIME ONBOARDING CHECKLIST
   // --------------------------------------------------------------------------
   window.renderOnboardingChecklist = function v5Onboarding() {
     const card = document.getElementById("onboardingCard");
@@ -756,7 +1202,7 @@
   });
 
   // --------------------------------------------------------------------------
-  // 11. UPGRADED COMMAND PALETTE (CTRL+K — SEARCH, DEVICES, ACTIONS, DBs, KEYBOARD)
+  // 13. COMMAND PALETTE (CTRL+K — SEARCH, NODES, ACTIONS, KEYBOARD NAV)
   // --------------------------------------------------------------------------
   function buildCmdkEntries(filter) {
     const f = (filter || "").trim().toLowerCase();
@@ -783,12 +1229,15 @@
     }
 
     [
-      { label: "Link a New Device (Android / PC)", run: () => window.openModal("linkGuideModal") },
+      { label: "Link a New Device (Android / PC / Render)", run: () => window.openModal("linkGuideModal") },
       { label: "Generate REDRELAY_URI / Create API Token", run: () => { navigateToTab("dbs", "tokensDirectoryCard", true); window.openModal("newTokenModal"); } },
       { label: "Run Connection Doctor", run: () => { navigateToTab("overview", null, true); if (typeof window.runConnectionDoctor === "function") window.runConnectionDoctor(); } },
       { label: "Sync Live Hardware Telemetry", run: () => { if (typeof window.syncTelemetryNow === "function") window.syncTelemetryNow(); } },
       { label: "Create Local Backup Snapshot", run: () => { const b = document.getElementById("backupBtn"); if (b) b.click(); } },
       { label: "Add New Key in Data Browser", run: () => { navigateToTab("browser", null, true); window.openModal("newKeyModal"); } },
+      { label: "Settings: Redis Configuration", run: () => navigateToTab("settings", "setSecRedis", true) },
+      { label: "Settings: Privacy Controls", run: () => navigateToTab("settings", "setSecPrivacy", true) },
+      { label: "Settings: Account Security & Sessions", run: () => navigateToTab("settings", "setSecAccount", true) },
       { label: "Toggle Dark / Light Theme", run: () => { const b = document.getElementById("v5ThemeBtn"); if (b) b.click(); } },
       { label: "Start Interactive Guided Tour", run: () => startGuidedTour() }
     ].forEach((a) => entries.push({ group: "Quick Actions", label: a.label, run: a.run }));
@@ -851,21 +1300,22 @@
   }
 
   // --------------------------------------------------------------------------
-  // 12. HIDPI SMOOTH BEZIER CHARTS WITH GLOWING ENDPOINT
+  // 14. INTERACTIVE HIDPI BEZIER CHARTS WITH HOVER CROSSHAIR, TOOLTIP & LEGEND
   // --------------------------------------------------------------------------
-  window.drawLineChart = function v5BezierChart(canvasId, series, color, fillRgba, unit) {
-    const c = document.getElementById(canvasId);
-    if (!c || c.clientWidth === 0) return;
+  const chartStates = new Map();
+
+  function renderChartCanvas(stateObj, hoverIdx) {
+    const { canvas, vals, color, fillRgba, unit } = stateObj;
+    if (!canvas || canvas.clientWidth === 0) return;
     const dpr = Math.min(window.devicePixelRatio || 2, 2);
-    const cssW = c.clientWidth;
-    const cssH = c.clientHeight || 178;
-    c.width = Math.max(260, Math.round(cssW * dpr));
-    c.height = Math.round(cssH * dpr);
-    const ctx = c.getContext("2d");
+    const cssW = canvas.clientWidth;
+    const cssH = canvas.clientHeight || 192;
+    canvas.width = Math.max(260, Math.round(cssW * dpr));
+    canvas.height = Math.round(cssH * dpr);
+    const ctx = canvas.getContext("2d");
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const vals = series && series.length >= 2 ? series : [0, ...(series || []), 0];
     const max = Math.max(unit === "MB" ? 2 : 10, ...vals) * 1.18;
     const padT = 18, padB = 22, padL = 10, padR = 14;
     const plotW = cssW - padL - padR;
@@ -873,7 +1323,7 @@
     const isLight = document.documentElement.getAttribute("data-theme") === "light";
 
     ctx.strokeStyle = isLight ? "rgba(15,23,42,0.07)" : "rgba(148,163,184,0.11)";
-    ctx.fillStyle = isLight ? "rgba(15,23,42,0.52)" : "rgba(148,163,184,0.62)";
+    ctx.fillStyle = isLight ? "rgba(15,23,42,0.52)" : "rgba(161,170,189,0.68)";
     ctx.font = "11px ui-monospace, monospace";
     ctx.lineWidth = 1;
 
@@ -885,14 +1335,16 @@
       ctx.lineTo(cssW - padR, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      const label = (max - (max / 3) * i).toFixed(unit === "MB" ? 1 : 0) + unit;
+      const label = (max - (max / 3) * i).toFixed(unit === "MB" ? 1 : 0) + (unit ? (" " + unit) : "");
       ctx.fillText(label, padL + 2, y - 5);
     }
 
     const pts = vals.map((v, i) => ({
       x: padL + (i / Math.max(1, vals.length - 1)) * plotW,
-      y: padT + plotH - (v / max) * plotH
+      y: padT + plotH - (v / max) * plotH,
+      v
     }));
+    stateObj.pts = pts;
 
     const trace = () => {
       ctx.beginPath();
@@ -917,24 +1369,296 @@
 
     trace();
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.3;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.stroke();
 
-    const end = pts[pts.length - 1];
+    const activePt = (hoverIdx != null && pts[hoverIdx]) ? pts[hoverIdx] : pts[pts.length - 1];
+    if (hoverIdx != null && pts[hoverIdx]) {
+      ctx.beginPath();
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = isLight ? "rgba(15,23,42,0.28)" : "rgba(245,247,251,0.28)";
+      ctx.lineWidth = 1;
+      ctx.moveTo(activePt.x, padT);
+      ctx.lineTo(activePt.x, padT + plotH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     ctx.beginPath();
-    ctx.arc(end.x, end.y, 6.5, 0, Math.PI * 2);
+    ctx.arc(activePt.x, activePt.y, 6.5, 0, Math.PI * 2);
     ctx.fillStyle = fillRgba;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(end.x, end.y, 3.2, 0, Math.PI * 2);
+    ctx.arc(activePt.x, activePt.y, 3.2, 0, Math.PI * 2);
     ctx.fillStyle = color;
     ctx.fill();
+  }
+
+  function bindChartHover(canvasId) {
+    const c = document.getElementById(canvasId);
+    if (!c || c.dataset.rrHoverBound === "1") return;
+    c.dataset.rrHoverBound = "1";
+    const tip = document.getElementById(canvasId + "Tip");
+
+    const onMove = (clientX) => {
+      const st = chartStates.get(canvasId);
+      if (!st || !st.pts || !st.pts.length) return;
+      const rect = c.getBoundingClientRect();
+      const relX = clientX - rect.left;
+      let bestIdx = 0, bestDist = Infinity;
+      st.pts.forEach((p, i) => {
+        const d = Math.abs(p.x - relX);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
+      });
+      renderChartCanvas(st, bestIdx);
+      if (tip) {
+        const pt = st.pts[bestIdx];
+        const unitLabel = st.unit ? (" " + st.unit) : " ops/s";
+        tip.textContent = "#" + (bestIdx + 1) + "/" + st.pts.length + " · " + Number(pt.v).toFixed(st.unit === "MB" ? 2 : 1) + unitLabel;
+        const leftPx = Math.max(8, Math.min(rect.width - 135, pt.x - 45));
+        const topPx = Math.max(6, pt.y - 34);
+        tip.style.left = leftPx + "px";
+        tip.style.top = topPx + "px";
+        tip.classList.add("visible");
+      }
+    };
+
+    const onLeave = () => {
+      const st = chartStates.get(canvasId);
+      if (st) renderChartCanvas(st, null);
+      if (tip) tip.classList.remove("visible");
+    };
+
+    c.addEventListener("mousemove", (e) => onMove(e.clientX));
+    c.addEventListener("touchmove", (e) => {
+      if (e.touches && e.touches[0]) onMove(e.touches[0].clientX);
+    }, { passive: true });
+    c.addEventListener("mouseleave", onLeave);
+    c.addEventListener("touchend", onLeave);
+  }
+
+  window.drawLineChart = function v5BezierChart(canvasId, series, color, fillRgba, unit) {
+    const c = document.getElementById(canvasId);
+    if (!c || c.clientWidth === 0) return;
+    const raw = Array.isArray(series) ? series.map((v) => Number(v || 0)) : [];
+    const vals = raw.length >= 2 ? raw : [0, ...raw, 0];
+    const st = { canvas: c, vals, color, fillRgba, unit: unit || "", pts: [] };
+    chartStates.set(canvasId, st);
+    bindChartHover(canvasId);
+    renderChartCanvas(st, null);
+
+    const leg = document.getElementById(canvasId + "Leg");
+    if (leg && raw.length) {
+      const minV = Math.min.apply(null, raw);
+      const maxV = Math.max.apply(null, raw);
+      const avgV = raw.reduce((a, b) => a + b, 0) / raw.length;
+      const u = unit ? (" " + unit) : " ops/s";
+      const dec = unit === "MB" ? 2 : 1;
+      leg.innerHTML =
+        '<span><span class="chart-legend-dot" style="background:' + color + '"></span>Samples: ' + raw.length + "</span>" +
+        "<span>Min " + minV.toFixed(dec) + u + " · Avg " + avgV.toFixed(dec) + u + " · Peak " + maxV.toFixed(dec) + u + "</span>";
+    }
   };
 
   // --------------------------------------------------------------------------
-  // 13. INTERACTIVE 4-STEP GUIDED TOUR
+  // 15. DEVICES & FLEET TOOLBAR + SLIDE-OVER DEVICE DETAILS DRAWER
+  // --------------------------------------------------------------------------
+  function ensureFleetToolbar() {
+    const devTab = document.getElementById("tab-devices");
+    const grid = document.getElementById("devicesGrid");
+    if (!devTab || !grid || document.getElementById("v5FleetToolbar")) return;
+
+    const bar = document.createElement("div");
+    bar.id = "v5FleetToolbar";
+    bar.className = "fleet-toolbar";
+    bar.innerHTML =
+      '<input id="v5FleetSearchIn" class="fleet-search" placeholder="Search nodes by name, model, ID, or tag..." aria-label="Search fleet devices" />' +
+      '<div class="flex gap-8 wrap items-center">' +
+        '<select id="v5FleetStatusSel" style="width:136px;" aria-label="Filter by status">' +
+          '<option value="all">All Status</option>' +
+          '<option value="online">Online Only</option>' +
+          '<option value="offline">Offline Only</option>' +
+        "</select>" +
+        '<select id="v5FleetSortSel" style="width:154px;" aria-label="Sort devices">' +
+          '<option value="online">Sort: Online First</option>' +
+          '<option value="name">Sort: Name A–Z</option>' +
+          '<option value="keys">Sort: Most Keys</option>' +
+        "</select>" +
+      "</div>";
+
+    devTab.insertBefore(bar, grid);
+    enhanceSelect(bar.querySelector("#v5FleetStatusSel"), { compact: true, searchable: false });
+    enhanceSelect(bar.querySelector("#v5FleetSortSel"), { compact: true, searchable: false });
+
+    bar.querySelector("#v5FleetSearchIn").addEventListener("input", (e) => {
+      fleetFilterState.query = e.target.value.trim().toLowerCase();
+      if (typeof window.renderDevicesGrid === "function") window.renderDevicesGrid();
+    });
+    bar.querySelector("#v5FleetStatusSel").addEventListener("change", (e) => {
+      fleetFilterState.status = e.target.value;
+      if (typeof window.renderDevicesGrid === "function") window.renderDevicesGrid();
+    });
+    bar.querySelector("#v5FleetSortSel").addEventListener("change", (e) => {
+      fleetFilterState.sort = e.target.value;
+      if (typeof window.renderDevicesGrid === "function") window.renderDevicesGrid();
+    });
+  }
+
+  function closeDeviceDrawer() {
+    const bd = document.getElementById("v5DeviceDrawer");
+    if (bd) bd.remove();
+  }
+
+  function openDeviceDrawer(nodeId) {
+    closeDeviceDrawer();
+    const n = window.state && window.state.nodes.find((x) => x.nodeId === nodeId);
+    if (!n) return;
+    const hw = n.telemetry || {};
+    const bat = hw.battery || {};
+    const cpu = hw.cpu || {};
+    const mem = hw.memory || {};
+    const tmp = hw.temperature || {};
+    const red = n.redis || {};
+    const prof = n.profile || {};
+    const fo = n.failover || {};
+
+    const bd = document.createElement("div");
+    bd.id = "v5DeviceDrawer";
+    bd.className = "drawer-backdrop";
+    bd.setAttribute("role", "dialog");
+    bd.setAttribute("aria-modal", "true");
+    bd.innerHTML =
+      '<div class="drawer-panel">' +
+        '<div class="modal-head">' +
+          '<div><h3>' + window.esc(n.nodeName) + '</h3><div class="mono muted text-xs">' + window.esc(n.nodeId) + " · " + window.esc(prof.deviceName || n.deviceId) + "</div></div>" +
+          '<button type="button" class="btn btn-ghost btn-sm" id="v5DrawerClose" aria-label="Close drawer">✕</button>' +
+        "</div>" +
+        '<div class="flex gap-6 wrap mb-14">' +
+          '<span class="badge ' + (n.online ? "b-green" : "b-red") + '">' + (n.online ? "ONLINE" : "OFFLINE") + "</span>" +
+          '<span class="badge b-cyan">' + window.esc(String(n.runtimeType || prof.platformType || "edge").toUpperCase()) + "</span>" +
+          '<span class="badge b-purple">Agent v' + window.esc(n.agentVersion || "?") + "</span>" +
+          (fo.activeTargetNodeId ? ('<span class="badge b-amber">FAILOVER -> ' + window.esc(fo.activeTargetNodeId) + "</span>") : "") +
+        "</div>" +
+        '<div class="gauge-grid mb-14">' +
+          '<div class="stat-tile"><div class="kpi-sub">CPU Usage</div><div class="stat-tile-v">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + "</div></div>" +
+          '<div class="stat-tile"><div class="kpi-sub">System RAM</div><div class="stat-tile-v">' + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + "</div></div>" +
+          '<div class="stat-tile"><div class="kpi-sub">Battery</div><div class="stat-tile-v">' + (bat.percentage != null ? bat.percentage + "%" + (bat.charging ? " ⚡" : "") : "N/A") + "</div></div>" +
+          '<div class="stat-tile"><div class="kpi-sub">Temperature</div><div class="stat-tile-v">' + (tmp.batteryC != null ? tmp.batteryC + "°C" : (tmp.cpuC != null ? tmp.cpuC + "°C" : "N/A")) + "</div></div>" +
+        "</div>" +
+        '<div class="mb-14">' +
+          '<div class="spec-row"><span class="muted">Group</span><strong class="mono">' + window.esc(n.group || "default") + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Tags</span><strong class="mono">' + window.esc((n.tags || []).join(", ") || "None") + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Total Keys</span><strong class="mono">' + Number(red.totalKeys || 0).toLocaleString() + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Redis Memory</span><strong class="mono">' + window.esc(red.usedMemoryHuman || "N/A") + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Last Heartbeat</span><strong class="mono">' + (n.lastHeartbeatAt ? new Date(n.lastHeartbeatAt).toLocaleString() : "N/A") + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Maintenance Mode</span><strong class="mono">' + (n.maintenance ? "Enabled" : "Off") + "</strong></div>" +
+        "</div>" +
+        '<div class="flex gap-8 wrap">' +
+          '<button type="button" class="btn btn-sm flex-1" id="v5DrawerActivate">Set Active Node</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="v5DrawerOverview">Open Overview</button>' +
+        "</div>" +
+      "</div>";
+
+    document.body.appendChild(bd);
+    bd.addEventListener("click", (e) => { if (e.target === bd) closeDeviceDrawer(); });
+    bd.querySelector("#v5DrawerClose").addEventListener("click", closeDeviceDrawer);
+    bd.querySelector("#v5DrawerActivate").addEventListener("click", () => {
+      if (typeof window.selectActiveNode === "function") window.selectActiveNode(n.nodeId);
+      closeDeviceDrawer();
+    });
+    bd.querySelector("#v5DrawerOverview").addEventListener("click", () => {
+      if (typeof window.selectActiveNode === "function") window.selectActiveNode(n.nodeId);
+      closeDeviceDrawer();
+      navigateToTab("overview", null, true);
+    });
+  }
+
+  window.renderDevicesGrid = function v5RenderDevicesGrid() {
+    ensureFleetToolbar();
+    const grid = document.getElementById("devicesGrid");
+    if (!grid || !window.state) return;
+
+    let list = (window.state.nodes || []).slice();
+    if (fleetFilterState.status === "online") list = list.filter((n) => n.online);
+    else if (fleetFilterState.status === "offline") list = list.filter((n) => !n.online);
+
+    if (fleetFilterState.query) {
+      const q = fleetFilterState.query;
+      list = list.filter((n) =>
+        String(n.nodeName || "").toLowerCase().includes(q) ||
+        String(n.nodeId || "").toLowerCase().includes(q) ||
+        String((n.profile && n.profile.deviceName) || "").toLowerCase().includes(q) ||
+        String((n.tags || []).join(" ")).toLowerCase().includes(q)
+      );
+    }
+
+    if (fleetFilterState.sort === "name") {
+      list.sort((a, b) => String(a.nodeName || "").localeCompare(String(b.nodeName || "")));
+    } else if (fleetFilterState.sort === "keys") {
+      list.sort((a, b) => Number((b.redis && b.redis.totalKeys) || 0) - Number((a.redis && a.redis.totalKeys) || 0));
+    } else {
+      list.sort((a, b) => Number(Boolean(b.online)) - Number(Boolean(a.online)));
+    }
+
+    if (!list.length) {
+      grid.innerHTML =
+        '<div class="empty-state" style="grid-column:1/-1;">' +
+          '<div class="empty-state-ic">' + SVG.devices + "</div>" +
+          "<h4>No Matching Nodes</h4>" +
+          "<p>Adjust your search or status filter, or link a new Android Termux, desktop, or Render cloud node.</p>" +
+        "</div>";
+      return;
+    }
+
+    grid.innerHTML = list.map((n) => {
+      const hw = n.telemetry || {};
+      const bat = hw.battery || {};
+      const cpu = hw.cpu || {};
+      const mem = hw.memory || {};
+      const tmp = hw.temperature || {};
+      const red = n.redis || {};
+      const fo = n.failover || {};
+      const active = n.nodeId === window.state.activeNodeId;
+      const typeLabel = n.runtimeType === "render" ? "RENDER" : (n.profile && n.profile.platformType === "pc" ? "DESKTOP" : "ANDROID");
+      const batStr = bat.percentage != null ? (bat.percentage + "%" + (bat.charging ? " ⚡" : "")) : "N/A";
+      const tempVal = tmp.batteryC != null ? tmp.batteryC : tmp.cpuC;
+      const tempStr = tempVal != null ? (tempVal + "°C") : "N/A";
+      const hbStr = n.lastHeartbeatAt ? new Date(n.lastHeartbeatAt).toLocaleTimeString() : "--";
+
+      return '<div class="card card-interactive ' + (active ? "card-active" : "") + '" data-action="select-node" data-node="' + window.esc(n.nodeId) + '">' +
+        '<div class="card-title">' +
+          '<span class="flex items-center gap-6"><span class="dot ' + (n.online ? "" : "red") + '"></span>' + (n.online ? "ONLINE" : "OFFLINE") + "</span>" +
+          '<span class="flex gap-6"><span class="badge b-cyan">' + typeLabel + '</span><span class="badge ' + (active ? "b-green" : "b-purple") + '">' + (active ? "ACTIVE" : "SELECT") + "</span></span>" +
+        "</div>" +
+        '<div style="font-size:15.5px;font-weight:750;margin-bottom:2px;">' + window.esc(n.nodeName) + "</div>" +
+        '<div class="mono muted" style="font-size:11.5px;">' + window.esc((n.profile && n.profile.deviceName) || n.deviceId) + " · " + window.esc(n.nodeId) + "</div>" +
+        '<div class="device-card-metrics">' +
+          '<div><div class="dev-m-lbl">CPU / RAM</div><div class="dev-m-val">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + " · " + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + "</div></div>" +
+          '<div><div class="dev-m-lbl">Bat / Temp</div><div class="dev-m-val">' + batStr + " · " + tempStr + "</div></div>" +
+          '<div><div class="dev-m-lbl">Keys / HB</div><div class="dev-m-val">' + Number(red.totalKeys || 0).toLocaleString() + " · " + hbStr + "</div></div>" +
+        "</div>" +
+        '<div class="flex justify-between items-center gap-6 wrap">' +
+          '<div class="flex gap-6 wrap">' +
+            (fo.activeTargetNodeId ? '<span class="badge b-amber">FAILOVER</span>' : (fo.enabled !== false ? '<span class="badge b-green">HA READY</span>' : '<span class="badge b-purple">MANUAL</span>')) +
+            (n.tags || []).slice(0, 2).map((t) => '<span class="badge b-cyan">#' + window.esc(t) + "</span>").join("") +
+          "</div>" +
+          '<button type="button" class="btn btn-ghost btn-xs" data-v5-drawer="' + window.esc(n.nodeId) + '">Details</button>' +
+        "</div>" +
+      "</div>";
+    }).join("");
+  };
+
+  document.addEventListener("click", (e) => {
+    const dBtn = e.target.closest("[data-v5-drawer]");
+    if (!dBtn) return;
+    e.stopPropagation();
+    openDeviceDrawer(dBtn.getAttribute("data-v5-drawer"));
+  });
+
+  // --------------------------------------------------------------------------
+  // 16. INTERACTIVE 4-STEP GUIDED TOUR
   // --------------------------------------------------------------------------
   const TOUR_STEPS = [
     { tab: "overview", title: "1/4 · Live Infrastructure Overview", body: "Track real-time WSS uplink status, Redis memory, ops/sec, latency waterfalls, and run Connection Doctor anytime." },
@@ -957,7 +1681,7 @@
       card.innerHTML =
         '<div class="flex justify-between items-center mb-10">' +
           '<strong style="font-size:14.5px;color:var(--brand)">' + s.title + "</strong>" +
-          '<button type="button" class="btn btn-ghost btn-xs" id="v5TourClose">✕</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" id="v5TourClose" aria-label="Close tour">✕</button>' +
         "</div>" +
         '<p class="muted" style="font-size:13px;line-height:1.55;">' + s.body + "</p>" +
         '<div class="tour-dots">' + TOUR_STEPS.map((_, i) => '<span class="' + (i <= idx ? "active" : "") + '"></span>').join("") + "</div>" +
@@ -976,9 +1700,8 @@
     render();
   }
 
-
   // --------------------------------------------------------------------------
-  // 14. RENDER CLOUD SERVER UI + 5-MIN PING-PONG MONITOR + 3-TAB LINK MODAL
+  // 17. RENDER CLOUD SERVER UI + 5-MIN PING-PONG MONITOR + 3-TAB LINK MODAL
   // --------------------------------------------------------------------------
   function isRenderNode(n) {
     return Boolean(n && (n.runtimeType === "render" || (n.profile && n.profile.platformType === "render") || (n.cloudMeta && n.cloudMeta.provider === "render")));
@@ -992,16 +1715,16 @@
       card.className = "card v5-render-card mb-14 hidden";
       card.innerHTML =
         '<div class="card-title">' +
-          '<span>☁️ Render Cloud Server <span id="v5RenderRegionBadge" class="badge b-cyan">CLOUD</span> <span id="v5RenderHealthBadge" class="badge b-green">HEALTHY</span></span>' +
+          '<span>Render Cloud Server <span id="v5RenderRegionBadge" class="badge b-cyan">CLOUD</span> <span id="v5RenderHealthBadge" class="badge b-green">HEALTHY</span></span>' +
           '<div class="flex gap-6 wrap">' +
-            '<button type="button" class="btn btn-cyan btn-xs" id="v5RenderPingNowBtn">⚡ Ping Pong Now</button>' +
-            '<button type="button" class="btn btn-ghost btn-xs" id="v5RenderOpenLogsBtn">📡 Full Live Logs</button>' +
+            '<button type="button" class="btn btn-cyan btn-xs" id="v5RenderPingNowBtn">Ping Pong Now</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="v5RenderOpenLogsBtn">Full Live Logs</button>' +
           "</div>" +
         "</div>" +
         '<div class="v5-render-grid">' +
           '<div class="stat-tile"><div class="kpi-sub">Container Max RAM</div><div class="stat-tile-v" id="v5RenderRam">-- / -- MB</div><div class="bar-bg" style="margin-top:8px;"><div class="bar-fill" id="v5RenderRamBar" style="width:0%"></div></div></div>' +
-          '<div class="stat-tile"><div class="kpi-sub">CPU & Load</div><div class="stat-tile-v" id="v5RenderCpu">--% · -- cores</div><div class="kpi-sub" id="v5RenderOs">Render Linux</div></div>' +
-          '<div class="stat-tile"><div class="kpi-sub">Server IP & Service</div><div class="stat-tile-v" style="font-size:15px;" id="v5RenderIp">--</div><div class="kpi-sub mono" id="v5RenderSvcId">--</div></div>' +
+          '<div class="stat-tile"><div class="kpi-sub">CPU &amp; Load</div><div class="stat-tile-v" id="v5RenderCpu">--% · -- cores</div><div class="kpi-sub" id="v5RenderOs">Render Linux</div></div>' +
+          '<div class="stat-tile"><div class="kpi-sub">Server IP &amp; Service</div><div class="stat-tile-v" style="font-size:15px;" id="v5RenderIp">--</div><div class="kpi-sub mono" id="v5RenderSvcId">--</div></div>' +
           '<div class="stat-tile"><div class="kpi-sub">5-Min Keep-Alive Pong</div><div class="stat-tile-v" style="font-size:15px;" id="v5RenderPongStat">Active (5m)</div><div class="kpi-sub mono" id="v5RenderPongSub">Waiting for ping...</div></div>' +
         "</div>" +
         '<div class="endpoint-row mb-10">' +
@@ -1028,7 +1751,7 @@
         } catch (err) {
           window.toast(err.message, { type: "error" });
         } finally {
-          btn.disabled = false; btn.textContent = "⚡ Ping Pong Now";
+          btn.disabled = false; btn.textContent = "Ping Pong Now";
         }
       });
 
@@ -1046,7 +1769,6 @@
     const isRen = isRenderNode(n);
     card.classList.toggle("hidden", !isRen);
 
-    // Hide Android-only Battery & GPS cards on Render server nodes
     const gpsCard = document.getElementById("dGpsCoords") ? document.getElementById("dGpsCoords").closest(".card") : null;
     const batCard = document.getElementById("dBatPct") ? document.getElementById("dBatPct").closest(".card") : null;
     if (gpsCard) gpsCard.classList.toggle("hidden", isRen);
@@ -1066,7 +1788,7 @@
     const usedMb = mem.usedMb != null ? mem.usedMb : 0;
     const pct = mem.usedPct != null ? mem.usedPct : Math.min(100, Math.round((usedMb / Math.max(1, maxMb)) * 100));
 
-    document.getElementById("v5RenderRegionBadge").textContent = "☁️ " + String(cm.region || prof.region || "RENDER").toUpperCase();
+    document.getElementById("v5RenderRegionBadge").textContent = String(cm.region || prof.region || "RENDER").toUpperCase();
     const hBadge = document.getElementById("v5RenderHealthBadge");
     hBadge.textContent = n.online ? "ONLINE · HEALTHY" : "OFFLINE / SLEEPING";
     hBadge.className = "badge " + (n.online ? "b-green" : "b-amber");
@@ -1094,7 +1816,6 @@
     }
   }
 
-  // Upgrade #linkGuideModal into 3-tab selector (Android Termux | PC | Render Cloud)
   function upgradeLinkGuideModal() {
     const modal = document.getElementById("linkGuideModal");
     if (!modal || document.getElementById("v5LinkTabs")) return;
@@ -1111,9 +1832,9 @@
     tabs.id = "v5LinkTabs";
     tabs.className = "v5-link-tabs";
     tabs.innerHTML =
-      '<button type="button" class="chip active" data-linktab="termux">📱 Android Termux</button>' +
-      '<button type="button" class="chip" data-linktab="pc">💻 Windows / Mac / Linux</button>' +
-      '<button type="button" class="chip" data-linktab="render">☁️ Render Cloud (Auto)</button>';
+      '<button type="button" class="chip active" data-linktab="termux">Android Termux</button>' +
+      '<button type="button" class="chip" data-linktab="pc">Windows / Mac / Linux</button>' +
+      '<button type="button" class="chip" data-linktab="render">Render Cloud (Auto)</button>';
 
     const pcWrap = document.createElement("div");
     pcWrap.id = "v5LinkTabPc";
@@ -1121,19 +1842,19 @@
     pcWrap.innerHTML =
       '<p class="muted mb-10" style="font-size:13px;line-height:1.5;">Run in PowerShell / Terminal on Windows, macOS, or Linux — auto-detects Native Redis, WSL, or Docker:</p>' +
       '<div class="code-box mb-10" id="v5PcCmd">npm install -g redrelay</div>' +
-      '<button type="button" class="btn btn-sm" data-action="copy-el" data-target="v5PcCmd">📋 Copy PC Install Command</button>';
+      '<button type="button" class="btn btn-sm" data-action="copy-el" data-target="v5PcCmd">Copy PC Install Command</button>';
 
     const renderWrap = document.createElement("div");
     renderWrap.id = "v5LinkTabRender";
     renderWrap.className = "hidden";
     renderWrap.innerHTML =
-      '<div class="alert alert-info" style="font-size:12.5px;">Zero Chrome & Zero manual approval! Render auto-pairs with your key, binds <strong>$PORT</strong>, exposes <strong>/_redrelay/ping</strong>, and Hub automatically pings it every <strong>5 minutes</strong>.</div>' +
+      '<div class="alert alert-info" style="font-size:12.5px;">Zero manual approval! Render auto-pairs with your key, binds <strong>$PORT</strong>, exposes <strong>/_redrelay/ping</strong>, and Hub automatically pings it every <strong>5 minutes</strong>.</div>' +
       '<div class="field">' +
         '<label>1. Create Service-Scoped Credential (Isolated Per Render Service)</label>' +
         '<div class="flex gap-8 mb-10 wrap">' +
           '<input id="v5ScopedSvcName" placeholder="Service name (e.g. render-redis-1)" style="flex:1;min-width:150px;" />' +
           '<input id="v5ScopedSvcId" placeholder="Optional srv-xxx lock" style="width:155px;" />' +
-          '<button type="button" class="btn btn-sm" id="v5GenCloudKeyBtn">🔑 Create Scoped Key</button>' +
+          '<button type="button" class="btn btn-sm" id="v5GenCloudKeyBtn">Create Scoped Key</button>' +
         "</div>" +
         '<div id="v5CloudKeyOut" class="code-box hidden mb-10" style="color:#10b981;font-weight:700;"></div>' +
         '<div id="v5ScopedCredsList" class="muted" style="font-size:12px;"></div>' +
@@ -1166,7 +1887,7 @@
         if (!list.length) { box.innerHTML = "No service-scoped credentials yet."; return; }
         box.innerHTML = list.map((c) =>
           '<div class="flex justify-between items-center gap-6" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;margin-bottom:5px;">' +
-            '<span class="mono"><strong>' + window.esc(c.serviceName) + '</strong> ' + window.esc(c.secretHint) + ' <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + window.esc(c.status) + "</span>" + (c.allowedServiceId ? (" · " + window.esc(c.allowedServiceId)) : "") + "</span>" +
+            '<span class="mono"><strong>' + window.esc(c.serviceName) + "</strong> " + window.esc(c.secretHint) + ' <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + window.esc(c.status) + "</span>" + (c.allowedServiceId ? (" · " + window.esc(c.allowedServiceId)) : "") + "</span>" +
             '<div class="flex gap-6">' +
               '<button type="button" class="btn btn-ghost btn-xs" data-cc-rot="' + window.esc(c.credId) + '">2-Phase Rotate</button>' +
               '<button type="button" class="btn btn-danger btn-xs" data-cc-rev="' + window.esc(c.credId) + '">Revoke</button>' +
@@ -1214,12 +1935,11 @@
       } catch (err) {
         window.toast(err.message, { type: "error" });
       } finally {
-        btn.disabled = false; btn.textContent = "🔑 Create Scoped Key";
+        btn.disabled = false; btn.textContent = "Create Scoped Key";
       }
     });
   }
 
-  // Hook into topbar/views refresh
   const prevV5Topbar = window.renderTopbarAndViews;
   if (typeof prevV5Topbar === "function") {
     window.renderTopbarAndViews = function v5TopbarWithRender() {
@@ -1229,18 +1949,16 @@
       if (isRenderNode(n)) {
         const et = document.getElementById("v5EdgeFlowTitle");
         const es = document.getElementById("v5EdgeFlowSub");
-        if (et) et.textContent = "☁️ " + n.nodeName + " (Render)";
+        if (et) et.textContent = n.nodeName + " (Render)";
         if (es) es.textContent = n.online ? "RENDER CLOUD · 5m Keep-Alive Active" : "Render Cloud — Offline / Waking";
       }
     };
   }
 
   upgradeLinkGuideModal();
-  setTimeout(renderRenderServerView, 600);
-
 
   // --------------------------------------------------------------------------
-  // 15. AUTO-FAILOVER, HUB SNAPSHOT MIRROR & INSTANT DEVICE MIGRATION UI
+  // 18. AUTO-FAILOVER, HUB SNAPSHOT MIRROR & INSTANT DEVICE MIGRATION UI
   // --------------------------------------------------------------------------
   function ensureFailoverCard() {
     const devTab = document.getElementById("tab-devices");
@@ -1250,18 +1968,18 @@
     card.className = "card mb-14";
     card.innerHTML =
       '<div class="card-title">' +
-        '<span>🔀 Auto-Failover, Live Key Mirror & Instant Device Migration <span id="v5DurClassBadge" class="badge b-cyan">--</span> <span id="v5FailoverStateBadge" class="badge b-green">PRIMARY</span></span>' +
+        '<span>Auto-Failover, Live Key Mirror &amp; Device Migration <span id="v5DurClassBadge" class="badge b-cyan">--</span> <span id="v5FailoverStateBadge" class="badge b-green">PRIMARY</span></span>' +
         '<div class="flex gap-6 wrap">' +
-          '<button type="button" class="btn btn-cyan btn-xs" id="v5SyncSnapBtn">📸 Sync Keys to Hub</button>' +
-          '<button type="button" class="btn btn-amber btn-xs hidden" id="v5FailbackBtn">↩️ Safe Failback</button>' +
+          '<button type="button" class="btn btn-cyan btn-xs" id="v5SyncSnapBtn">Sync Keys to Hub</button>' +
+          '<button type="button" class="btn btn-amber btn-xs hidden" id="v5FailbackBtn">Safe Failback</button>' +
         "</div>" +
       "</div>" +
-      '<div class="muted mb-10" style="font-size:12.5px;" id="v5FailoverInfo">If this device goes offline (recharge/battery/restart), Hub automatically routes existing REDRELAY_URI & jrt_ tokens + restores mirrored DB keys to an available online standby node.</div>' +
+      '<div class="muted mb-10" style="font-size:12.5px;" id="v5FailoverInfo">If this device goes offline, Hub automatically routes existing REDRELAY_URI &amp; jrt_ tokens and restores mirrored DB keys to an available online standby node.</div>' +
       '<div class="flex gap-8 wrap items-center mb-10">' +
         '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5AutoFoChk" checked /> Auto-Failover</label>' +
-        '<select id="v5StandbySelect" style="width:220px;"><option value="">Auto-pick healthiest online node</option></select>' +
+        '<select id="v5StandbySelect" style="width:230px;"><option value="">Auto-pick healthiest online node</option></select>' +
         '<label class="flex items-center gap-6" style="font-size:12px;cursor:pointer;"><input type="checkbox" id="v5PermMoveChk" /> Permanently move tokens</label>' +
-        '<button type="button" class="btn btn-sm" id="v5MigrateNowBtn">🔀 Failover / Migrate Now</button>' +
+        '<button type="button" class="btn btn-sm" id="v5MigrateNowBtn">Failover / Migrate Now</button>' +
         '<button type="button" class="btn btn-ghost btn-sm" id="v5SaveFoCfgBtn">Save Rule</button>' +
       "</div>" +
       '<div class="mono muted" style="font-size:11.5px;" id="v5SnapSummary">Snapshots: checking...</div>';
@@ -1269,6 +1987,8 @@
     const gridEl = document.getElementById("devicesGrid");
     if (gridEl && gridEl.nextSibling) devTab.insertBefore(card, gridEl.nextSibling);
     else devTab.appendChild(card);
+
+    enhanceSelect(card.querySelector("#v5StandbySelect"), { compact: true, icon: "devices", searchable: true, ariaLabel: "Standby Failover Node" });
 
     card.querySelector("#v5SyncSnapBtn").addEventListener("click", async () => {
       const btn = card.querySelector("#v5SyncSnapBtn");
@@ -1279,7 +1999,7 @@
         window.toast("Mirrored " + (s.totalKeys || 0) + " keys across " + (s.dbsCaptured || 0) + " DB(s) (AES-256-GCM)!", { type: "success" });
         refreshFailoverPanel();
       } catch (e) { window.toast(e.message, { type: "error" }); }
-      finally { btn.disabled = false; btn.textContent = "📸 Sync Keys to Hub"; }
+      finally { btn.disabled = false; btn.textContent = "Sync Keys to Hub"; }
     });
 
     card.querySelector("#v5SaveFoCfgBtn").addEventListener("click", async () => {
@@ -1378,6 +2098,7 @@
             '<option value="' + window.esc(s.nodeId) + '">' + (s.online ? "● " : "○ ") + window.esc(s.nodeName) + " (" + window.esc(s.runtimeType) + ")</option>"
           ).join("");
         if (prev) sel.value = prev;
+        syncAllCustomSelects();
       }
 
       const snaps = r.snapshots || [];
@@ -1391,18 +2112,8 @@
     } catch {}
   }
 
-  const origLoadDevicesGrid = window.renderDevicesGrid;
-  if (typeof origLoadDevicesGrid === "function") {
-    window.renderDevicesGrid = function v5DevicesWithFailover() {
-      origLoadDevicesGrid();
-      refreshFailoverPanel();
-    };
-  }
-  setTimeout(refreshFailoverPanel, 900);
-
-
   // --------------------------------------------------------------------------
-  // 16. GITHUB CLOUD ORCHESTRATOR + BRIDGE MONGODB + EMERGENCY BACKUP UI
+  // 19. GITHUB CLOUD ORCHESTRATOR + BRIDGE MONGODB + EMERGENCY BACKUP UI
   // --------------------------------------------------------------------------
   function ensureGithubControlCard() {
     const devTab = document.getElementById("tab-devices");
@@ -1413,17 +2124,17 @@
     card.className = "card v5-gh-card mb-14";
     card.innerHTML =
       '<div class="card-title">' +
-        '<span>🐙 GitHub Actions Cloud Orchestrator & Zero-Error Bridge <span id="v5GhConnBadge" class="badge b-amber">NOT CONNECTED</span></span>' +
+        '<span>GitHub Actions Cloud Orchestrator &amp; Zero-Error Bridge <span id="v5GhConnBadge" class="badge b-amber">NOT CONNECTED</span></span>' +
         '<div class="flex gap-6 wrap">' +
-          '<button type="button" class="btn btn-sm hidden" id="v5GhLaunchBtn">🚀 Launch GitHub Redis</button>' +
-          '<button type="button" class="btn btn-cyan btn-xs hidden" id="v5GhRotateBtn">🔄 Blue-Green Rotate</button>' +
+          '<button type="button" class="btn btn-sm hidden" id="v5GhLaunchBtn">Launch GitHub Redis</button>' +
+          '<button type="button" class="btn btn-cyan btn-xs hidden" id="v5GhRotateBtn">Blue-Green Rotate</button>' +
           '<button type="button" class="btn btn-danger btn-xs hidden" id="v5GhDiscBtn">Disconnect</button>' +
         "</div>" +
       "</div>" +
-      '<div class="v5-gh-warn">⚠️ <strong>Important Safety Note:</strong> Connect a <strong>NEW / dedicated GitHub account only</strong> (never your main personal/work GitHub account). Automated cloud runners on free accounts are experimental and could trigger GitHub restrictions or shadow-bans.</div>' +
+      '<div class="v5-gh-warn"><strong>Important Safety Note:</strong> Connect a <strong>NEW / dedicated GitHub account only</strong> (never your main personal/work GitHub account). Automated cloud runners on free accounts are experimental and could trigger GitHub restrictions or shadow-bans.</div>' +
       '<div id="v5GhConnectBox">' +
         '<div class="flex gap-8 wrap items-center mb-10">' +
-          '<button type="button" class="btn btn-sm" id="v5GhOauthBtn">🐙 Connect GitHub (OAuth)</button>' +
+          '<button type="button" class="btn btn-sm" id="v5GhOauthBtn">Connect GitHub (OAuth)</button>' +
           '<span class="muted" style="font-size:12px;">or paste a PAT (<code>repo</code> + <code>workflow</code> scope):</span>' +
         "</div>" +
         '<div class="flex gap-8 wrap mb-10">' +
@@ -1438,17 +2149,17 @@
           '<div class="field" style="margin-bottom:0;"><label>Random Rotation Window (Min – Max mins)</label><div class="flex gap-6"><input id="v5GhMinIn" type="number" min="15" max="300" value="45" /><input id="v5GhMaxIn" type="number" min="30" max="340" value="240" /></div></div>' +
         "</div>" +
         '<div class="field" style="margin-bottom:10px;">' +
-          '<label>Separate Bridge MongoDB URI (Holds live reads/writes/deletes during changeover gap so apps get ZERO errors) <span id="v5GhBridgeHint" class="mono muted"></span></label>' +
+          '<label>Separate Bridge MongoDB URI (Holds live reads/writes/deletes during changeover gap) <span id="v5GhBridgeHint" class="mono muted"></span></label>' +
           '<input id="v5GhBridgeUriIn" type="password" placeholder="mongodb+srv://user:pass@cluster.mongodb.net/redrelay_bridge (leave blank to keep saved)" />' +
         "</div>" +
         '<div class="flex gap-12 wrap items-center mb-10">' +
           '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhAutoRotChk" checked /> Auto Blue-Green Rotation (Random Time + Varied CI Commit)</label>' +
           '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhBridgeChk" /> Enable Zero-Error Bridge MongoDB</label>' +
-          '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhBackupChk" /> 🛡️ Use GitHub as Emergency Backup (when Termux/Render dies)</label>' +
+          '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhBackupChk" /> Use GitHub as Emergency Backup (when Termux/Render dies)</label>' +
         "</div>" +
         '<div class="flex justify-between items-center wrap gap-8">' +
           '<span class="mono muted" style="font-size:11.5px;" id="v5GhRunMeta">Ready to launch</span>' +
-          '<button type="button" class="btn btn-cyan btn-sm" id="v5GhSaveBtn">💾 Save GitHub & Bridge Settings</button>' +
+          '<button type="button" class="btn btn-cyan btn-sm" id="v5GhSaveBtn">Save GitHub &amp; Bridge Settings</button>' +
         "</div>" +
       "</div>";
 
@@ -1506,7 +2217,7 @@
         window.toast("GitHub & Bridge MongoDB settings saved!", { type: "success" });
         refreshGithubControlCard();
       } catch (e) { window.toast(e.message, { type: "error" }); }
-      finally { btn.disabled = false; btn.textContent = "💾 Save GitHub & Bridge Settings"; }
+      finally { btn.disabled = false; btn.textContent = "Save GitHub & Bridge Settings"; }
     });
 
     card.querySelector("#v5GhLaunchBtn").addEventListener("click", async () => {
@@ -1517,7 +2228,7 @@
         window.toast("Dispatched " + r.repo + " (slot " + r.slotId + ", " + r.runtimeMin + "m)! Connects in ~20s.", { type: "success", duration: 5000 });
         refreshGithubControlCard();
       } catch (e) { window.toast(e.message, { type: "error", duration: 5000 }); }
-      finally { btn.disabled = false; btn.textContent = "🚀 Launch GitHub Redis"; }
+      finally { btn.disabled = false; btn.textContent = "Launch GitHub Redis"; }
     });
 
     card.querySelector("#v5GhRotateBtn").addEventListener("click", async () => {
@@ -1528,7 +2239,7 @@
         window.toast("Blue-Green replacement started (" + r.profile + ", " + r.runtimeMin + "m)!", { type: "success", duration: 5000 });
         refreshGithubControlCard();
       } catch (e) { window.toast(e.message, { type: "error" }); }
-      finally { btn.disabled = false; btn.textContent = "🔄 Blue-Green Rotate"; }
+      finally { btn.disabled = false; btn.textContent = "Blue-Green Rotate"; }
     });
   }
 
@@ -1565,25 +2276,32 @@
     } catch {}
   }
 
-  // Show OAuth callback toast if redirected back from GitHub
   try {
     const qp = new URLSearchParams(location.search);
     if (qp.get("gh") === "connected") setTimeout(() => window.toast("GitHub account connected cleanly!", { type: "success" }), 800);
     if (qp.get("gh_err")) setTimeout(() => window.toast("GitHub OAuth error: " + qp.get("gh_err"), { type: "error" }), 800);
   } catch {}
 
-  const origDevGridGh = window.renderDevicesGrid;
-  if (typeof origDevGridGh === "function") {
-    window.renderDevicesGrid = function v5DevicesWithGithub() {
-      origDevGridGh();
+  const origDevGridFinal = window.renderDevicesGrid;
+  if (typeof origDevGridFinal === "function") {
+    window.renderDevicesGrid = function v5DevicesUnified() {
+      origDevGridFinal();
+      refreshFailoverPanel();
       refreshGithubControlCard();
     };
   }
-  setTimeout(refreshGithubControlCard, 1100);
 
-  // Initial sync after app boot
+  // Upgrade native selects and boot sync
+  enhanceAllPageSelects();
+  window.addEventListener("resize", positionActiveNavBar, { passive: true });
+
   setTimeout(() => {
     syncNavAndHeader((window.state && window.state.tab) || "overview", initParams.get("section") || null);
     refreshNotificationCenter();
-  }, 500);
+    renderRenderServerView();
+    refreshFailoverPanel();
+    refreshGithubControlCard();
+    enhanceAllPageSelects();
+    syncAllCustomSelects();
+  }, 450);
 })();

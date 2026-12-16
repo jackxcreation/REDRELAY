@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>REDRELAY — Central Hub Console V5</title>
+<title>REDRELAY — Central Hub Console</title>
 <link rel="stylesheet" href="/redrelay-v5.css" />
 </head>
 <body>
-<div id="hubWakeBanner" class="alert alert-info hidden" role="status" aria-live="polite" style="position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:260;max-width:520px;width:92%;box-shadow:0 12px 32px rgba(0,0,0,0.6);">⏳ Waking up RedRelay Central Hub (free tier cold start takes ~30–60s)... Please wait, your phone is NOT necessarily offline.</div>
+<div id="hubWakeBanner" class="alert alert-info hub-wake-banner hidden" role="status" aria-live="polite">⏳ Waking up RedRelay Central Hub (free tier cold start takes ~30–60s)... Please wait, your phone is NOT necessarily offline.</div>
 
 <!-- ==================== 1. AUTH VIEW (LOGIN / SIGNUP) ==================== -->
 <div id="authView" class="auth-wrap hidden">
@@ -15,10 +15,10 @@
     <div class="auth-head">
       <div class="redis-anim" style="width:64px;height:64px;margin:0 auto;">
         <svg viewBox="0 0 64 64" fill="none">
-          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#991b1b" stroke="#ff3b5c" stroke-width="1.5"/></g>
-          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#dc2626" stroke="#fb7185" stroke-width="1.5"/></g>
-          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff3b5c" stroke="#fecdd3" stroke-width="1.5"/>
-          <circle cx="32" cy="20" r="3.5" fill="#00e599"/></g>
+          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
+          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/>
+          <circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
         </svg>
       </div>
       <h1 id="authTitle">RedRelay Cloud Console</h1>
@@ -51,15 +51,15 @@
 </div>
 
 <!-- ==================== 2. DEVICE PAIRING APPROVAL POPUP MODAL ==================== -->
-<div id="pairView" class="modal-bg hidden" style="z-index:160;">
+<div id="pairView" class="modal-bg hidden" role="dialog" aria-modal="true" style="z-index:160;">
   <div class="modal" style="max-width:520px;border-color:var(--border-hi);">
     <div class="auth-head" style="margin-bottom:16px;">
       <div class="redis-anim" style="width:54px;height:54px;margin:0 auto;">
         <svg viewBox="0 0 64 64" fill="none">
-          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#991b1b" stroke="#ff3b5c" stroke-width="1.5"/></g>
-          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#dc2626" stroke="#fb7185" stroke-width="1.5"/></g>
-          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff3b5c" stroke="#fecdd3" stroke-width="1.5"/>
-          <circle cx="32" cy="20" r="3.5" fill="#00e599"/></g>
+          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
+          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/>
+          <circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
         </svg>
       </div>
       <h1 style="font-size:20px;margin-top:10px;" id="pairPopupHeading">New Edge Node Detected</h1>
@@ -67,7 +67,7 @@
     </div>
 
     <div id="pairMsg"></div>
-    <div id="pairSpecsBox" class="card mb-14" style="background:rgba(4,7,16,0.78);padding:13px;"></div>
+    <div id="pairSpecsBox" class="card mb-14" style="background:var(--bg-inset);padding:13px;"></div>
 
     <div class="field">
       <label>Device / Node Name</label>
@@ -92,15 +92,15 @@
     <div class="brand">
       <div class="redis-anim">
         <svg viewBox="0 0 64 64" fill="none">
-          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#991b1b" stroke="#ff3b5c" stroke-width="1.5"/></g>
-          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#dc2626" stroke="#fb7185" stroke-width="1.5"/></g>
-          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff3b5c" stroke="#fecdd3" stroke-width="1.5"/>
-          <circle cx="32" cy="20" r="3.5" fill="#00e599"/></g>
+          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
+          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/>
+          <circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
         </svg>
       </div>
       <div>
         <div class="brand-title">REDRELAY</div>
-        <div class="brand-sub">CENTRAL HUB V5</div>
+        <div class="brand-sub">CENTRAL HUB</div>
       </div>
     </div>
 
@@ -142,7 +142,7 @@
         <button type="button" class="btn btn-ghost btn-sm mobile-menu-btn" id="mobileMenuBtn">☰</button>
         <div>
           <h2 id="pageTitle">Overview &amp; Live Monitor</h2>
-          <div class="mono muted" id="pageSub" style="font-size:11.5px;">Select or link an Android Termux device</div>
+          <div class="mono topbar-sub" id="pageSub">Select or link an Android Termux device</div>
         </div>
       </div>
       <div class="topbar-right">
@@ -177,26 +177,26 @@
 
     <!-- ==================== TAB 1: OVERVIEW (EXACT v6.0 PRO MAX) ==================== -->
     <section id="tab-overview">
-      <div class="grid grid-4 mb-14">
-        <div class="card">
+      <div class="kpi-strip mb-14" aria-label="Primary Redis Metrics">
+        <div class="kpi-cell">
           <div class="card-title">Redis Memory <span id="memPctBadge" class="badge b-green">0%</span></div>
           <div class="kpi" id="kpiMem">--</div>
           <div class="kpi-sub" id="kpiMemSub">Max: -- | Peak: --</div>
           <div class="bar-bg"><div class="bar-fill" id="memBar" style="width:0%"></div></div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">Throughput &amp; Latency</div>
           <div class="kpi" id="kpiOps">0 ops/s</div>
           <div class="kpi-sub" id="kpiLat">Avg: 0ms | Cmds: 0</div>
           <div class="kpi-sub" id="kpiTrafficSplit">Writes: 0 | Reads: 0 | Pipe: 0</div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">Cache Hit Rate</div>
           <div class="kpi" id="kpiHit">100%</div>
           <div class="kpi-sub" id="kpiHitSub">Hits: 0 | Misses: 0</div>
           <div class="bar-bg"><div class="bar-fill" id="hitBar" style="width:100%"></div></div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">Keys &amp; Active DBs</div>
           <div class="kpi" id="kpiKeys">0</div>
           <div class="kpi-sub" id="kpiDbsSub">Active DBs: 0/32 | Clients: 0</div>
@@ -207,11 +207,11 @@
       <div class="grid grid-2 mb-14">
         <div class="card">
           <div class="card-title">Real-Time Throughput (Ops/sec) <span class="badge b-cyan" id="opsPeakBadge">LIVE</span></div>
-          <canvas id="opsChart" class="chart"></canvas>
+          <div class="chart-wrap"><canvas id="opsChart" class="chart" aria-label="Real-Time Throughput Chart"></canvas><div class="chart-tooltip" id="opsChartTip"></div><div class="chart-legend" id="opsChartLeg"></div></div>
         </div>
         <div class="card">
           <div class="card-title">Redis Memory Footprint (MB) <span class="badge b-purple" id="memChartBadge">LIVE</span></div>
-          <canvas id="memChart" class="chart"></canvas>
+          <div class="chart-wrap"><canvas id="memChart" class="chart" aria-label="Redis Memory Footprint Chart"></canvas><div class="chart-tooltip" id="memChartTip"></div><div class="chart-legend" id="memChartLeg"></div></div>
         </div>
       </div>
 
@@ -228,7 +228,7 @@
             <div class="kpi-sub" style="margin:0;">Single .env Connection URI &amp; Permanent Endpoints</div>
             <button type="button" class="btn btn-xs" id="quickGenUriBtn">⚡ Generate REDRELAY_URI</button>
           </div>
-          <div class="endpoint-row" style="border-color:var(--border-hi);">
+          <div class="endpoint-row primary">
             <span class="badge b-green">REDRELAY_URI</span>
             <span class="endpoint-val" id="epUri">Loading...</span>
             <button type="button" class="btn btn-cyan btn-xs" data-action="copy-el" data-target="epUri">Copy</button>
@@ -304,23 +304,23 @@
 
     <!-- ==================== TAB 1B: LATENCY & PERFORMANCE CENTER ==================== -->
     <section id="tab-perf" class="hidden">
-      <div class="grid grid-4 mb-14">
-        <div class="card">
-          <div class="card-title">Hub &lt;-&gt; Phone RTT <span id="pConnState" class="badge b-cyan">--</span></div>
+      <div class="kpi-strip mb-14" aria-label="Performance Telemetry Metrics">
+        <div class="kpi-cell">
+          <div class="card-title">Hub &lt;-&gt; Node RTT <span id="pConnState" class="badge b-cyan">--</span></div>
           <div class="kpi" id="pRttP50">Unmeasured</div>
           <div class="kpi-sub" id="pRttSub">P95: -- | P99: -- | Max: --</div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">GET / SET P50 RTT</div>
           <div class="kpi" style="font-size:21px;" id="pGetSet">-- / --</div>
           <div class="kpi-sub" id="pGetSetSub">GET P95: -- | SET P95: --</div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">Local Redis / Agent Proc</div>
           <div class="kpi" style="font-size:21px;" id="pRedisAgent">-- / --</div>
           <div class="kpi-sub" id="pQueueSub">Relay Queue Depth: 0 | Samples: 0</div>
         </div>
-        <div class="card">
+        <div class="kpi-cell">
           <div class="card-title">Reliability &amp; Errors</div>
           <div class="kpi" id="pErrRate">0%</div>
           <div class="kpi-sub" id="pErrDetail">Timeouts: 0% | Disconn: 0 | Backpress: 0</div>
@@ -330,7 +330,7 @@
       <div class="grid grid-2 mb-14">
         <div class="card">
           <div class="card-title">Hub-Agent P50 vs P95 RTT History (ms) <span class="badge b-green">REAL SAMPLES ONLY</span></div>
-          <canvas id="perfRttChart" class="chart"></canvas>
+          <div class="chart-wrap"><canvas id="perfRttChart" class="chart" aria-label="Hub-Agent RTT History Chart"></canvas><div class="chart-tooltip" id="perfRttChartTip"></div><div class="chart-legend" id="perfRttChartLeg"></div></div>
         </div>
         <div class="card">
           <div class="card-title">Remote Hub &lt;-&gt; Phone RTT Probe <span class="badge b-cyan">REMOTE NETWORK TEST</span></div>
@@ -541,7 +541,7 @@
         </div>
       </div>
 
-      <div class="grid grid-2">
+      <div class="browser-split">
         <div class="card">
           <div class="card-title">
             <span>Matched Keys <span id="keyCountBadge" class="badge b-cyan">0</span></span>
@@ -645,24 +645,24 @@
 
     <!-- ==================== TAB 6: LOGS, ERRORS & MONGODB RECORDS ==================== -->
     <section id="tab-logs" class="hidden">
-      <div class="grid grid-4 mb-14" id="mongoStatsBar">
-        <div class="card" style="padding:14px;">
-          <div class="card-title" style="margin-bottom:4px;">MongoDB Users &amp; Sessions</div>
+      <div class="kpi-strip mb-14" id="mongoStatsBar" aria-label="MongoDB Persistence Overview">
+        <div class="kpi-cell">
+          <div class="card-title" style="margin-bottom:6px;">MongoDB Users &amp; Sessions</div>
           <div class="kpi" style="font-size:22px;" id="mdbSessions">--</div>
           <div class="kpi-sub" id="mdbUserMeta">Last login: --</div>
         </div>
-        <div class="card" style="padding:14px;">
-          <div class="card-title" style="margin-bottom:4px;">Stored DBs &amp; Tokens</div>
+        <div class="kpi-cell">
+          <div class="card-title" style="margin-bottom:6px;">Stored DBs &amp; Tokens</div>
           <div class="kpi" style="font-size:22px;" id="mdbDbsToks">--</div>
           <div class="kpi-sub" id="mdbConfigsSub">Saved Configs: 0</div>
         </div>
-        <div class="card" style="padding:14px;">
-          <div class="card-title" style="margin-bottom:4px;">MongoDB Activity Logs</div>
+        <div class="kpi-cell">
+          <div class="card-title" style="margin-bottom:6px;">MongoDB Activity Logs</div>
           <div class="kpi" style="font-size:22px;color:var(--cyan);" id="mdbAuditCount">0</div>
           <div class="kpi-sub">90-day indexed audit trail</div>
         </div>
-        <div class="card" style="padding:14px;">
-          <div class="card-title" style="margin-bottom:4px;">MongoDB Error Logs</div>
+        <div class="kpi-cell">
+          <div class="card-title" style="margin-bottom:6px;">MongoDB Error Logs</div>
           <div class="kpi" style="font-size:22px;color:var(--red);" id="mdbErrCount">0</div>
           <div class="kpi-sub">30-day persisted error tracker</div>
         </div>
@@ -838,7 +838,7 @@
 
 <!-- ==================== MODALS ==================== -->
 <!-- Link New Phone Guide Modal -->
-<div id="linkGuideModal" class="modal-bg hidden">
+<div id="linkGuideModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3>Link a New Android Phone</h3>
@@ -859,7 +859,7 @@
 </div>
 
 <!-- Configure DB Modal -->
-<div id="newDbModal" class="modal-bg hidden">
+<div id="newDbModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3 id="newDbModalTitle">Configure Database</h3>
@@ -886,7 +886,7 @@
 </div>
 
 <!-- New / Import jrt_ Token Modal -->
-<div id="newTokenModal" class="modal-bg hidden">
+<div id="newTokenModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3>Create or Import Scoped jrt_ Token</h3>
@@ -907,7 +907,7 @@
 </div>
 
 <!-- One-Time Unified REDRELAY_URI Reveal Modal -->
-<div id="revealTokenModal" class="modal-bg hidden">
+<div id="revealTokenModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal modal-lg">
     <div class="modal-head">
       <h3>⚡ Your Single .env REDRELAY_URI (Shown Once)</h3>
@@ -948,7 +948,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Connect Snippets Modal -->
-<div id="connectModal" class="modal-bg hidden">
+<div id="connectModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal modal-lg">
     <div class="modal-head">
       <h3 id="connModalTitle">Connect to DB</h3>
@@ -971,7 +971,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- DB Memory Analyzer Modal -->
-<div id="analyzeModal" class="modal-bg hidden">
+<div id="analyzeModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal modal-lg">
     <div class="modal-head">
       <h3 id="analyzeModalTitle">DB Memory Analyzer</h3>
@@ -982,7 +982,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Import JSON Modal -->
-<div id="importModal" class="modal-bg hidden">
+<div id="importModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3 id="importModalTitle">Import JSON into DB</h3>
@@ -998,7 +998,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Add New Key Modal -->
-<div id="newKeyModal" class="modal-bg hidden">
+<div id="newKeyModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3>Add New Key</h3>
@@ -1024,7 +1024,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Rename / Clone Key Modal -->
-<div id="keyActionModal" class="modal-bg hidden">
+<div id="keyActionModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
       <h3 id="kamTitle">Key Action</h3>
@@ -1039,7 +1039,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Custom Safe Confirm Modal (Zero window.confirm!) -->
-<div id="confirmModal" class="modal-bg hidden">
+<div id="confirmModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal" style="max-width:430px;">
     <div class="modal-head">
       <h3 id="cfmTitle">Confirm Action</h3>
@@ -1058,7 +1058,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
 </div>
 
 <!-- Command Palette Modal (Ctrl+K) -->
-<div id="cmdkModal" class="modal-bg hidden">
+<div id="cmdkModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal" style="max-width:500px;padding:16px;">
     <input id="cmdkInput" placeholder="Jump to tab, device, DB, or action..." autocomplete="off" style="margin-bottom:10px;" />
     <div id="cmdkList" style="max-height:300px;overflow-y:auto;"></div>
@@ -1544,7 +1544,14 @@ function startSse() {
       } catch {}
     });
     es.addEventListener("alert", (ev) => {
-      try { const a = JSON.parse(ev.data); if (a && a.title) toast(a.title + ": " + (a.message || ""), a.severity === "critical"); } catch {}
+      try {
+        const a = JSON.parse(ev.data);
+        if (a && a.title) {
+          toast(a.message || a.title, a.severity === "critical"
+            ? { type: "critical", title: a.title, duration: 0, action: { label: "Open Alerts", onClick: () => switchTab("alerts") } }
+            : { type: "warning", title: a.title, duration: 5500 });
+        }
+      } catch {}
     });
     es.addEventListener("failover_event", (ev) => {
       try {
@@ -2615,10 +2622,15 @@ $("clearAuditBtn").addEventListener("click", async () => {
 });
 
 $("downloadLogsBtn").addEventListener("click", () => {
-  const blob = new Blob([$("logsViewerBox").textContent], { type: "text/plain" });
+  const src = state.logSource || "db";
+  let payload = $("logsViewerBox").textContent;
+  let ext = "log", mime = "text/plain";
+  if (src === "db") { payload = JSON.stringify(state.dbLogsCache || [], null, 2); ext = "json"; mime = "application/json"; }
+  else if (src === "errors") { payload = JSON.stringify(state.dbErrorsCache || [], null, 2); ext = "json"; mime = "application/json"; }
+  const blob = new Blob([payload], { type: mime });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "redrelay-audit-" + Date.now() + ".log";
+  a.download = "redrelay-" + src + "-" + Date.now() + "." + ext;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
@@ -2966,7 +2978,7 @@ async function loadAlertsCenter() {
 
     const list = r.alerts || [];
     $("alertsListBox").innerHTML = list.length ? list.map((a) =>
-      '<div style="padding:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-radius:10px;margin-bottom:8px;">' +
+      '<div class="alert-item ' + (a.severity === "critical" ? "sev-critical" : "sev-warn") + '">' +
         '<div class="flex justify-between items-center gap-6 wrap">' +
           '<span><span class="badge ' + (a.severity === "critical" ? "b-red" : "b-amber") + '">' + esc(a.severity.toUpperCase()) + '</span> <strong>' + esc(a.title) + '</strong> <span class="badge b-cyan">' + esc(a.status) + " ×" + a.occurrences + "</span></span>" +
           '<div class="flex gap-6">' +
@@ -3313,10 +3325,10 @@ function renderOnboardingChecklist() {
   const hasToken = (state.tokens && state.tokens.length > 0) || Boolean(active && active.activeAppConnections > 0);
   const hasTraffic = Boolean(active && active.latency && active.latency.totalRequests > 0);
   const steps = [
-    { done: hasNode, title: "1. Link Android Phone or PC", desc: hasNode ? ("Linked: " + active.nodeName) : "Run: npm install -g redrelay", btn: hasNode ? null : { label: "Guide", fn: "openModal('linkGuideModal')" } },
+    { done: hasNode, title: "1. Link Android Phone or PC", desc: hasNode ? ("Linked: " + active.nodeName) : "Run: npm install -g redrelay", btn: hasNode ? null : { label: "Guide", act: "link" } },
     { done: isOnline, title: "2. Edge Node Online (WSS Uplink)", desc: isOnline ? "Live & Connected" : "Start agent: redrelay start", btn: null },
-    { done: hasToken, title: "3. Generate Single REDRELAY_URI", desc: "Create a scoped token for .env", btn: hasToken ? null : { label: "+ Create URI", fn: "$('quickGenUriBtn').click()" } },
-    { done: hasTraffic, title: "4. Verify Live Redis Traffic", desc: hasTraffic ? (active.latency.totalRequests + " commands relayed") : "Run Connection Doctor or send a command", btn: hasTraffic ? null : { label: "Run Doctor", fn: "$('runDoctorBtn').click()" } }
+    { done: hasToken, title: "3. Generate Single REDRELAY_URI", desc: "Create a scoped token for .env", btn: hasToken ? null : { label: "+ Create URI", act: "uri" } },
+    { done: hasTraffic, title: "4. Verify Live Redis Traffic", desc: hasTraffic ? (active.latency.totalRequests + " commands relayed") : "Run Connection Doctor or send a command", btn: hasTraffic ? null : { label: "Run Doctor", act: "doctor" } }
   ];
   const doneCount = steps.filter((s) => s.done).length;
   if (doneCount === 4) { card.classList.add("hidden"); return; }
@@ -3324,8 +3336,8 @@ function renderOnboardingChecklist() {
   $("onbPctBadge").textContent = doneCount + "/4";
   $("onbStepsList").innerHTML = steps.map((s) =>
     '<div class="step-item ' + (s.done ? "done" : "") + '">' +
-      '<div><strong>' + (s.done ? "✅ " : "○ ") + esc(s.title) + '</strong><div class="muted" style="font-size:12px;">' + esc(s.desc) + "</div></div>" +
-      (s.btn ? '<button type="button" class="btn btn-cyan btn-xs" onclick="' + s.btn.fn + '">' + esc(s.btn.label) + "</button>" : '<span class="badge ' + (s.done ? "b-green" : "b-amber") + '">' + (s.done ? "DONE" : "NEXT") + "</span>") +
+      '<div><strong>' + (s.done ? "✓ " : "○ ") + esc(s.title) + '</strong><div class="muted" style="font-size:12px;">' + esc(s.desc) + "</div></div>" +
+      (s.btn ? '<button type="button" class="btn btn-cyan btn-xs" data-onb-act="' + esc(s.btn.act) + '">' + esc(s.btn.label) + "</button>" : '<span class="badge ' + (s.done ? "b-green" : "b-amber") + '">' + (s.done ? "DONE" : "NEXT") + "</span>") +
     "</div>"
   ).join("");
 }
