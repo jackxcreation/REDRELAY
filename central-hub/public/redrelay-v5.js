@@ -976,6 +976,611 @@
     render();
   }
 
+
+  // --------------------------------------------------------------------------
+  // 14. RENDER CLOUD SERVER UI + 5-MIN PING-PONG MONITOR + 3-TAB LINK MODAL
+  // --------------------------------------------------------------------------
+  function isRenderNode(n) {
+    return Boolean(n && (n.runtimeType === "render" || (n.profile && n.profile.platformType === "render") || (n.cloudMeta && n.cloudMeta.provider === "render")));
+  }
+
+  function ensureRenderServerCards() {
+    const devTab = document.getElementById("tab-devices");
+    if (devTab && !document.getElementById("v5RenderServerCard")) {
+      const card = document.createElement("div");
+      card.id = "v5RenderServerCard";
+      card.className = "card v5-render-card mb-14 hidden";
+      card.innerHTML =
+        '<div class="card-title">' +
+          '<span>☁️ Render Cloud Server <span id="v5RenderRegionBadge" class="badge b-cyan">CLOUD</span> <span id="v5RenderHealthBadge" class="badge b-green">HEALTHY</span></span>' +
+          '<div class="flex gap-6 wrap">' +
+            '<button type="button" class="btn btn-cyan btn-xs" id="v5RenderPingNowBtn">⚡ Ping Pong Now</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="v5RenderOpenLogsBtn">📡 Full Live Logs</button>' +
+          "</div>" +
+        "</div>" +
+        '<div class="v5-render-grid">' +
+          '<div class="stat-tile"><div class="kpi-sub">Container Max RAM</div><div class="stat-tile-v" id="v5RenderRam">-- / -- MB</div><div class="bar-bg" style="margin-top:8px;"><div class="bar-fill" id="v5RenderRamBar" style="width:0%"></div></div></div>' +
+          '<div class="stat-tile"><div class="kpi-sub">CPU & Load</div><div class="stat-tile-v" id="v5RenderCpu">--% · -- cores</div><div class="kpi-sub" id="v5RenderOs">Render Linux</div></div>' +
+          '<div class="stat-tile"><div class="kpi-sub">Server IP & Service</div><div class="stat-tile-v" style="font-size:15px;" id="v5RenderIp">--</div><div class="kpi-sub mono" id="v5RenderSvcId">--</div></div>' +
+          '<div class="stat-tile"><div class="kpi-sub">5-Min Keep-Alive Pong</div><div class="stat-tile-v" style="font-size:15px;" id="v5RenderPongStat">Active (5m)</div><div class="kpi-sub mono" id="v5RenderPongSub">Waiting for ping...</div></div>' +
+        "</div>" +
+        '<div class="endpoint-row mb-10">' +
+          '<span class="badge b-cyan">PING URL</span>' +
+          '<span class="endpoint-val" id="v5RenderPingUrl">--</span>' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="v5RenderPingUrl">Copy</button>' +
+        "</div>" +
+        '<div class="card-title" style="margin-bottom:6px;"><span>Live Render Server Logs</span><span class="badge b-purple" id="v5RenderLogCount">SSE</span></div>' +
+        '<div id="v5RenderLogsPreview" class="v5-render-logbox">Waiting for live Render server logs...</div>';
+
+      const gridEl = document.getElementById("devicesGrid");
+      if (gridEl && gridEl.nextSibling) devTab.insertBefore(card, gridEl.nextSibling);
+      else devTab.appendChild(card);
+
+      card.querySelector("#v5RenderPingNowBtn").addEventListener("click", async () => {
+        const btn = card.querySelector("#v5RenderPingNowBtn");
+        if (!window.state || !window.state.activeNodeId) return;
+        btn.disabled = true; btn.textContent = "Pinging...";
+        try {
+          const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/cloud-ping", { method: "POST" });
+          const p = r.ping || {};
+          window.toast(p.ok ? ("Pong OK in " + p.latencyMs + "ms!") : ("Ping returned: " + (p.error || p.statusCode)), { type: p.ok ? "success" : "warning" });
+          renderRenderServerView();
+        } catch (err) {
+          window.toast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false; btn.textContent = "⚡ Ping Pong Now";
+        }
+      });
+
+      card.querySelector("#v5RenderOpenLogsBtn").addEventListener("click", () => {
+        navigateToTab("logs", null, true);
+      });
+    }
+  }
+
+  function renderRenderServerView() {
+    ensureRenderServerCards();
+    const card = document.getElementById("v5RenderServerCard");
+    if (!card || typeof window.getActiveNode !== "function") return;
+    const n = window.getActiveNode();
+    const isRen = isRenderNode(n);
+    card.classList.toggle("hidden", !isRen);
+
+    // Hide Android-only Battery & GPS cards on Render server nodes
+    const gpsCard = document.getElementById("dGpsCoords") ? document.getElementById("dGpsCoords").closest(".card") : null;
+    const batCard = document.getElementById("dBatPct") ? document.getElementById("dBatPct").closest(".card") : null;
+    if (gpsCard) gpsCard.classList.toggle("hidden", isRen);
+    if (batCard) batCard.classList.toggle("hidden", isRen);
+
+    if (!isRen) return;
+
+    const hw = n.telemetry || {};
+    const mem = hw.memory || {};
+    const cpu = hw.cpu || {};
+    const net = hw.network || {};
+    const prof = n.profile || {};
+    const cm = n.cloudMeta || {};
+    const lp = cm.livePing || {};
+
+    const maxMb = mem.totalMb || prof.totalRamMb || 512;
+    const usedMb = mem.usedMb != null ? mem.usedMb : 0;
+    const pct = mem.usedPct != null ? mem.usedPct : Math.min(100, Math.round((usedMb / Math.max(1, maxMb)) * 100));
+
+    document.getElementById("v5RenderRegionBadge").textContent = "☁️ " + String(cm.region || prof.region || "RENDER").toUpperCase();
+    const hBadge = document.getElementById("v5RenderHealthBadge");
+    hBadge.textContent = n.online ? "ONLINE · HEALTHY" : "OFFLINE / SLEEPING";
+    hBadge.className = "badge " + (n.online ? "b-green" : "b-amber");
+
+    document.getElementById("v5RenderRam").textContent = usedMb + " / " + maxMb + " MB (" + pct + "%)";
+    document.getElementById("v5RenderRamBar").style.width = Math.min(100, pct) + "%";
+    document.getElementById("v5RenderCpu").textContent = (cpu.usagePct != null ? cpu.usagePct + "%" : "--") + " · " + (cpu.cores || prof.cpuCores || "?") + " cores";
+    document.getElementById("v5RenderOs").textContent = (prof.osLabel || "Render Linux") + " · Node " + (prof.nodeVersion || "");
+    document.getElementById("v5RenderIp").textContent = cm.ip || net.ipAddress || prof.publicIp || "Hidden";
+    document.getElementById("v5RenderSvcId").textContent = (cm.serviceId || prof.serviceId || n.deviceId) + " · " + (cm.serviceName || n.nodeName);
+
+    const lastOk = lp.lastPingOk !== undefined ? lp.lastPingOk : cm.lastPingOk;
+    const lastMs = lp.lastPingMs !== undefined ? lp.lastPingMs : cm.lastPingMs;
+    const lastAt = lp.lastPingAt || cm.lastPingAt;
+    const pCount = lp.pingCount || cm.pingCount || 0;
+    document.getElementById("v5RenderPongStat").textContent = lastOk === true ? ("PONG · " + lastMs + "ms") : (lastOk === false ? "PING FAILED" : "AUTO EVERY 5m");
+    document.getElementById("v5RenderPongSub").textContent = lastAt ? ("#" + pCount + " · Last " + new Date(lastAt).toLocaleTimeString()) : "Hub pings /_redrelay/ping every 5m";
+    document.getElementById("v5RenderPingUrl").textContent = cm.keepAliveUrl || (cm.externalUrl ? cm.externalUrl + "/_redrelay/ping" : "Set RENDER_EXTERNAL_URL on Render");
+
+    const logsBox = document.getElementById("v5RenderLogsPreview");
+    if (logsBox && window.state && Array.isArray(window.state.logLines)) {
+      logsBox.textContent = window.state.logLines.length
+        ? window.state.logLines.slice(0, 12).join("\n")
+        : "Connected to Render node. Live SSE command & ping-pong logs will appear here.";
+    }
+  }
+
+  // Upgrade #linkGuideModal into 3-tab selector (Android Termux | PC | Render Cloud)
+  function upgradeLinkGuideModal() {
+    const modal = document.getElementById("linkGuideModal");
+    if (!modal || document.getElementById("v5LinkTabs")) return;
+    const inner = modal.querySelector(".modal");
+    const head = modal.querySelector(".modal-head");
+    if (!inner || !head) return;
+
+    const existingNodes = Array.from(inner.children).filter((el) => el !== head);
+    const termuxWrap = document.createElement("div");
+    termuxWrap.id = "v5LinkTabTermux";
+    existingNodes.forEach((el) => termuxWrap.appendChild(el));
+
+    const tabs = document.createElement("div");
+    tabs.id = "v5LinkTabs";
+    tabs.className = "v5-link-tabs";
+    tabs.innerHTML =
+      '<button type="button" class="chip active" data-linktab="termux">📱 Android Termux</button>' +
+      '<button type="button" class="chip" data-linktab="pc">💻 Windows / Mac / Linux</button>' +
+      '<button type="button" class="chip" data-linktab="render">☁️ Render Cloud (Auto)</button>';
+
+    const pcWrap = document.createElement("div");
+    pcWrap.id = "v5LinkTabPc";
+    pcWrap.className = "hidden";
+    pcWrap.innerHTML =
+      '<p class="muted mb-10" style="font-size:13px;line-height:1.5;">Run in PowerShell / Terminal on Windows, macOS, or Linux — auto-detects Native Redis, WSL, or Docker:</p>' +
+      '<div class="code-box mb-10" id="v5PcCmd">npm install -g redrelay</div>' +
+      '<button type="button" class="btn btn-sm" data-action="copy-el" data-target="v5PcCmd">📋 Copy PC Install Command</button>';
+
+    const renderWrap = document.createElement("div");
+    renderWrap.id = "v5LinkTabRender";
+    renderWrap.className = "hidden";
+    renderWrap.innerHTML =
+      '<div class="alert alert-info" style="font-size:12.5px;">Zero Chrome & Zero manual approval! Render auto-pairs with your key, binds <strong>$PORT</strong>, exposes <strong>/_redrelay/ping</strong>, and Hub automatically pings it every <strong>5 minutes</strong>.</div>' +
+      '<div class="field">' +
+        '<label>1. Create Service-Scoped Credential (Isolated Per Render Service)</label>' +
+        '<div class="flex gap-8 mb-10 wrap">' +
+          '<input id="v5ScopedSvcName" placeholder="Service name (e.g. render-redis-1)" style="flex:1;min-width:150px;" />' +
+          '<input id="v5ScopedSvcId" placeholder="Optional srv-xxx lock" style="width:155px;" />' +
+          '<button type="button" class="btn btn-sm" id="v5GenCloudKeyBtn">🔑 Create Scoped Key</button>' +
+        "</div>" +
+        '<div id="v5CloudKeyOut" class="code-box hidden mb-10" style="color:#10b981;font-weight:700;"></div>' +
+        '<div id="v5ScopedCredsList" class="muted" style="font-size:12px;"></div>' +
+      "</div>" +
+      '<div class="field"><label>2. Render Build Command</label><div class="endpoint-row"><span class="endpoint-val" id="v5RenBuildCmd">npm install redrelay</span><button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="v5RenBuildCmd">Copy</button></div></div>' +
+      '<div class="field" style="margin-bottom:0;"><label>3. Render Start Command</label><div class="endpoint-row" style="margin-bottom:0;"><span class="endpoint-val" id="v5RenStartCmd">npx redrelay start</span><button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="v5RenStartCmd">Copy</button></div></div>';
+
+    inner.appendChild(tabs);
+    inner.appendChild(termuxWrap);
+    inner.appendChild(pcWrap);
+    inner.appendChild(renderWrap);
+
+    tabs.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-linktab]");
+      if (!btn) return;
+      const t = btn.getAttribute("data-linktab");
+      tabs.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
+      termuxWrap.classList.toggle("hidden", t !== "termux");
+      pcWrap.classList.toggle("hidden", t !== "pc");
+      renderWrap.classList.toggle("hidden", t !== "render");
+      if (t === "render") refreshScopedCloudCreds();
+    });
+
+    async function refreshScopedCloudCreds() {
+      const box = document.getElementById("v5ScopedCredsList");
+      if (!box) return;
+      try {
+        const r = await window.api("/api/cloud/credentials");
+        const list = r.credentials || [];
+        if (!list.length) { box.innerHTML = "No service-scoped credentials yet."; return; }
+        box.innerHTML = list.map((c) =>
+          '<div class="flex justify-between items-center gap-6" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;margin-bottom:5px;">' +
+            '<span class="mono"><strong>' + window.esc(c.serviceName) + '</strong> ' + window.esc(c.secretHint) + ' <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + window.esc(c.status) + "</span>" + (c.allowedServiceId ? (" · " + window.esc(c.allowedServiceId)) : "") + "</span>" +
+            '<div class="flex gap-6">' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-cc-rot="' + window.esc(c.credId) + '">2-Phase Rotate</button>' +
+              '<button type="button" class="btn btn-danger btn-xs" data-cc-rev="' + window.esc(c.credId) + '">Revoke</button>' +
+            "</div>" +
+          "</div>"
+        ).join("");
+      } catch {}
+    }
+
+    renderWrap.addEventListener("click", async (e) => {
+      const rot = e.target.closest("[data-cc-rot]");
+      const rev = e.target.closest("[data-cc-rev]");
+      if (rot) {
+        try {
+          const r = await window.api("/api/cloud/credentials/" + encodeURIComponent(rot.getAttribute("data-cc-rot")) + "/rotate", { method: "POST" });
+          const out = document.getElementById("v5CloudKeyOut");
+          out.textContent = r.envLine + "  (Old key stays valid until Render restarts with this new key)";
+          out.classList.remove("hidden");
+          await window.copyText(r.envLine);
+          window.toast("2-phase rotation started & new key copied!", { type: "success" });
+          refreshScopedCloudCreds();
+        } catch (err) { window.toast(err.message, { type: "error" }); }
+      } else if (rev) {
+        try {
+          await window.api("/api/cloud/credentials/" + encodeURIComponent(rev.getAttribute("data-cc-rev")), { method: "DELETE" });
+          window.toast("Cloud credential revoked!", { type: "warning" });
+          refreshScopedCloudCreds();
+        } catch (err) { window.toast(err.message, { type: "error" }); }
+      }
+    });
+
+    renderWrap.querySelector("#v5GenCloudKeyBtn").addEventListener("click", async () => {
+      const btn = renderWrap.querySelector("#v5GenCloudKeyBtn");
+      btn.disabled = true; btn.textContent = "Creating...";
+      try {
+        const serviceName = (document.getElementById("v5ScopedSvcName").value || "render-redis-node").trim();
+        const allowedServiceId = (document.getElementById("v5ScopedSvcId").value || "").trim();
+        const r = await window.api("/api/cloud/credentials", { method: "POST", body: { provider: "render", serviceName, allowedServiceId } });
+        const out = document.getElementById("v5CloudKeyOut");
+        out.textContent = r.envLine;
+        out.classList.remove("hidden");
+        await window.copyText(r.envLine);
+        window.toast("Service-scoped REDRELAY_CLOUD_KEY created & copied!", { type: "success" });
+        refreshScopedCloudCreds();
+      } catch (err) {
+        window.toast(err.message, { type: "error" });
+      } finally {
+        btn.disabled = false; btn.textContent = "🔑 Create Scoped Key";
+      }
+    });
+  }
+
+  // Hook into topbar/views refresh
+  const prevV5Topbar = window.renderTopbarAndViews;
+  if (typeof prevV5Topbar === "function") {
+    window.renderTopbarAndViews = function v5TopbarWithRender() {
+      prevV5Topbar();
+      renderRenderServerView();
+      const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
+      if (isRenderNode(n)) {
+        const et = document.getElementById("v5EdgeFlowTitle");
+        const es = document.getElementById("v5EdgeFlowSub");
+        if (et) et.textContent = "☁️ " + n.nodeName + " (Render)";
+        if (es) es.textContent = n.online ? "RENDER CLOUD · 5m Keep-Alive Active" : "Render Cloud — Offline / Waking";
+      }
+    };
+  }
+
+  upgradeLinkGuideModal();
+  setTimeout(renderRenderServerView, 600);
+
+
+  // --------------------------------------------------------------------------
+  // 15. AUTO-FAILOVER, HUB SNAPSHOT MIRROR & INSTANT DEVICE MIGRATION UI
+  // --------------------------------------------------------------------------
+  function ensureFailoverCard() {
+    const devTab = document.getElementById("tab-devices");
+    if (!devTab || document.getElementById("v5FailoverCard")) return;
+    const card = document.createElement("div");
+    card.id = "v5FailoverCard";
+    card.className = "card mb-14";
+    card.innerHTML =
+      '<div class="card-title">' +
+        '<span>🔀 Auto-Failover, Live Key Mirror & Instant Device Migration <span id="v5DurClassBadge" class="badge b-cyan">--</span> <span id="v5FailoverStateBadge" class="badge b-green">PRIMARY</span></span>' +
+        '<div class="flex gap-6 wrap">' +
+          '<button type="button" class="btn btn-cyan btn-xs" id="v5SyncSnapBtn">📸 Sync Keys to Hub</button>' +
+          '<button type="button" class="btn btn-amber btn-xs hidden" id="v5FailbackBtn">↩️ Safe Failback</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="muted mb-10" style="font-size:12.5px;" id="v5FailoverInfo">If this device goes offline (recharge/battery/restart), Hub automatically routes existing REDRELAY_URI & jrt_ tokens + restores mirrored DB keys to an available online standby node.</div>' +
+      '<div class="flex gap-8 wrap items-center mb-10">' +
+        '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5AutoFoChk" checked /> Auto-Failover</label>' +
+        '<select id="v5StandbySelect" style="width:220px;"><option value="">Auto-pick healthiest online node</option></select>' +
+        '<label class="flex items-center gap-6" style="font-size:12px;cursor:pointer;"><input type="checkbox" id="v5PermMoveChk" /> Permanently move tokens</label>' +
+        '<button type="button" class="btn btn-sm" id="v5MigrateNowBtn">🔀 Failover / Migrate Now</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="v5SaveFoCfgBtn">Save Rule</button>' +
+      "</div>" +
+      '<div class="mono muted" style="font-size:11.5px;" id="v5SnapSummary">Snapshots: checking...</div>';
+
+    const gridEl = document.getElementById("devicesGrid");
+    if (gridEl && gridEl.nextSibling) devTab.insertBefore(card, gridEl.nextSibling);
+    else devTab.appendChild(card);
+
+    card.querySelector("#v5SyncSnapBtn").addEventListener("click", async () => {
+      const btn = card.querySelector("#v5SyncSnapBtn");
+      btn.disabled = true; btn.textContent = "Syncing...";
+      try {
+        const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/sync-snapshot", { method: "POST" });
+        const s = r.snapshot || {};
+        window.toast("Mirrored " + (s.totalKeys || 0) + " keys across " + (s.dbsCaptured || 0) + " DB(s) (AES-256-GCM)!", { type: "success" });
+        refreshFailoverPanel();
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+      finally { btn.disabled = false; btn.textContent = "📸 Sync Keys to Hub"; }
+    });
+
+    card.querySelector("#v5SaveFoCfgBtn").addEventListener("click", async () => {
+      try {
+        const sel = card.querySelector("#v5StandbySelect").value;
+        await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/failover/config", {
+          method: "POST",
+          body: { enabled: card.querySelector("#v5AutoFoChk").checked, preferredBackupNodeIds: sel ? [sel] : [] }
+        });
+        window.toast("Auto-Failover policy saved!", { type: "success" });
+        refreshFailoverPanel();
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+    });
+
+    card.querySelector("#v5MigrateNowBtn").addEventListener("click", () => {
+      const targetId = card.querySelector("#v5StandbySelect").value || null;
+      const perm = card.querySelector("#v5PermMoveChk").checked;
+      window.askConfirm({
+        title: perm ? "Permanently Move All DBs, Keys & Tokens?" : "Activate Instant Failover?",
+        message: perm
+          ? "Exports/restores all DB keys + DB names and permanently re-points all jrt_ tokens to the chosen standby node."
+          : "Exports/restores all DB keys + DB names to the standby node and transparently routes existing REDRELAY_URI traffic with zero .env changes.",
+        btnText: perm ? "Move Permanently" : "Switch Now",
+        variant: "primary",
+        onConfirm: async () => {
+          try {
+            const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/failover/switch", {
+              method: "POST",
+              body: { targetNodeId: targetId, migrateTokensPermanently: perm, reason: "console_click" }
+            });
+            const m = r.migration || {};
+            window.toast("Migrated to " + m.targetNodeName + " (" + m.dbsRestored + " DBs, " + m.keysRestored + " keys)!", { type: "success" });
+            if (typeof window.loadNodes === "function") await window.loadNodes(window.state.activeNodeId);
+            refreshFailoverPanel();
+          } catch (e) { window.toast(e.message, { type: "error" }); }
+        }
+      });
+    });
+
+    card.querySelector("#v5FailbackBtn").addEventListener("click", () => {
+      window.askConfirm({
+        title: "Safe Failback to Primary Device?",
+        message: "Hub will first sync fresh keys from the standby node back into your primary device before switching traffic back (zero split-brain).",
+        btnText: "Sync & Failback",
+        variant: "primary",
+        onConfirm: async () => {
+          try {
+            const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/failover/failback", {
+              method: "POST",
+              body: { syncBackData: true }
+            });
+            const f = r.failback || {};
+            window.toast("Failback complete! Synced " + (f.syncedKeys || 0) + " keys back to " + f.primaryNodeName, { type: "success" });
+            if (typeof window.loadNodes === "function") await window.loadNodes(window.state.activeNodeId);
+            refreshFailoverPanel();
+          } catch (e) { window.toast(e.message, { type: "error" }); }
+        }
+      });
+    });
+  }
+
+  async function refreshFailoverPanel() {
+    ensureFailoverCard();
+    if (!window.state || !window.state.activeNodeId) return;
+    try {
+      const r = await window.api("/api/nodes/" + encodeURIComponent(window.state.activeNodeId) + "/failover");
+      const dur = r.durabilityClass || "persistent_disk";
+      const durBadge = document.getElementById("v5DurClassBadge");
+      if (durBadge) {
+        durBadge.textContent = dur.toUpperCase().replace(/_/g, " ");
+        durBadge.className = "badge " + (dur === "ephemeral" ? "b-amber" : "b-green");
+      }
+      const fo = r.failover || {};
+      const route = r.activeRoute;
+      const stBadge = document.getElementById("v5FailoverStateBadge");
+      const fbBtn = document.getElementById("v5FailbackBtn");
+      if (stBadge) {
+        if (route && route.targetNodeId) {
+          stBadge.textContent = "FAILOVER -> " + route.targetNodeId;
+          stBadge.className = "badge b-amber";
+          if (fbBtn) fbBtn.classList.remove("hidden");
+        } else {
+          stBadge.textContent = fo.enabled ? "AUTO-FAILOVER READY" : "MANUAL ONLY";
+          stBadge.className = "badge " + (fo.enabled ? "b-green" : "b-purple");
+          if (fbBtn) fbBtn.classList.add("hidden");
+        }
+      }
+      const chk = document.getElementById("v5AutoFoChk");
+      if (chk) chk.checked = Boolean(fo.enabled);
+
+      const sel = document.getElementById("v5StandbySelect");
+      if (sel) {
+        const prev = sel.value || (fo.preferredBackupNodeIds && fo.preferredBackupNodeIds[0]) || "";
+        sel.innerHTML = '<option value="">Auto-pick healthiest online node</option>' +
+          (r.standbys || []).map((s) =>
+            '<option value="' + window.esc(s.nodeId) + '">' + (s.online ? "● " : "○ ") + window.esc(s.nodeName) + " (" + window.esc(s.runtimeType) + ")</option>"
+          ).join("");
+        if (prev) sel.value = prev;
+      }
+
+      const snaps = r.snapshots || [];
+      const totalKeys = snaps.reduce((a, b) => a + (b.keyCount || 0), 0);
+      const sumEl = document.getElementById("v5SnapSummary");
+      if (sumEl) {
+        sumEl.textContent = snaps.length
+          ? ("Encrypted Hub Mirror: " + snaps.length + " DB(s), " + totalKeys + " keys · Last sync: " + (fo.lastSnapshotAt ? new Date(fo.lastSnapshotAt).toLocaleString() : "ready"))
+          : "No encrypted Hub snapshot yet — click 'Sync Keys to Hub' so failover can restore your keys immediately.";
+      }
+    } catch {}
+  }
+
+  const origLoadDevicesGrid = window.renderDevicesGrid;
+  if (typeof origLoadDevicesGrid === "function") {
+    window.renderDevicesGrid = function v5DevicesWithFailover() {
+      origLoadDevicesGrid();
+      refreshFailoverPanel();
+    };
+  }
+  setTimeout(refreshFailoverPanel, 900);
+
+
+  // --------------------------------------------------------------------------
+  // 16. GITHUB CLOUD ORCHESTRATOR + BRIDGE MONGODB + EMERGENCY BACKUP UI
+  // --------------------------------------------------------------------------
+  function ensureGithubControlCard() {
+    const devTab = document.getElementById("tab-devices");
+    if (!devTab || document.getElementById("v5GithubControlCard")) return;
+
+    const card = document.createElement("div");
+    card.id = "v5GithubControlCard";
+    card.className = "card v5-gh-card mb-14";
+    card.innerHTML =
+      '<div class="card-title">' +
+        '<span>🐙 GitHub Actions Cloud Orchestrator & Zero-Error Bridge <span id="v5GhConnBadge" class="badge b-amber">NOT CONNECTED</span></span>' +
+        '<div class="flex gap-6 wrap">' +
+          '<button type="button" class="btn btn-sm hidden" id="v5GhLaunchBtn">🚀 Launch GitHub Redis</button>' +
+          '<button type="button" class="btn btn-cyan btn-xs hidden" id="v5GhRotateBtn">🔄 Blue-Green Rotate</button>' +
+          '<button type="button" class="btn btn-danger btn-xs hidden" id="v5GhDiscBtn">Disconnect</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="v5-gh-warn">⚠️ <strong>Important Safety Note:</strong> Connect a <strong>NEW / dedicated GitHub account only</strong> (never your main personal/work GitHub account). Automated cloud runners on free accounts are experimental and could trigger GitHub restrictions or shadow-bans.</div>' +
+      '<div id="v5GhConnectBox">' +
+        '<div class="flex gap-8 wrap items-center mb-10">' +
+          '<button type="button" class="btn btn-sm" id="v5GhOauthBtn">🐙 Connect GitHub (OAuth)</button>' +
+          '<span class="muted" style="font-size:12px;">or paste a PAT (<code>repo</code> + <code>workflow</code> scope):</span>' +
+        "</div>" +
+        '<div class="flex gap-8 wrap mb-10">' +
+          '<input id="v5GhPatInput" type="password" placeholder="ghp_xxxxxxxxxxxx (Optional PAT fallback)" style="flex:1;min-width:220px;" />' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="v5GhPatBtn">Connect with PAT</button>' +
+        "</div>" +
+        '<div class="mono muted" style="font-size:11px;" id="v5GhCallbackHint">OAuth Callback URL: --</div>' +
+      "</div>" +
+      '<div id="v5GhSettingsBox" class="hidden">' +
+        '<div class="grid grid-2" style="gap:10px;margin-bottom:10px;">' +
+          '<div class="field" style="margin-bottom:0;"><label>Runner Private Repo Name</label><input id="v5GhRepoIn" placeholder="redrelay-cloud-runner" /></div>' +
+          '<div class="field" style="margin-bottom:0;"><label>Random Rotation Window (Min – Max mins)</label><div class="flex gap-6"><input id="v5GhMinIn" type="number" min="15" max="300" value="45" /><input id="v5GhMaxIn" type="number" min="30" max="340" value="240" /></div></div>' +
+        "</div>" +
+        '<div class="field" style="margin-bottom:10px;">' +
+          '<label>Separate Bridge MongoDB URI (Holds live reads/writes/deletes during changeover gap so apps get ZERO errors) <span id="v5GhBridgeHint" class="mono muted"></span></label>' +
+          '<input id="v5GhBridgeUriIn" type="password" placeholder="mongodb+srv://user:pass@cluster.mongodb.net/redrelay_bridge (leave blank to keep saved)" />' +
+        "</div>" +
+        '<div class="flex gap-12 wrap items-center mb-10">' +
+          '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhAutoRotChk" checked /> Auto Blue-Green Rotation (Random Time + Varied CI Commit)</label>' +
+          '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhBridgeChk" /> Enable Zero-Error Bridge MongoDB</label>' +
+          '<label class="flex items-center gap-6" style="font-size:12.5px;cursor:pointer;"><input type="checkbox" id="v5GhBackupChk" /> 🛡️ Use GitHub as Emergency Backup (when Termux/Render dies)</label>' +
+        "</div>" +
+        '<div class="flex justify-between items-center wrap gap-8">' +
+          '<span class="mono muted" style="font-size:11.5px;" id="v5GhRunMeta">Ready to launch</span>' +
+          '<button type="button" class="btn btn-cyan btn-sm" id="v5GhSaveBtn">💾 Save GitHub & Bridge Settings</button>' +
+        "</div>" +
+      "</div>";
+
+    const foCard = document.getElementById("v5FailoverCard");
+    if (foCard && foCard.nextSibling) devTab.insertBefore(card, foCard.nextSibling);
+    else devTab.appendChild(card);
+
+    card.querySelector("#v5GhOauthBtn").addEventListener("click", async () => {
+      try {
+        const r = await window.api("/api/github/oauth/start");
+        if (r.authorizeUrl) location.assign(r.authorizeUrl);
+      } catch (e) { window.toast(e.message, { type: "error", duration: 5000 }); }
+    });
+
+    card.querySelector("#v5GhPatBtn").addEventListener("click", async () => {
+      const tok = card.querySelector("#v5GhPatInput").value.trim();
+      if (!tok) return window.toast("Paste your GitHub Personal Access Token first", { type: "warning" });
+      try {
+        const r = await window.api("/api/github/connect-pat", { method: "POST", body: { token: tok } });
+        card.querySelector("#v5GhPatInput").value = "";
+        window.toast("Connected GitHub @" + r.username + "!", { type: "success" });
+        refreshGithubControlCard();
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+    });
+
+    card.querySelector("#v5GhDiscBtn").addEventListener("click", () => {
+      window.askConfirm({
+        title: "Disconnect GitHub Account?",
+        message: "Removes the encrypted GitHub OAuth/PAT token from Central Hub and disables emergency GitHub backup.",
+        btnText: "Disconnect",
+        onConfirm: async () => {
+          try { await window.api("/api/github/disconnect", { method: "POST" }); window.toast("GitHub disconnected", { type: "warning" }); refreshGithubControlCard(); }
+          catch (e) { window.toast(e.message, { type: "error" }); }
+        }
+      });
+    });
+
+    card.querySelector("#v5GhSaveBtn").addEventListener("click", async () => {
+      const btn = card.querySelector("#v5GhSaveBtn");
+      btn.disabled = true; btn.textContent = "Verifying & Saving...";
+      try {
+        await window.api("/api/github/settings", {
+          method: "POST",
+          body: {
+            repoName: card.querySelector("#v5GhRepoIn").value.trim(),
+            minRuntimeMin: Number(card.querySelector("#v5GhMinIn").value || 45),
+            maxRuntimeMin: Number(card.querySelector("#v5GhMaxIn").value || 240),
+            autoRotate: card.querySelector("#v5GhAutoRotChk").checked,
+            bridgeEnabled: card.querySelector("#v5GhBridgeChk").checked,
+            useAsBackup: card.querySelector("#v5GhBackupChk").checked,
+            bridgeMongoUri: card.querySelector("#v5GhBridgeUriIn").value.trim()
+          }
+        });
+        card.querySelector("#v5GhBridgeUriIn").value = "";
+        window.toast("GitHub & Bridge MongoDB settings saved!", { type: "success" });
+        refreshGithubControlCard();
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+      finally { btn.disabled = false; btn.textContent = "💾 Save GitHub & Bridge Settings"; }
+    });
+
+    card.querySelector("#v5GhLaunchBtn").addEventListener("click", async () => {
+      const btn = card.querySelector("#v5GhLaunchBtn");
+      btn.disabled = true; btn.textContent = "Launching...";
+      try {
+        const r = await window.api("/api/github/launch", { method: "POST", body: {} });
+        window.toast("Dispatched " + r.repo + " (slot " + r.slotId + ", " + r.runtimeMin + "m)! Connects in ~20s.", { type: "success", duration: 5000 });
+        refreshGithubControlCard();
+      } catch (e) { window.toast(e.message, { type: "error", duration: 5000 }); }
+      finally { btn.disabled = false; btn.textContent = "🚀 Launch GitHub Redis"; }
+    });
+
+    card.querySelector("#v5GhRotateBtn").addEventListener("click", async () => {
+      const btn = card.querySelector("#v5GhRotateBtn");
+      btn.disabled = true; btn.textContent = "Rotating...";
+      try {
+        const r = await window.api("/api/github/rotate", { method: "POST", body: { nodeId: window.state ? window.state.activeNodeId : "" } });
+        window.toast("Blue-Green replacement started (" + r.profile + ", " + r.runtimeMin + "m)!", { type: "success", duration: 5000 });
+        refreshGithubControlCard();
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+      finally { btn.disabled = false; btn.textContent = "🔄 Blue-Green Rotate"; }
+    });
+  }
+
+  async function refreshGithubControlCard() {
+    ensureGithubControlCard();
+    try {
+      const r = await window.api("/api/github/status");
+      const g = r.github || {};
+      const badge = document.getElementById("v5GhConnBadge");
+      if (badge) {
+        badge.textContent = g.connected ? ("@" + g.username + " (" + (g.authMethod || "oauth").toUpperCase() + ")") : "NOT CONNECTED";
+        badge.className = "badge " + (g.connected ? "b-green" : "b-amber");
+      }
+      const cbHint = document.getElementById("v5GhCallbackHint");
+      if (cbHint) cbHint.textContent = "OAuth Callback URL: " + (r.callbackUrl || "") + (r.oauthConfigured ? " (OAuth Ready)" : " (Set GITHUB_CLIENT_ID & SECRET on Hub, or use PAT)");
+
+      ["v5GhLaunchBtn", "v5GhRotateBtn", "v5GhDiscBtn", "v5GhSettingsBox"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle("hidden", !g.connected);
+      });
+      const cBox = document.getElementById("v5GhConnectBox");
+      if (cBox) cBox.classList.toggle("hidden", Boolean(g.connected));
+
+      if (g.connected) {
+        document.getElementById("v5GhRepoIn").value = g.repoName || "redrelay-cloud-runner";
+        document.getElementById("v5GhMinIn").value = g.minRuntimeMin || 45;
+        document.getElementById("v5GhMaxIn").value = g.maxRuntimeMin || 240;
+        document.getElementById("v5GhAutoRotChk").checked = g.autoRotate !== false;
+        document.getElementById("v5GhBridgeChk").checked = Boolean(g.bridgeEnabled);
+        document.getElementById("v5GhBackupChk").checked = Boolean(g.useAsBackup);
+        document.getElementById("v5GhBridgeHint").textContent = g.hasBridgeMongoUri ? ("Saved: " + g.bridgeMongoHint) : "Not configured";
+        document.getElementById("v5GhRunMeta").textContent = "Repo: " + g.repoOwner + "/" + g.repoName + " · Slot: " + g.activeSlot + " · Rotations: " + (g.rotationCount || 0) + (g.lastLaunchedAt ? (" · Last: " + new Date(g.lastLaunchedAt).toLocaleTimeString()) : "");
+      }
+    } catch {}
+  }
+
+  // Show OAuth callback toast if redirected back from GitHub
+  try {
+    const qp = new URLSearchParams(location.search);
+    if (qp.get("gh") === "connected") setTimeout(() => window.toast("GitHub account connected cleanly!", { type: "success" }), 800);
+    if (qp.get("gh_err")) setTimeout(() => window.toast("GitHub OAuth error: " + qp.get("gh_err"), { type: "error" }), 800);
+  } catch {}
+
+  const origDevGridGh = window.renderDevicesGrid;
+  if (typeof origDevGridGh === "function") {
+    window.renderDevicesGrid = function v5DevicesWithGithub() {
+      origDevGridGh();
+      refreshGithubControlCard();
+    };
+  }
+  setTimeout(refreshGithubControlCard, 1100);
+
   // Initial sync after app boot
   setTimeout(() => {
     syncNavAndHeader((window.state && window.state.tab) || "overview", initParams.get("section") || null);

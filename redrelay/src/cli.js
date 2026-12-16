@@ -12,6 +12,8 @@ const { RedisManager } = require("./redis-manager");
 const { runFullSetup, runBrowserPairing, launchDetachedDaemon } = require("./setup");
 const { detectTermuxSource, checkCompanionAppInstalled } = require("./termux-env");
 const { detectPlatform, detectRedisBackend, getPcStartupPath, removePcAutostart } = require("./platform");
+const renderPlatform = require("./platforms/render");
+const githubPlatform = require("./platforms/github");
 
 const C = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", c: "\x1b[36m", m: "\x1b[35m", b: "\x1b[1m", n: "\x1b[0m" };
 const fmtBytes = (b) => { const n = Number(b || 0); return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(2) + " MB" : (n / 1073741824).toFixed(2) + " GB"; };
@@ -214,8 +216,8 @@ async function runCli(argv) {
   const cmd = argv[0] || "help", rest = argv.slice(1);
   const hubIdx = rest.indexOf("--hub"), hubArg = hubIdx >= 0 ? rest[hubIdx + 1] : null;
   switch (cmd) {
-    case "setup": return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear"), forceNonFdroid: rest.includes("--force") });
-    case "start": { const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
+    case "setup": if (githubPlatform.isGithubEnv()) { console.log("GitHub Actions detected — run: npx redrelay start"); return; } if (renderPlatform.isRenderEnv()) return renderPlatform.prepareBuild(); return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear"), forceNonFdroid: rest.includes("--force") });
+    case "start": { if (githubPlatform.isGithubEnv()) return githubPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); if (renderPlatform.isRenderEnv()) return renderPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
     case "stop": return stopDaemon();
     case "restart": stopDaemon(); console.log(C.g + "Restarted (PID: " + launchDetachedDaemon() + ")." + C.n); return;
     case "status": return showStatus();

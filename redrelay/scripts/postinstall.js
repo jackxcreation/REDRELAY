@@ -4,6 +4,7 @@
 const fs = require("fs");
 const path = require("path");
 const { detectPlatform } = require("../src/platform");
+const { isRenderEnv, prepareBuild } = require("../src/platforms/render");
 
 function shouldAutoRunSetup(env, fsCheck, platformOverride) {
   const e = env || process.env;
@@ -16,6 +17,10 @@ function shouldAutoRunSetup(env, fsCheck, platformOverride) {
   const isLocalDevRepo = exists(path.join(__dirname, "..", "tests")) && e.npm_config_global !== "true";
   if (isLocalDevRepo) {
     return { run: false, mode: null, reason: "local_dev_repo" };
+  }
+
+  if (isRenderEnv(e)) {
+    return { run: true, mode: "render", osFamily: "linux", reason: "render_cloud_build" };
   }
 
   const plat = detectPlatform({ env: e, platform: platformOverride || process.platform, existsSync: exists });
@@ -36,14 +41,23 @@ if (require.main === module) {
     process.exit(0);
   }
 
-  const { runFullSetup } = require("../src/setup");
-  runFullSetup({ fromPostinstall: true, noClear: true })
+  if (decision.mode === "render") {
+    prepareBuild()
+      .then(() => process.exit(0))
+      .catch((err) => {
+        console.error("\n[RedRelay Render Build Warning]", err && err.message ? err.message : err);
+        process.exit(0);
+      });
+  } else {
+    const { runFullSetup } = require("../src/setup");
+    runFullSetup({ fromPostinstall: true, noClear: true })
     .then(() => process.exit(0))
     .catch((err) => {
       console.error("\n[RedRelay Auto-Setup Warning]", err && err.message ? err.message : err);
       console.error("You can re-run setup anytime with: redrelay setup\n");
       process.exit(0);
     });
+  }
 }
 
 module.exports = { shouldAutoRunSetup };

@@ -6,23 +6,26 @@ const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert } = require("./models");
+const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot } = require("./models");
 const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
-  sha256, hmacTokenHash, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
+  sha256, hmacTokenHash, getCandidateTokenHashes, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
   verifyDummyPasswordAsync, hasSufficientEntropy, maskSecretHint, assertSafeWebhookUrl,
   assertEncryptionConfig, encryptSecret, decryptSecret, generatePairCode,
   getBaseUrl, parseCookies, extractClientIp
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig } = require("./alerts");
+const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine } = require("./failover");
+const { attachGithubRoutes, initGithubOrchestrator } = require("./github-orchestrator");
 const {
   activeNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute,
+  validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
 const PORT = Number(process.env.PORT || 3000);
@@ -376,7 +379,7 @@ app.post("/api/agent/unlink", async (req, res) => {
     if (!nodeId || !nodeSecret || !deviceId) return res.status(401).json({ ok: false, error: "Unauthorized" });
     const nodeDoc = await Node.findOne({ nodeId }).lean();
     if (!nodeDoc || nodeDoc.deviceId !== deviceId || !safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash)) return res.status(401).json({ ok: false, error: "Invalid node credentials" });
-    disconnectNode(nodeId, 4401, "Unlinked by device CLI"); revokeNodeClientSessions(nodeId, "Node unlinked");
+    unregisterCloudKeepAlive(nodeId); disconnectNode(nodeId, 4401, "Unlinked by device CLI"); revokeNodeClientSessions(nodeId, "Node unlinked");
     await Promise.all([Node.deleteOne({ nodeId }), DatabaseRecord.deleteMany({ nodeId }), ApiToken.deleteMany({ nodeId }), SystemConfig.deleteMany({ nodeId }), Alert.deleteMany({ nodeId })]);
     recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId, category: "DEVICE", action: "device_unlinked_cli", level: "warn", actor: "agent", ip: extractClientIp(req), message: "Edge node unlinked from CLI (" + nodeId + ")" });
     invalidateAuthCache(); res.json({ ok: true, unlinked: true });
@@ -392,6 +395,185 @@ async function loadOwnedNode(req, res, next) {
   } catch (err) { safeError(res, err); }
 }
 
+// 3B. RENDER CLOUD HEADLESS AUTO-PAIRING & KEEP-ALIVE ENDPOINTS
+app.get("/api/cloud/key", requireAuth, async (req, res) => {
+  try {
+    const u = await User.findById(req.user._id).lean();
+    res.json({
+      ok: true,
+      hasKey: Boolean(u && u.cloudBootstrapKeyHash),
+      hint: (u && u.cloudBootstrapKeyHint) || "",
+      hubUrl: getBaseUrl(req)
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/cloud/key", requireAuth, async (req, res) => {
+  try {
+    const rawKey = "rrk_" + randomHex(24);
+    const hash = hmacTokenHash(rawKey);
+    const hint = maskSecretHint(rawKey);
+    await User.updateOne({ _id: req.user._id }, { $set: { cloudBootstrapKeyHash: hash, cloudBootstrapKeyHint: hint } });
+    recordAuditLog({
+      ownerId: req.user._id, category: "TOKEN", action: "cloud_key_generated",
+      level: "info", actor: req.user.username, ip: extractClientIp(req),
+      correlationId: req.correlationId, message: "Generated/rotated Render REDRELAY_CLOUD_KEY (" + hint + ")"
+    });
+    res.json({
+      ok: true,
+      cloudKey: rawKey,
+      hint,
+      envLine: "REDRELAY_CLOUD_KEY=" + rawKey,
+      hubUrl: getBaseUrl(req)
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/cloud/bootstrap", async (req, res) => {
+  try {
+    const ip = extractClientIp(req);
+    if (hitRateLimit("cloud_boot:" + ip, 20, 10 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Too many cloud bootstrap attempts." });
+    }
+    const cloudKey = String(req.body.cloudKey || "").trim();
+    const provider = String(req.body.provider || "render").trim().toLowerCase();
+    const serviceId = String(req.body.serviceId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    if (!cloudKey || cloudKey.length < 20) return res.status(401).json({ ok: false, error: "Valid REDRELAY_CLOUD_KEY required" });
+    if (provider !== "render" && provider !== "github") return res.status(400).json({ ok: false, error: "Unsupported cloud provider: " + provider });
+    if (!serviceId || serviceId.length < 4) return res.status(400).json({ ok: false, error: "Valid Render serviceId required" });
+
+    const candidates = getCandidateTokenHashes(cloudKey);
+    let user = null, scopedCred = null;
+    scopedCred = await CloudCredential.findOne({ status: { $in: ["active", "rotating"] }, $or: [{ secretHash: { $in: candidates } }, { pendingSecretHash: { $in: candidates } }] });
+    if (scopedCred) {
+      if (scopedCred.expiresAt && scopedCred.expiresAt <= new Date()) return res.status(401).json({ ok: false, error: "Scoped cloud credential has expired" });
+      if (scopedCred.provider && scopedCred.provider !== provider) return res.status(403).json({ ok: false, error: "Credential not authorized for provider: " + provider });
+      if (scopedCred.allowedServiceId && scopedCred.allowedServiceId !== serviceId) return res.status(403).json({ ok: false, error: "Credential is locked to a different serviceId" });
+      // Commit 2-phase rotation atomically once agent authenticates with the new pending credential
+      if (scopedCred.pendingSecretHash && candidates.includes(scopedCred.pendingSecretHash)) {
+        scopedCred.secretHash = scopedCred.pendingSecretHash;
+        scopedCred.secretHint = scopedCred.pendingSecretHint || scopedCred.secretHint;
+        scopedCred.pendingSecretHash = null; scopedCred.pendingSecretHint = "";
+        scopedCred.generation = (scopedCred.generation || 1) + 1; scopedCred.status = "active";
+      }
+      if (!scopedCred.allowedServiceId) scopedCred.allowedServiceId = serviceId;
+      scopedCred.lastUsedAt = new Date();
+      await scopedCred.save();
+      user = await User.findById(scopedCred.ownerId).lean();
+    } else {
+      user = await User.findOne({ cloudBootstrapKeyHash: { $in: candidates } }).lean();
+    }
+    if (!user) return res.status(401).json({ ok: false, error: "Invalid or revoked REDRELAY_CLOUD_KEY" });
+
+    const deviceId = (provider === "github" ? "gh_" : "render_") + serviceId;
+    const nodeName = String(req.body.serviceName || ((provider === "github" ? "GH-" : "Render-") + serviceId.slice(-6))).trim().slice(0, 48);
+    const safeProfile = req.body.profile && typeof req.body.profile === "object" && Buffer.byteLength(JSON.stringify(req.body.profile), "utf8") <= 12288 ? req.body.profile : {};
+    const safeTel = req.body.initialTelemetry && typeof req.body.initialTelemetry === "object" && Buffer.byteLength(JSON.stringify(req.body.initialTelemetry), "utf8") <= 24576 ? req.body.initialTelemetry : null;
+
+    let safeKeepAliveUrl = "";
+    if (req.body.keepAliveUrl) {
+      try { safeKeepAliveUrl = await validateRenderKeepAliveUrl(req.body.keepAliveUrl); } catch {}
+    }
+
+    const cloudMeta = {
+      provider,
+      repo: String(req.body.repo || "").slice(0, 100),
+      workflow: String(req.body.workflow || "").slice(0, 80),
+      runId: String(req.body.runId || "").slice(0, 48),
+      runUrl: String(req.body.runUrl || "").slice(0, 220),
+      slotId: String(req.body.slotId || "").slice(0, 24),
+      maxRuntimeMin: Number(req.body.maxRuntimeMin || 0),
+      endsAt: req.body.endsAt || null,
+      serviceId,
+      serviceName: nodeName,
+      region: String(req.body.region || "cloud").slice(0, 32),
+      externalUrl: String(req.body.externalUrl || "").slice(0, 200),
+      keepAliveUrl: safeKeepAliveUrl,
+      ip: String(req.body.ip || ip).slice(0, 64),
+      pingIntervalMs: 300000
+    };
+
+    const rawNodeSecret = "rrs_" + randomHex(28);
+    const nodeSecretHash = sha256(rawNodeSecret);
+    let node = await Node.findOne({ ownerId: user._id, deviceId });
+
+    if (node) {
+      disconnectNode(node.nodeId, 1000, "Render container restarted");
+      node.nodeName = nodeName;
+      node.nodeSecretHash = nodeSecretHash;
+      node.runtimeType = provider;
+      node.revoked = false;
+      node.cloudMeta = Object.assign({}, node.cloudMeta || {}, cloudMeta);
+      node.profile = Object.assign({}, node.profile || {}, safeProfile, { platformType: "render" });
+      if (safeTel) node.lastTelemetry = safeTel;
+      if (!node.masterPasswordHash) {
+        const mp = randomHex(24);
+        node.masterPasswordHash = hmacTokenHash(mp);
+        node.masterPasswordHint = maskSecretHint(mp);
+      }
+      await node.save();
+    } else {
+      const mp = randomHex(24);
+      node = await Node.create({
+        nodeId: "nd_" + randomHex(8),
+        ownerId: user._id,
+        deviceId,
+        nodeName,
+        nodeSecretHash,
+        masterPasswordHash: hmacTokenHash(mp),
+        masterPasswordHint: maskSecretHint(mp),
+        runtimeType: provider,
+        cloudMeta,
+        profile: Object.assign({}, safeProfile, { platformType: provider }),
+        lastTelemetry: safeTel,
+        status: "offline"
+      });
+    }
+
+    if (scopedCred && scopedCred.boundNodeId !== node.nodeId) {
+      CloudCredential.updateOne({ _id: scopedCred._id }, { $set: { boundNodeId: node.nodeId } }).catch(() => {});
+    }
+    if (!node.durabilityClass || node.durabilityClass === "persistent_disk") {
+      const dur = (safeProfile && safeProfile.durabilityClass) || "ephemeral";
+      Node.updateOne({ nodeId: node.nodeId }, { $set: { durabilityClass: dur } }).catch(() => {});
+    }
+    if (safeKeepAliveUrl) {
+      registerCloudKeepAlive(node.nodeId, user._id, safeKeepAliveUrl, "render");
+    }
+
+    syncDatabaseRecord({ ownerId: user._id, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "Render Cloud Redis DB", color: "#38bdf8" });
+    recordAuditLog({
+      ownerId: user._id, nodeId: node.nodeId, category: "DEVICE", action: "render_auto_paired",
+      level: "info", actor: user.username, ip, correlationId: req.correlationId,
+      message: "Render cloud node auto-paired: " + node.nodeName + " (" + serviceId + ")"
+    });
+
+    res.json({
+      ok: true,
+      nodeId: node.nodeId,
+      nodeName: node.nodeName,
+      ownerUsername: user.username,
+      nodeSecret: rawNodeSecret,
+      wsUrl: getBaseUrl(req).replace(/^http/i, "ws") + "/_agent/uplink",
+      keepAliveRegistered: Boolean(safeKeepAliveUrl),
+      keepAliveIntervalMs: 300000
+    });
+  } catch (err) { safeError(res, err, "Cloud bootstrap failed"); }
+});
+
+app.post("/api/nodes/:nodeId/cloud-ping", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const cm = req.nodeDoc.cloudMeta || {};
+    if (!getCloudPingState(req.nodeDoc.nodeId) && cm.keepAliveUrl) {
+      const safeUrl = await validateRenderKeepAliveUrl(cm.keepAliveUrl);
+      if (safeUrl) registerCloudKeepAlive(req.nodeDoc.nodeId, req.user._id, safeUrl, cm.provider || "render");
+    }
+    const result = await pingRenderNodeNow(req.nodeDoc.nodeId, req.user._id);
+    res.json({ ok: true, ping: result });
+  } catch (err) { safeError(res, err); }
+});
+
+
 app.get("/api/nodes", requireAuth, async (req, res) => {
   try {
     const docs = await Node.find({ ownerId: req.user._id, revoked: false }).sort({ createdAt: -1 }).lean();
@@ -401,8 +583,11 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
     const list = docs.map((n) => {
       const live = activeNodes.get(n.nodeId);
       const isOnline = Boolean(live && String(live.ownerId) === String(req.user._id) && live.ws.readyState === 1);
+      const livePing = getCloudPingState(n.nodeId);
       return {
         nodeId: n.nodeId, nodeName: n.nodeName, deviceId: n.deviceId, online: isOnline,
+        runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
+        cloudMeta: n.cloudMeta ? Object.assign({}, n.cloudMeta, livePing ? { livePing } : {}) : null,
         group: n.group || "default", tags: Array.isArray(n.tags) ? n.tags : [], maintenance: Boolean(n.maintenance),
         agentVersion: (isOnline && live.agentVersion) || n.agentVersion || "unknown",
         lastHeartbeatAt: (isOnline && live.lastHeartbeatAt) || n.lastSeenAt,
@@ -413,6 +598,8 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
         profile: n.profile || {}, telemetry: (isOnline && live.lastTelemetry) ? live.lastTelemetry : n.lastTelemetry,
         redis: (isOnline && live.lastRedis) ? live.lastRedis : n.lastRedisSummary,
         latency: getLatencyStats(n.nodeId), lastSeenAt: n.lastSeenAt, createdAt: n.createdAt,
+        durabilityClass: n.durabilityClass || (n.runtimeType === "render" ? "ephemeral" : "persistent_disk"),
+        failover: Object.assign(mergeFailoverConfig(n.failover), { activeRoute: getNodeFailoverRoute(n.nodeId) }),
         httpBase: base, wsBase: base.replace(/^http/i, "ws")
       };
     });
@@ -624,7 +811,7 @@ app.post("/api/nodes/:nodeId/dbs", requireAuth, loadOwnedNode, async (req, res) 
 
 app.delete("/api/nodes/:nodeId", requireAuth, loadOwnedNode, async (req, res) => {
   try {
-    disconnectNode(req.nodeDoc.nodeId, 4401, "Unlinked by owner"); revokeNodeClientSessions(req.nodeDoc.nodeId, "Node unlinked");
+    unregisterCloudKeepAlive(req.nodeDoc.nodeId); disconnectNode(req.nodeDoc.nodeId, 4401, "Unlinked by owner"); revokeNodeClientSessions(req.nodeDoc.nodeId, "Node unlinked");
     await Promise.all([Node.deleteOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), DatabaseRecord.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), ApiToken.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), SystemConfig.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), Alert.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id })]);
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "DEVICE", action: "device_unlinked_ui", level: "warn", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node unlinked & revoked from dashboard: " + req.nodeDoc.nodeName });
     invalidateAuthCache(); res.json({ ok: true });
@@ -833,6 +1020,177 @@ app.delete("/api/errors", requireAuth, async (req, res) => {
   } catch (err) { safeError(res, err); }
 });
 
+
+// 4C. SERVICE-SCOPED CLOUD CREDENTIALS (LEVEL 2 — 2-PHASE ROTATION & EMERGENCY REVOKE)
+app.get("/api/cloud/credentials", requireAuth, async (req, res) => {
+  try {
+    const list = await CloudCredential.find({ ownerId: req.user._id, status: { $ne: "revoked" } }).sort({ createdAt: -1 }).lean();
+    res.json({
+      ok: true,
+      credentials: list.map((c) => ({
+        credId: c.credId, provider: c.provider, serviceName: c.serviceName,
+        allowedServiceId: c.allowedServiceId || "", boundNodeId: c.boundNodeId || null,
+        secretHint: c.secretHint, generation: c.generation || 1, status: c.status,
+        expiresAt: c.expiresAt, lastUsedAt: c.lastUsedAt, createdAt: c.createdAt
+      }))
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/cloud/credentials", requireAuth, async (req, res) => {
+  try {
+    const provider = ["render", "docker", "github", "vps", "cloud"].includes(req.body.provider) ? req.body.provider : "render";
+    const serviceName = String(req.body.serviceName || "render-redis-node").trim().slice(0, 48);
+    const allowedServiceId = String(req.body.allowedServiceId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48);
+    const ttlDays = Number(req.body.ttlDays || 0);
+    const expiresAt = ttlDays > 0 ? new Date(Date.now() + Math.min(365, ttlDays) * 86400000) : null;
+    const rawKey = "rrc_" + randomHex(24);
+    const created = await CloudCredential.create({
+      credId: "cc_" + randomHex(8),
+      ownerId: req.user._id,
+      provider,
+      serviceName,
+      allowedServiceId,
+      secretHash: hmacTokenHash(rawKey),
+      secretHint: maskSecretHint(rawKey),
+      generation: 1,
+      status: "active",
+      expiresAt
+    });
+    recordAuditLog({
+      ownerId: req.user._id, category: "TOKEN", action: "scoped_cloud_cred_created",
+      level: "info", actor: req.user.username, ip: extractClientIp(req),
+      message: "Created service-scoped " + provider + " credential for " + serviceName + " (" + created.secretHint + ")"
+    });
+    res.json({
+      ok: true,
+      credId: created.credId,
+      cloudKey: rawKey,
+      envLine: "REDRELAY_CLOUD_KEY=" + rawKey,
+      secretHint: created.secretHint,
+      provider,
+      serviceName,
+      allowedServiceId,
+      expiresAt
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/cloud/credentials/:credId/rotate", requireAuth, async (req, res) => {
+  try {
+    const cred = await CloudCredential.findOne({ credId: req.params.credId, ownerId: req.user._id, status: { $ne: "revoked" } });
+    if (!cred) return res.status(404).json({ ok: false, error: "Cloud credential not found" });
+    const rawKey = "rrc_" + randomHex(24);
+    cred.pendingSecretHash = hmacTokenHash(rawKey);
+    cred.pendingSecretHint = maskSecretHint(rawKey);
+    cred.status = "rotating";
+    await cred.save();
+    recordAuditLog({
+      ownerId: req.user._id, nodeId: cred.boundNodeId, category: "TOKEN", action: "scoped_cloud_cred_rotation_started",
+      level: "warn", actor: req.user.username, ip: extractClientIp(req),
+      message: "Started 2-phase rotation for " + cred.serviceName + " (old key remains valid until agent restarts with new key)"
+    });
+    res.json({ ok: true, credId: cred.credId, cloudKey: rawKey, envLine: "REDRELAY_CLOUD_KEY=" + rawKey, status: "rotating" });
+  } catch (err) { safeError(res, err); }
+});
+
+app.delete("/api/cloud/credentials/:credId", requireAuth, async (req, res) => {
+  try {
+    const cred = await CloudCredential.findOneAndUpdate(
+      { credId: req.params.credId, ownerId: req.user._id },
+      { $set: { status: "revoked", pendingSecretHash: null } },
+      { new: true }
+    ).lean();
+    if (!cred) return res.status(404).json({ ok: false, error: "Cloud credential not found" });
+    if (cred.boundNodeId) disconnectNode(cred.boundNodeId, 4401, "Cloud credential revoked");
+    recordAuditLog({
+      ownerId: req.user._id, nodeId: cred.boundNodeId, category: "TOKEN", action: "scoped_cloud_cred_revoked",
+      level: "warn", actor: req.user.username, ip: extractClientIp(req),
+      message: "Emergency-revoked cloud credential " + cred.credId + " (" + cred.serviceName + ")"
+    });
+    res.json({ ok: true, revoked: true });
+  } catch (err) { safeError(res, err); }
+});
+
+// 4D. AUTOMATIC FAILOVER, ENCRYPTED SNAPSHOT MIRROR & INSTANT DEVICE MIGRATION
+app.get("/api/nodes/:nodeId/failover", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const snaps = await NodeSnapshot.find({ logicalNodeId: req.nodeDoc.nodeId, ownerId: req.user._id })
+      .select("dbIndex keyCount byteSize capturedAt sourceNodeId dbMeta")
+      .sort({ dbIndex: 1 }).lean();
+    const otherNodes = await Node.find({ ownerId: req.user._id, revoked: false, nodeId: { $ne: req.nodeDoc.nodeId } }).lean();
+    const standbys = otherNodes.map((n) => ({
+      nodeId: n.nodeId,
+      nodeName: n.nodeName,
+      runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
+      online: Boolean(activeNodes.get(n.nodeId) && activeNodes.get(n.nodeId).ws.readyState === 1),
+      maintenance: Boolean(n.maintenance)
+    }));
+    const best = await selectBestStandbyNode(req.user._id, req.nodeDoc.nodeId, (req.nodeDoc.failover && req.nodeDoc.failover.preferredBackupNodeIds) || []);
+    res.json({
+      ok: true,
+      nodeId: req.nodeDoc.nodeId,
+      durabilityClass: req.nodeDoc.durabilityClass || (req.nodeDoc.runtimeType === "render" ? "ephemeral" : "persistent_disk"),
+      failover: mergeFailoverConfig(req.nodeDoc.failover),
+      activeRoute: getNodeFailoverRoute(req.nodeDoc.nodeId),
+      recommendedStandby: best ? { nodeId: best.nodeId, nodeName: best.nodeName } : null,
+      standbys,
+      snapshots: snaps
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/failover/config", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const next = mergeFailoverConfig(Object.assign({}, req.nodeDoc.failover || {}, req.body || {}));
+    await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { failover: next } });
+    recordAuditLog({
+      ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "failover_config_updated",
+      level: "info", actor: req.user.username, ip: extractClientIp(req),
+      message: "Updated failover settings (enabled=" + next.enabled + ", delay=" + next.autoFailoverAfterSec + "s, snapshot=" + next.snapshotIntervalMin + "m)"
+    });
+    res.json({ ok: true, failover: next });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/sync-snapshot", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const out = await captureNodeSnapshot(req.nodeDoc.nodeId, req.user._id, {
+      actor: req.user.username,
+      ip: extractClientIp(req)
+    });
+    res.json({ ok: true, snapshot: out });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/failover/switch", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const out = await migrateOrFailoverNode({
+      logicalNodeId: req.nodeDoc.nodeId,
+      targetNodeId: req.body.targetNodeId ? String(req.body.targetNodeId).trim() : null,
+      ownerId: req.user._id,
+      reason: String(req.body.reason || "manual_switch").slice(0, 80),
+      migrateTokensPermanently: Boolean(req.body.migrateTokensPermanently),
+      actor: req.user.username,
+      ip: extractClientIp(req)
+    });
+    res.json({ ok: true, migration: out });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/failover/failback", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const out = await failbackNode({
+      logicalNodeId: req.nodeDoc.nodeId,
+      ownerId: req.user._id,
+      syncBackData: req.body.syncBackData !== false,
+      actor: req.user.username,
+      ip: extractClientIp(req)
+    });
+    res.json({ ok: true, failback: out });
+  } catch (err) { safeError(res, err); }
+});
+
 app.post("/api/nodes/:nodeId/doctor", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const n = req.nodeDoc;
@@ -869,8 +1227,10 @@ app.post("/api/nodes/:nodeId/doctor", requireAuth, loadOwnedNode, async (req, re
     checks.push({ id: "thermal", label: "Thermal & Power Safety", ok: tempOk, detail: (tempVal != null ? tempVal + "°C" : "Normal") + (bat.percentage != null ? (" · Battery " + bat.percentage + "%" + (bat.charging ? " ⚡" : "")) : " · AC Power") });
     if (!tempOk) fixes.push("Device is running hot (" + tempVal + "°C). Improve airflow or reduce load.");
 
-    const aofOk = red.aofEnabled !== false;
-    checks.push({ id: "durability", label: "Redis Durability (AOF)", ok: aofOk, detail: aofOk ? "AOF everysec ON" : "AOF OFF (RDB only)" });
+    const durClass = n.durabilityClass || (n.runtimeType === "render" ? "ephemeral" : "persistent_disk");
+    const aofOk = durClass === "ephemeral" ? false : (red.aofEnabled !== false);
+    const durLabel = durClass === "ephemeral" ? "EPHEMERAL DISK (Data lost on restart — click Sync Keys to Hub!)" : durClass === "hub_mirrored" ? "Hub Encrypted Mirror Active" : (aofOk ? "Persistent Disk + AOF everysec ON" : "AOF OFF (RDB only)");
+    checks.push({ id: "durability", label: "Storage & Durability Class", ok: aofOk, detail: durLabel });
     if (!aofOk) fixes.push("Enable AOF durability via: redrelay config set aofEnabled true && redrelay restart");
 
     const tokCount = await ApiToken.countDocuments({ nodeId: n.nodeId, ownerId: req.user._id, revoked: false });
@@ -964,6 +1324,8 @@ app.get("/audit", authenticateGateway, async (req, res) => {
   catch (err) { safeError(res, err); }
 });
 
+attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp });
+
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
 function sanitizeNextPath(raw) {
@@ -1055,6 +1417,14 @@ async function start() {
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   console.log("[Hub] MongoDB Atlas connected.");
   await Node.updateMany({ status: "online" }, { $set: { status: "offline" } }).catch(() => {});
+  const renderNodes = await Node.find({ runtimeType: "render", revoked: false }).lean().catch(() => []);
+  for (const rn of renderNodes) {
+    if (rn.cloudMeta && rn.cloudMeta.keepAliveUrl) {
+      validateRenderKeepAliveUrl(rn.cloudMeta.keepAliveUrl).then((u) => { if (u) registerCloudKeepAlive(rn.nodeId, rn.ownerId, u, "render"); }).catch(() => {});
+    }
+  }
+  await initFailoverEngine();
+  await initGithubOrchestrator();
   server.listen(PORT, "0.0.0.0", () => console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " live on port " + PORT));
 }
 

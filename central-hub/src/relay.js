@@ -3,7 +3,7 @@
 const { performance } = require("perf_hooks");
 const { WebSocketServer } = require("ws");
 const { Node, ApiToken } = require("./models");
-const { sha256, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp } = require("./utils/crypto");
+const { sha256, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp, assertSafeWebhookUrl } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { HubHotCache } = require("./utils/hot-cache");
 const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, mergeAlertConfig } = require("./alerts");
@@ -12,6 +12,11 @@ const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-log
 const MAX_PENDING_PER_NODE = 256;
 const FAST_LANE_RESERVE = 32;
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
+const MAX_PENDING_BYTES_PER_NODE = 8 * 1024 * 1024;
+const MAX_GLOBAL_PENDING_BYTES = 32 * 1024 * 1024;
+let globalPendingBytes = 0;
+const nodeFailoverRoutes = new Map();
+const relayLifecycleHooks = { onNodeOnline: null, onNodeOffline: null, onNodeTelemetry: null, onRotationImminent: null, onBridgeCommand: null, onGithubNodeOnline: null };
 const AUTH_CACHE_TTL_MS = 60000;
 const AUTH_REFRESH_AHEAD_MS = 45000;
 const MAX_WS_PER_TOKEN = Number(process.env.MAX_WS_PER_TOKEN || 20);
@@ -212,7 +217,7 @@ const SINGLE_KEY_CMDS = new Set([
 ]);
 
 const MUTATING_CMDS = new Set([
-  "GETDEL", "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "GETSET", "SETRANGE", "APPEND", "COPY",
+  "GETDEL", "GETEX", "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "GETSET", "SETRANGE", "APPEND", "COPY",
   "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST",
   "DEL", "UNLINK", "RENAME", "RENAMENX", "FLUSHDB", "FLUSHALL",
   "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT",
@@ -248,7 +253,7 @@ function extractCommandKeys(cmdArr) {
   const cu = String(cmdArr[0]).toUpperCase();
   if (ALL_ARGS_ARE_KEYS.has(cu)) return cmdArr.slice(1).map(String);
   if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { const out = []; for (let i = 1; i < cmdArr.length; i += 2) out.push(String(cmdArr[i])); return out; }
-  if (TWO_KEY_CMDS.has(cu)) return [String(cmdArr[1]), String(cmdArr[2])];
+  if (TWO_KEY_CMDS.has(cu)) return cmdArr.length >= 3 ? [String(cmdArr[1]), String(cmdArr[2])] : [String(cmdArr[1])];
   if (SINGLE_KEY_CMDS.has(cu)) return [String(cmdArr[1])];
   return [];
 }
@@ -265,6 +270,8 @@ function parseSetTtlMs(cmdArr) {
       if (!Number.isFinite(val) || val <= 0) continue;
       if (opt === "EX") return val * 1000;
       if (opt === "PX") return val;
+      if (opt === "EXAT") return Math.max(100, val * 1000 - Date.now());
+      if (opt === "PXAT") return Math.max(100, val - Date.now());
     }
   }
   return null;
@@ -275,6 +282,15 @@ function checkCommandRangeSafety(cmdArr) {
     return { ok: false, error: "All Redis command arguments must be plain strings or finite numbers (nested arrays/objects blocked)" };
   }
   const cu = String(cmdArr[0]).toUpperCase();
+  const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","PUBLISH","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER"]);
+  if (GATEWAY_BLOCKED.has(cu)) {
+    return { ok: false, error: "Command '" + cu + "' is blocked on gateway for multi-tenant & stability safety" };
+  }
+  if (cu === "SORT" || cu === "SORT_RO") {
+    for (let i = 2; i < cmdArr.length; i++) {
+      if (String(cmdArr[i]).toUpperCase() === "STORE") return { ok: false, error: "SORT ... STORE is blocked on gateway" };
+    }
+  }
 
   // 1. Block unbounded & negative-end LRANGE/ZRANGE/ZREVRANGE (e.g. LRANGE k 0 -1)
   if ((cu === "LRANGE" || cu === "ZRANGE" || cu === "ZREVRANGE") && cmdArr.length >= 4) {
@@ -522,8 +538,48 @@ function registerOwnerSse(ownerId, res, nodeId) {
   return () => { const s = ownerSseStreams.get(key); if (s) { s.delete(sub); if (!s.size) ownerSseStreams.delete(key); } };
 }
 
-function getActiveNodeForOwner(nodeId, ownerId) {
-  const rec = activeNodes.get(nodeId);
+function registerLifecycleHooks(hooks) {
+  if (!hooks || typeof hooks !== "object") return;
+  if (typeof hooks.onNodeOnline === "function") relayLifecycleHooks.onNodeOnline = hooks.onNodeOnline;
+  if (typeof hooks.onNodeOffline === "function") relayLifecycleHooks.onNodeOffline = hooks.onNodeOffline;
+  if (typeof hooks.onNodeTelemetry === "function") relayLifecycleHooks.onNodeTelemetry = hooks.onNodeTelemetry;
+  if (typeof hooks.onRotationImminent === "function") relayLifecycleHooks.onRotationImminent = hooks.onRotationImminent;
+  if (typeof hooks.onBridgeCommand === "function") relayLifecycleHooks.onBridgeCommand = hooks.onBridgeCommand;
+  if (typeof hooks.onGithubNodeOnline === "function") relayLifecycleHooks.onGithubNodeOnline = hooks.onGithubNodeOnline;
+}
+
+function setNodeFailoverRoute(logicalNodeId, targetNodeId, ownerId, reason) {
+  hotCache.invalidateNode(logicalNodeId);
+  if (!targetNodeId || targetNodeId === logicalNodeId) {
+    nodeFailoverRoutes.delete(logicalNodeId);
+    return null;
+  }
+  hotCache.invalidateNode(targetNodeId);
+  const entry = { logicalNodeId, targetNodeId, ownerId: String(ownerId), switchedAt: new Date().toISOString(), reason: reason || "failover" };
+  nodeFailoverRoutes.set(logicalNodeId, entry);
+  return entry;
+}
+
+function getNodeFailoverRoute(logicalNodeId) {
+  return nodeFailoverRoutes.get(logicalNodeId) || null;
+}
+
+function resolveEffectiveNodeId(nodeId, ownerId) {
+  const route = nodeFailoverRoutes.get(nodeId);
+  if (route && (!ownerId || String(route.ownerId) === String(ownerId))) return route.targetNodeId;
+  return nodeId;
+}
+
+function releasePendingBytes(rec, p) {
+  if (!p || !p.payloadBytes || p.bytesReleased) return;
+  p.bytesReleased = true;
+  if (rec) rec.pendingBytes = Math.max(0, (rec.pendingBytes || 0) - p.payloadBytes);
+  globalPendingBytes = Math.max(0, globalPendingBytes - p.payloadBytes);
+}
+
+function getActiveNodeForOwner(nodeId, ownerId, directOnly) {
+  const effId = directOnly ? nodeId : resolveEffectiveNodeId(nodeId, ownerId);
+  const rec = activeNodes.get(effId);
   return (rec && String(rec.ownerId) === String(ownerId) && rec.ws && rec.ws.readyState === 1) ? rec : null;
 }
 
@@ -532,10 +588,12 @@ function cleanupNodeRecord(record, reason) {
   hotCache.invalidateNode(record.nodeId);
   for (const [, p] of record.pending.entries()) {
     clearTimeout(p.timer);
+    releasePendingBytes(record, p);
     recordNodeMetric(record.nodeId, { ok: false, failureKind: "disconnected", opType: p.opType });
     p.reject(Object.assign(new Error(reason || "Edge node disconnected"), { statusCode: 503 }));
   }
   record.pending.clear();
+  record.pendingBytes = 0;
   if (activeNodes.get(record.nodeId) === record) {
     activeNodes.delete(record.nodeId);
     Node.updateOne({ nodeId: record.nodeId }, { $set: { status: "offline", lastSeenAt: new Date(), lastDisconnectedAt: new Date() } }).catch(() => {});
@@ -543,6 +601,7 @@ function cleanupNodeRecord(record, reason) {
     broadcastToOwner(record.ownerId, "node_status", { nodeId: record.nodeId, status: "offline" });
     if (!record.intentionalDisconnect) {
       raiseOrUpdateAlert(record.ownerId, record.nodeId, { code: "NODE_OFFLINE", severity: "critical", title: "Edge Node Offline", message: "Agent uplink disconnected (" + (reason || "lost") + ")" }, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(record.ownerId, "alert", a, record.nodeId));
+      if (typeof relayLifecycleHooks.onNodeOffline === "function") { try { relayLifecycleHooks.onNodeOffline(record, reason); } catch {} }
     }
   }
 }
@@ -557,7 +616,7 @@ function disconnectNode(nodeId, code, reason) {
 function cancelPendingRequestOnNode(nodeId, ownerId, reqId) {
   const rec = getActiveNodeForOwner(nodeId, ownerId); if (!rec) return;
   const p = rec.pending.get(reqId);
-  if (p) { clearTimeout(p.timer); rec.pending.delete(reqId); p.reject(Object.assign(new Error("Client disconnected; cancelled"), { statusCode: 499 })); }
+  if (p) { clearTimeout(p.timer); releasePendingBytes(rec, p); rec.pending.delete(reqId); p.reject(Object.assign(new Error("Client disconnected; cancelled"), { statusCode: 499 })); }
   try { if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "cancel_req", reqId })); } catch {}
 }
 
@@ -580,6 +639,10 @@ function isBulkMessage(m) {
 // Execute command with optional consistency="fast" Hub Hot Cache (generation-safe + TTL-clamped!)
 async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) {
   const o = opts || {};
+  if (typeof relayLifecycleHooks.onBridgeCommand === "function") {
+    const bridged = await relayLifecycleHooks.onBridgeCommand(nodeId, ownerId, messageObj);
+    if (bridged) return bridged;
+  }
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
   let readKey = null;
@@ -642,8 +705,9 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
   const correlationId = (messageObj && messageObj.correlationId) || ("cid_" + randomHex(8));
   const bulk = isBulkMessage(messageObj);
 
+  const directOnly = Boolean(messageObj && messageObj._directNode);
   return new Promise((resolve, reject) => {
-    const rec = getActiveNodeForOwner(nodeId, ownerId);
+    const rec = getActiveNodeForOwner(nodeId, ownerId, directOnly);
     if (!rec) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
       return reject(Object.assign(new Error("Edge node is currently offline"), { statusCode: 503 }));
@@ -665,22 +729,31 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
     const reqId = "req_" + randomHex(8);
     if (typeof onReqId === "function") onReqId(reqId);
     const effectiveTimeout = Number(timeoutMs || 5000);
+    const cleanMsg = Object.assign({}, messageObj); delete cleanMsg._directNode;
+    const encodedFrame = JSON.stringify({ ...cleanMsg, reqId, correlationId, timeoutMs: effectiveTimeout });
+    const payloadBytes = Buffer.byteLength(encodedFrame, "utf8");
+    if ((rec.pendingBytes || 0) + payloadBytes > MAX_PENDING_BYTES_PER_NODE || globalPendingBytes + payloadBytes > MAX_GLOBAL_PENDING_BYTES) {
+      recordNodeMetric(nodeId, { ok: false, failureKind: "backpressure", opType });
+      return reject(Object.assign(new Error("Relay pending byte budget exceeded"), { statusCode: 429 }));
+    }
+    rec.pendingBytes = (rec.pendingBytes || 0) + payloadBytes;
+    globalPendingBytes += payloadBytes;
     const tHubSend = performance.now(), hubPreSendMs = Number((tHubSend - tStartHub).toFixed(2));
-
-    const timer = setTimeout(() => {
+    const entry = { resolve, reject, timer: null, tHubSend, hubPreSendMs, nodeId, opType, correlationId, payloadBytes, bytesReleased: false };
+    entry.timer = setTimeout(() => {
       rec.pending.delete(reqId);
+      releasePendingBytes(rec, entry);
       const rtt = Number((performance.now() - tHubSend).toFixed(2));
       recordNodeMetric(nodeId, { ok: false, failureKind: "timeout", opType, hubProcessingMs: hubPreSendMs, hubAgentRttMs: rtt, correlationId });
       try { if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "cancel_req", reqId, correlationId })); } catch {}
       recordErrorLog({ ownerId, nodeId, correlationId, source: "agent", statusCode: 504, code: "AGENT_TIMEOUT", message: "Edge node request timed out (" + effectiveTimeout + "ms)" });
       reject(Object.assign(new Error("Edge node request timed out (" + effectiveTimeout + "ms)"), { statusCode: 504 }));
     }, effectiveTimeout);
-
-    rec.pending.set(reqId, { resolve, reject, timer, tHubSend, hubPreSendMs, nodeId, opType, correlationId });
-    rec.ws.send(JSON.stringify({ ...messageObj, reqId, correlationId, timeoutMs: effectiveTimeout }), (err) => {
+    rec.pending.set(reqId, entry);
+    rec.ws.send(encodedFrame, (err) => {
       if (err) {
         const p = rec.pending.get(reqId);
-        if (p) { clearTimeout(p.timer); rec.pending.delete(reqId); recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType }); reject(Object.assign(new Error("Failed to transmit to edge node"), { statusCode: 502 })); }
+        if (p) { clearTimeout(p.timer); releasePendingBytes(rec, p); rec.pending.delete(reqId); recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType }); reject(Object.assign(new Error("Failed to transmit to edge node"), { statusCode: 502 })); }
       }
     });
   });
@@ -728,8 +801,139 @@ function renderPrometheusMetrics() {
   return lines.join("\n") + "\n";
 }
 
+
+// ============================================================================
+// RENDER CLOUD 5-MINUTE PING-PONG KEEP-ALIVE ENGINE
+// ============================================================================
+const CLOUD_PING_INTERVAL_MS = 5 * 60 * 1000;
+const cloudPingRegistry = new Map(); // nodeId -> { ownerId, keepAliveUrl, provider, state }
+let cloudPingLoopTimer = null;
+
+async function validateRenderKeepAliveUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return "";
+  let u;
+  try { u = new URL(trimmed); }
+  catch { throw Object.assign(new Error("Invalid Render keep-alive URL"), { statusCode: 400 }); }
+  const host = u.hostname.toLowerCase();
+  const isLocalDev = process.env.NODE_ENV !== "production" && (host === "localhost" || host === "127.0.0.1");
+  if (isLocalDev && (u.protocol === "http:" || u.protocol === "https:")) {
+    return u.toString();
+  }
+  if (u.protocol !== "https:") throw Object.assign(new Error("Render keep-alive URL must use https://"), { statusCode: 400 });
+  if (u.port && u.port !== "443") throw Object.assign(new Error("Render keep-alive URL must use standard port 443"), { statusCode: 400 });
+  if (u.username || u.password) throw Object.assign(new Error("Render keep-alive URL cannot embed credentials"), { statusCode: 400 });
+  if (!host.endsWith(".onrender.com") || host.length <= 13 || host.startsWith(".")) {
+    throw Object.assign(new Error("Render keep-alive URL must use a valid *.onrender.com host"), { statusCode: 400 });
+  }
+  if (u.pathname !== "/_redrelay/ping" || u.search || u.hash) {
+    throw Object.assign(new Error("Render keep-alive URL path must be exact /_redrelay/ping"), { statusCode: 400 });
+  }
+  return assertSafeWebhookUrl(trimmed);
+}
+
+function getCloudPingState(nodeId) {
+  const entry = cloudPingRegistry.get(nodeId);
+  return entry ? { ...entry.state, keepAliveUrl: entry.keepAliveUrl, intervalMs: CLOUD_PING_INTERVAL_MS } : null;
+}
+
+async function pingRenderNodeNow(nodeId, expectedOwnerId) {
+  const entry = cloudPingRegistry.get(nodeId);
+  if (!entry || !entry.keepAliveUrl) {
+    throw Object.assign(new Error("No Render keep-alive URL registered for this node"), { statusCode: 404 });
+  }
+  if (expectedOwnerId && String(entry.ownerId) !== String(expectedOwnerId)) {
+    throw Object.assign(new Error("Forbidden"), { statusCode: 403 });
+  }
+  const t0 = performance.now();
+  let ok = false, statusCode = 0, pong = null, errMsg = null;
+  try {
+    const safeUrl = await validateRenderKeepAliveUrl(entry.keepAliveUrl);
+    const res = await fetch(safeUrl, {
+      method: "GET",
+      redirect: "error",
+      headers: { "User-Agent": "RedRelay-Hub-KeepAlive/3.0", "Accept": "application/json" },
+      signal: AbortSignal.timeout(10000)
+    });
+    statusCode = res.status;
+    const rawTxt = (await res.text().catch(() => "")).slice(0, 4096);
+    let body = null; try { body = JSON.parse(rawTxt); } catch {}
+    ok = res.ok && Boolean(body && (body.pong || body.ok));
+    pong = body;
+    if (!ok) errMsg = "HTTP " + res.status;
+  } catch (err) {
+    errMsg = err && err.message ? err.message : "Ping failed";
+  }
+
+  const latencyMs = Number((performance.now() - t0).toFixed(1));
+  const nowIso = new Date().toISOString();
+  entry.state.lastPingAt = nowIso;
+  entry.state.lastPingMs = latencyMs;
+  entry.state.lastPingOk = ok;
+  entry.state.lastPingStatus = statusCode;
+  entry.state.lastError = errMsg;
+  entry.state.pingCount = (entry.state.pingCount || 0) + 1;
+  entry.state.nextPingAt = new Date(Date.now() + CLOUD_PING_INTERVAL_MS).toISOString();
+
+  Node.updateOne(
+    { nodeId },
+    {
+      $set: {
+        "cloudMeta.lastPingAt": nowIso,
+        "cloudMeta.lastPingMs": latencyMs,
+        "cloudMeta.lastPingOk": ok,
+        "cloudMeta.pingCount": entry.state.pingCount
+      }
+    }
+  ).catch(() => {});
+
+  broadcastToOwner(entry.ownerId, "cloud_ping", {
+    nodeId,
+    provider: entry.provider || "render",
+    keepAliveUrl: entry.keepAliveUrl,
+    ok,
+    statusCode,
+    latencyMs,
+    pingCount: entry.state.pingCount,
+    lastPingAt: nowIso,
+    nextPingAt: entry.state.nextPingAt,
+    error: errMsg
+  }, nodeId);
+
+  return { ok, statusCode, latencyMs, pingCount: entry.state.pingCount, lastPingAt: nowIso, nextPingAt: entry.state.nextPingAt, pong, error: errMsg };
+}
+
+function ensureCloudPingLoop() {
+  if (cloudPingLoopTimer) return;
+  cloudPingLoopTimer = setInterval(() => {
+    if (shutdownInProgress) return;
+    for (const [nodeId] of cloudPingRegistry.entries()) {
+      pingRenderNodeNow(nodeId).catch(() => {});
+    }
+  }, CLOUD_PING_INTERVAL_MS);
+  if (typeof cloudPingLoopTimer.unref === "function") cloudPingLoopTimer.unref();
+}
+
+function registerCloudKeepAlive(nodeId, ownerId, keepAliveUrl, provider) {
+  if (!nodeId || !keepAliveUrl) return false;
+  const existing = cloudPingRegistry.get(nodeId);
+  const prevState = existing ? existing.state : {
+    active: true, lastPingAt: null, lastPingMs: null, lastPingOk: null,
+    lastPingStatus: 0, lastError: null, pingCount: 0,
+    nextPingAt: new Date(Date.now() + CLOUD_PING_INTERVAL_MS).toISOString()
+  };
+  cloudPingRegistry.set(nodeId, { ownerId: String(ownerId), keepAliveUrl: String(keepAliveUrl), provider: provider || "render", state: prevState });
+  ensureCloudPingLoop();
+  return true;
+}
+
+function unregisterCloudKeepAlive(nodeId) {
+  cloudPingRegistry.delete(nodeId);
+}
+
 let shutdownInProgress = false;
 async function gracefulShutdownRelay() {
+  if (cloudPingLoopTimer) { clearInterval(cloudPingLoopTimer); cloudPingLoopTimer = null; }
   shutdownInProgress = true;
   // Send jittered reconnect hints before closing to avoid reconnect storms on deploy!
   for (const [, ws] of clientSocketsByConnId.entries()) {
@@ -754,7 +958,7 @@ async function gracefulShutdownRelay() {
 
 function attachWebSockets(httpServer) {
   const agentWss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024, perMessageDeflate: false });
-  const clientWss = new WebSocketServer({ noServer: true, maxPayload: 5 * 1024 * 1024, perMessageDeflate: false });
+  const clientWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
 
   httpServer.on("upgrade", async (req, socket, head) => {
     // P0-2 FIXED: attach socket error handler IMMEDIATELY before any await!
@@ -838,6 +1042,7 @@ function attachWebSockets(httpServer) {
   // --- Agent Socket Lifecycle (P0-2 FIXED: SYNCHRONOUS listeners BEFORE any DB work!) ---
   agentWss.on("connection", (ws) => {
     ws.on("error", () => {});
+    try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
 
     const prev = activeNodes.get(ws.nodeId);
     if (prev && prev.ws && prev.ws !== ws) { prev.intentionalDisconnect = true; cleanupNodeRecord(prev, "Replaced by newer uplink"); try { prev.ws.close(1000, "Replaced"); } catch {} }
@@ -879,10 +1084,15 @@ function attachWebSockets(httpServer) {
         return;
       }
       if (msg.type === "agent_heartbeat") return;
+      if (msg.type === "github_clean_exit") { record.intentionalDisconnect = true; return; }
+      if (msg.type === "github_rotation_imminent") {
+        if (typeof relayLifecycleHooks.onRotationImminent === "function") { try { relayLifecycleHooks.onRotationImminent(record, msg); } catch {} }
+        return;
+      }
 
       if (msg.type === "response" && msg.reqId) {
         const p = record.pending.get(msg.reqId); if (!p) return;
-        clearTimeout(p.timer); record.pending.delete(msg.reqId);
+        clearTimeout(p.timer); releasePendingBytes(record, p); record.pending.delete(msg.reqId);
         const hubAgentRttMs = Number((performance.now() - p.tHubSend).toFixed(2));
         record.ewmaRttMs = record.ewmaRttMs === null ? hubAgentRttMs : (0.2 * hubAgentRttMs + 0.8 * record.ewmaRttMs);
 
@@ -903,7 +1113,21 @@ function attachWebSockets(httpServer) {
 
       if (msg.type === "agent_hello") {
         if (msg.agentVersion) record.agentVersion = msg.agentVersion;
-        if (msg.profile) Node.updateOne({ nodeId: ws.nodeId }, { $set: { profile: msg.profile, agentVersion: record.agentVersion, lastSeenAt: new Date() } }).catch(() => {});
+        const patch = { agentVersion: record.agentVersion, lastSeenAt: new Date() };
+        if (msg.profile) patch.profile = msg.profile;
+        if (msg.runtimeType) patch.runtimeType = msg.runtimeType;
+        if (msg.cloudMeta && typeof msg.cloudMeta === "object") {
+          patch.cloudMeta = msg.cloudMeta;
+          if (msg.runtimeType === "render" && msg.cloudMeta.keepAliveUrl) {
+            validateRenderKeepAliveUrl(msg.cloudMeta.keepAliveUrl).then((safeUrl) => {
+              if (safeUrl) {
+                registerCloudKeepAlive(ws.nodeId, ws.ownerId, safeUrl, "render");
+                setTimeout(() => pingRenderNodeNow(ws.nodeId).catch(() => {}), 4000).unref();
+              }
+            }).catch(() => {});
+          }
+        }
+        Node.updateOne({ nodeId: ws.nodeId }, { $set: patch }).catch(() => {});
         return;
       }
 
@@ -918,6 +1142,7 @@ function attachWebSockets(httpServer) {
         const triggered = evaluateAlertConditions({ telemetry: record.lastTelemetry, redis: record.lastRedis, latency: evalLat, pendingQueueDepth: record.pending.size, reconnectsIn5m: (nodeReconnectHistory.get(ws.nodeId) || []).length, alertConfig: record.alertConfig });
         for (const spec of triggered) raiseOrUpdateAlert(ws.ownerId, ws.nodeId, spec, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a, ws.nodeId));
         autoResolveClearedAlerts(ws.ownerId, ws.nodeId, triggered.map((t) => t.code)).catch(() => {});
+        if (typeof relayLifecycleHooks.onNodeTelemetry === "function") { try { relayLifecycleHooks.onNodeTelemetry(record); } catch {} }
 
         const nowMs = Date.now();
         if (nowMs - record.lastDbPersistMs >= 60000) {
@@ -942,6 +1167,8 @@ function attachWebSockets(httpServer) {
       recordAuditLog({ ownerId: ws.ownerId, nodeId: ws.nodeId, category: "DEVICE", action: "node_connected", level: "info", actor: "agent", ip: ws.agentIp, message: "Edge node connected online (agent v" + ws.agentVersion + ")" });
     }
     broadcastToOwner(ws.ownerId, "node_status", { nodeId: ws.nodeId, status: "online", agentVersion: ws.agentVersion });
+    if (typeof relayLifecycleHooks.onNodeOnline === "function") { try { relayLifecycleHooks.onNodeOnline(record); } catch {} }
+    if (typeof relayLifecycleHooks.onGithubNodeOnline === "function") { try { relayLifecycleHooks.onGithubNodeOnline(record); } catch {} }
     autoResolveClearedAlerts(ws.ownerId, ws.nodeId, []).catch(() => {});
 
     if (recTimes.length >= 4) {
@@ -951,6 +1178,7 @@ function attachWebSockets(httpServer) {
 
   // --- Persistent Client App WebSocket Proxy ---
   clientWss.on("connection", (ws) => {
+    try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
     const meta = ws.tokenMeta;
     ws.on("message", async (raw) => {
       let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return ws.send(JSON.stringify({ id: null, ok: false, error: "Invalid JSON" })); }
@@ -1082,5 +1310,7 @@ module.exports = {
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
   recordNodeMetric, getLatencyStats, resetMetricsForTest, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
-  disconnectNode, getActiveNodeForOwner, registerOwnerSse
+  disconnectNode, getActiveNodeForOwner, registerOwnerSse,
+  validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId
 };

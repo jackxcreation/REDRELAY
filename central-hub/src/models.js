@@ -13,6 +13,32 @@ const UserSchema = new Schema({
   lastLoginAt: { type: Date, default: null },
   lastLoginIp: { type: String, default: "" },
   passwordUpdatedAt: { type: Date, default: Date.now },
+  cloudBootstrapKeyHash: { type: String, default: null, index: true, sparse: true },
+  cloudBootstrapKeyHint: { type: String, default: "" },
+  githubIntegration: {
+    type: Schema.Types.Mixed,
+    default: () => ({
+      connected: false,
+      authMethod: "",
+      username: "",
+      accountId: "",
+      tokenEnc: null,
+      repoOwner: "",
+      repoName: "redrelay-cloud-runner",
+      useAsBackup: false,
+      autoRotate: true,
+      minRuntimeMin: 45,
+      maxRuntimeMin: 240,
+      bridgeEnabled: false,
+      bridgeMongoUriEnc: null,
+      bridgeMongoHint: "",
+      activeSlot: "a",
+      activeNodeId: null,
+      activeRunId: null,
+      rotationCount: 0,
+      lastLaunchedAt: null
+    })
+  },
   preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
 }, { timestamps: true });
 
@@ -46,11 +72,29 @@ const NodeSchema = new Schema({
   tags: { type: [String], default: [] },
   maintenance: { type: Boolean, default: false },
   agentVersion: { type: String, default: "unknown" },
+  runtimeType: { type: String, enum: ["termux", "pc", "render", "github", "cloud"], default: "termux" },
+  cloudMeta: { type: Schema.Types.Mixed, default: null },
   alertConfig: {
     type: Schema.Types.Mixed,
     default: () => ({
       latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85,
       tempC: 44, batteryLowPct: 15, queueDepth: 64, webhookUrl: ""
+    })
+  },
+  durabilityClass: { type: String, enum: ["persistent_disk", "hub_mirrored", "ephemeral"], default: "persistent_disk" },
+  failover: {
+    type: Schema.Types.Mixed,
+    default: () => ({
+      enabled: true,
+      autoFailoverAfterSec: 30,
+      snapshotIntervalMin: 15,
+      preemptiveBatteryPct: 10,
+      preferredBackupNodeIds: [],
+      activeTargetNodeId: null,
+      lastFailoverAt: null,
+      lastFailoverReason: "",
+      lastSnapshotAt: null,
+      failbackPending: false
     })
   },
   revoked: { type: Boolean, default: false },
@@ -173,6 +217,38 @@ const AlertSchema = new Schema({
 }, { timestamps: true });
 AlertSchema.index({ ownerId: 1, nodeId: 1, code: 1, status: 1 });
 
+
+const CloudCredentialSchema = new Schema({
+  credId: { type: String, required: true, unique: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  provider: { type: String, enum: ["render", "docker", "github", "vps", "cloud"], default: "render" },
+  serviceName: { type: String, required: true, trim: true },
+  allowedServiceId: { type: String, default: "", trim: true },
+  boundNodeId: { type: String, default: null, index: true },
+  secretHash: { type: String, required: true, unique: true },
+  secretHint: { type: String, required: true },
+  pendingSecretHash: { type: String, default: null, index: true, sparse: true },
+  pendingSecretHint: { type: String, default: "" },
+  generation: { type: Number, default: 1 },
+  status: { type: String, enum: ["active", "rotating", "revoked"], default: "active", index: true },
+  expiresAt: { type: Date, default: null },
+  lastUsedAt: { type: Date, default: null }
+}, { timestamps: true });
+CloudCredentialSchema.index({ ownerId: 1, provider: 1, status: 1 });
+
+const NodeSnapshotSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  sourceNodeId: { type: String, required: true },
+  dbIndex: { type: Number, required: true, min: 0, max: 31 },
+  dbMeta: { type: Schema.Types.Mixed, default: null },
+  keyCount: { type: Number, default: 0 },
+  byteSize: { type: Number, default: 0 },
+  encryptedRecords: { type: String, required: true },
+  capturedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+NodeSnapshotSchema.index({ logicalNodeId: 1, dbIndex: 1 }, { unique: true });
+
 module.exports = {
   User: mongoose.model("User", UserSchema),
   Session: mongoose.model("Session", SessionSchema),
@@ -183,5 +259,7 @@ module.exports = {
   AuditLog: mongoose.model("AuditLog", AuditLogSchema),
   ErrorLog: mongoose.model("ErrorLog", ErrorLogSchema),
   PairingSession: mongoose.model("PairingSession", PairingSessionSchema),
-  Alert: mongoose.model("Alert", AlertSchema)
+  Alert: mongoose.model("Alert", AlertSchema),
+  CloudCredential: mongoose.model("CloudCredential", CloudCredentialSchema),
+  NodeSnapshot: mongoose.model("NodeSnapshot", NodeSnapshotSchema)
 };

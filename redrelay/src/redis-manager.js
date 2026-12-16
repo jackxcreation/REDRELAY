@@ -118,6 +118,7 @@ class RedisManager {
   }
 
   resolveBackend() {
+    if (this.cfg.redisBinaryPath && fs.existsSync(this.cfg.redisBinaryPath)) return { type: "native", binary: this.cfg.redisBinaryPath };
     const pref = String(this.cfg.redisBackend || "auto").toLowerCase();
     if (pref === "external") return { type: "external", binary: null };
     const detected = detectRedisBackend();

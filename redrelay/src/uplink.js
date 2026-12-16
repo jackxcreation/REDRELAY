@@ -17,6 +17,8 @@ class HubUplink {
     this.reconnectDelayMs = 1500; this.openedAtMs = 0; this.reconnectTimer = null; this.heartbeatTimer = null; this.telemetryTimer = null;
     this.missedPongs = 0; this.lastHubMsgAt = null; this.lastError = null;
     this.activeRequests = new Map();
+    this.customTelemetryProvider = null;
+    this.customProfileProvider = null;
   }
 
   getWsEndpoint() {
@@ -63,17 +65,19 @@ class HubUplink {
     this.lastError = null;
     const ws = new WebSocket(url, {
       handshakeTimeout: 12000, perMessageDeflate: false, rejectUnauthorized: true,
-      headers: { "x-node-id": this.cfg.nodeId, "x-node-secret": this.cfg.nodeSecret, "x-device-id": this.cfg.deviceId, "x-agent-version": AGENT_VERSION }
+      headers: { "x-node-id": this.cfg.nodeId, "x-node-secret": this.cfg.nodeSecret, "x-device-id": this.cfg.deviceId, "x-agent-version": AGENT_VERSION, "x-runtime-type": this.cfg.runtimeType || "edge" }
     });
     this.ws = ws;
 
     ws.on("open", async () => {
       this.connected = true; this.openedAtMs = Date.now(); this.missedPongs = 0;
       this.lastHubMsgAt = new Date().toISOString(); this.lastError = null;
-      const profile = (this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
-        ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
-        : await initDeviceProfileAsync(false);
-      this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, profile });
+      const profile = this.customProfileProvider
+        ? await this.customProfileProvider()
+        : ((this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
+          ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
+          : await initDeviceProfileAsync(false));
+      this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile });
       this.startLoops();
       await this.pushTelemetry(false);
       this.onStateChange(this.getStatus());
@@ -141,7 +145,8 @@ class HubUplink {
   async pushTelemetry(forceGps) {
     if (!this.connected) return null;
     try {
-      const [hw, redis] = await Promise.all([collectTelemetry({ cfg: this.cfg, forceGps }), this.redisMgr.getRedisSummary().catch(() => null)]);
+      const hwPromise = this.customTelemetryProvider ? this.customTelemetryProvider({ cfg: this.cfg, forceGps }) : collectTelemetry({ cfg: this.cfg, forceGps });
+      const [hw, redis] = await Promise.all([hwPromise, this.redisMgr.getRedisSummary().catch(() => null)]);
       this.sendJson({ type: "telemetry", nodeId: this.cfg.nodeId, hardware: hw, redis });
       return { hardware: hw, redis };
     } catch { return null; }
