@@ -24,7 +24,7 @@ const {
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -1259,7 +1259,10 @@ async function authenticateGateway(req, res, next) {
     const principal = await resolveGatewayBearer(auth.slice(7));
     if (!principal) { recordGatewayAuthFail(ip); return res.status(401).json({ ok: false, error: "Unauthorized" }); }
     if (!checkTokenRateLimit(principal.cacheKey, principal.rateLimitPerMin)) return res.status(429).json({ ok: false, error: "Token rate limit exceeded" });
-    if (req.params.nodeId && principal.nodeId !== req.params.nodeId) return res.status(403).json({ ok: false, error: "Token does not match target node" });
+    if (req.params.nodeId && !isExplicitNodeAuthorizedForPrincipal(req.params.nodeId, principal)) {
+      const sameOwnerNode = await Node.findOne({ nodeId: req.params.nodeId, ownerId: principal.ownerId, revoked: false }).select("_id").lean().catch(() => null);
+      if (!sameOwnerNode) return res.status(403).json({ ok: false, error: "Token does not match target node" });
+    }
     req.principal = principal; next();
   } catch (err) { safeError(res, err, "Gateway authentication failed"); }
 }

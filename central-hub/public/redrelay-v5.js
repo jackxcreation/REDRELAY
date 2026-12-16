@@ -1627,7 +1627,7 @@
       const red = n.redis || {};
       const fo = n.failover || {};
       const active = n.nodeId === window.state.activeNodeId;
-      const typeLabel = n.runtimeType === "render" ? "RENDER" : (n.profile && n.profile.platformType === "pc" ? "DESKTOP" : "ANDROID");
+      const typeLabel = n.runtimeType === "github" ? "GITHUB" : n.runtimeType === "render" ? "RENDER" : (n.profile && n.profile.platformType === "pc" ? "DESKTOP" : "ANDROID");
       const batStr = bat.percentage != null ? (bat.percentage + "%" + (bat.charging ? " ⚡" : "")) : "N/A";
       const tempVal = tmp.batteryC != null ? tmp.batteryC : tmp.cpuC;
       const tempStr = tempVal != null ? (tempVal + "°C") : "N/A";

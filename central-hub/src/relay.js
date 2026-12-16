@@ -582,6 +582,14 @@ function resolveEffectiveNodeId(nodeId, ownerId) {
   return nodeId;
 }
 
+function isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal) {
+  if (!explicitNodeId || !principal) return true;
+  if (principal.nodeId === explicitNodeId) return true;
+  if (resolveEffectiveNodeId(explicitNodeId, principal.ownerId) === principal.nodeId) return true;
+  if (resolveEffectiveNodeId(principal.nodeId, principal.ownerId) === explicitNodeId) return true;
+  return false;
+}
+
 function releasePendingBytes(rec, p) {
   if (!p || !p.payloadBytes || p.bytesReleased) return;
   p.bytesReleased = true;
@@ -1026,8 +1034,18 @@ function attachWebSockets(httpServer) {
         if (!principal && rawToken) principal = await resolveGatewayBearer(rawToken);
         if (socketClosed || socket.destroyed) return;
         if (!principal) { recordGatewayAuthFail(ip); return safeFail("401 Unauthorized"); }
-        if (explicitNodeId && principal.nodeId !== explicitNodeId) return safeFail("403 Forbidden");
-        if (!principal.isAdmin && !principal.allowedDbs.includes(db)) return safeFail("403 Forbidden");
+        if (explicitNodeId && !isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal)) {
+          const sameOwnerNode = await Node.findOne({ nodeId: explicitNodeId, ownerId: principal.ownerId, revoked: false }).select("_id").lean().catch(() => null);
+          if (socketClosed || socket.destroyed) return;
+          if (!sameOwnerNode) {
+            recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_NODE_MISMATCH", message: "WS rejected: token belongs to " + principal.nodeId + " but client requested " + explicitNodeId, path: urlObj.pathname, method: "WS", ip });
+            return safeFail("403 Forbidden");
+          }
+        }
+        if (!principal.isAdmin && !principal.allowedDbs.includes(db)) {
+          recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_DB_FORBIDDEN", message: "WS rejected: token '" + principal.name + "' allowed DBs [" + principal.allowedDbs.join(",") + "] does not include DB " + db, path: urlObj.pathname, method: "WS", ip });
+          return safeFail("403 Forbidden");
+        }
         const existingSet = clientSocketsByTokenHash.get(principal.cacheKey);
         if (existingSet && existingSet.size >= MAX_WS_PER_TOKEN) return safeFail("429 Too Many Requests");
 
@@ -1324,5 +1342,5 @@ module.exports = {
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal
 };
