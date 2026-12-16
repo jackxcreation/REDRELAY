@@ -2,18 +2,18 @@
 
 # ⚡ redrelay
 
-### Turn Any Android Phone (Termux) or PC Into a 24×7 Cloud-Accessible Edge Redis Node
+### Turn Any Android Phone, PC, or Cloud Container Into a 24×7 Cloud-Accessible Redis Node
 
-**Zero Port-Forwarding · Auto-Adaptive (Android Termux + Windows/macOS/Linux) · Outbound TLS WSS Uplink · Streaming AES-256-GCM AOF Backups · Cloud Console V5**
+**Zero Port-Forwarding · Auto-Adaptive (Android Termux · Windows/macOS/Linux · Render · GitHub Cloud) · Automatic Failover · One-Line `REDRELAY_URI` · Cloud Console V5**
 
 [![npm version](https://img.shields.io/npm/v/redrelay?style=for-the-badge&color=00e599&label=redrelay)](https://www.npmjs.com/package/redrelay)
-[![Version](https://img.shields.io/badge/Release-v3.0.1-f43f5e?style=for-the-badge)](package.json)
+[![Version](https://img.shields.io/badge/Release-v3.2.0-f43f5e?style=for-the-badge)](package.json)
 [![SDK version](https://img.shields.io/npm/v/redrelay-sdk?style=for-the-badge&color=38bdf8&label=redrelay-sdk)](https://www.npmjs.com/package/redrelay-sdk)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-a78bfa?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
-[![Platforms](https://img.shields.io/badge/Platforms-Termux%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-f59e0b?style=for-the-badge)](#smart-cross-platform-engine)
-[![License: MIT](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#license)
+[![Platforms](https://img.shields.io/badge/Runtimes-Termux%20%7C%20PC%20%7C%20Render%20%7C%20GitHub-f59e0b?style=for-the-badge)](#one-package-four-environments)
+[![License](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#license)
 
-[**Cloud Console V5**](https://redrelay.onrender.com/login) · [**Quickstart**](#60-second-zero-config-quickstart) · [**Architecture**](#how-the-edge-agent-works) · [**Cross-Platform Engine**](#smart-cross-platform-engine) · [**Thermal & Concurrency Guard**](#thermal--concurrency-protection) · [**CLI Reference**](#cli-reference) · [**Config Keys**](#configuration--privacy-controls) · [**Backups**](#streaming-encrypted-backups--aof-restore) · [**Troubleshooting**](#troubleshooting--24x7-pro-tips)
+[**Live Cloud Console**](https://redrelay.onrender.com/login) · [**Quickstart**](#quickstart--pick-your-runtime) · [**Auto-Failover**](#zero-downtime-auto-failover--instant-migration) · [**Connect Apps**](#connect-your-apps-in-one-env-line) · [**CLI Reference**](#cli-reference) · [**Backups**](#encrypted-local-backups--restore) · [**Troubleshooting**](#troubleshooting--24x7-pro-tips)
 
 </div>
 
@@ -21,211 +21,101 @@
 
 ## Why `redrelay`?
 
-Self-hosting Redis usually means opening router ports, fighting CGNAT/dynamic IPs, babysitting crashed processes, or paying monthly for managed cloud RAM.
+Managed cloud Redis gets expensive fast. Self-hosting it yourself usually means fighting router port-forwarding, CGNAT, dynamic IPs, crashed daemons, and panicking the moment your home Wi-Fi drops or your phone battery dies.
 
-**`redrelay` v3.0.1** turns any idle **Android smartphone (F-Droid Termux)** or **Windows / macOS / Linux PC** into a supervised, production-hardened 24×7 Redis edge node with **32 logical databases (`DB 0–31`)**. The agent connects *outbound* over TLS (`wss://`) to the **RedRelay Central Hub (`https://redrelay.onrender.com`)**, so it operates seamlessly behind home Wi-Fi, 4G/5G CGNAT, and corporate firewalls with **zero open inbound ports**.
+**`redrelay` v3.2.0** solves all of that with one package. Drop it onto an old **Android phone (Termux)**, a **Windows / macOS / Linux PC**, a **Render Web Service**, or a **GitHub Actions cloud runner**—it automatically detects where it's running, configures Redis safely for that environment, and opens a persistent outbound TLS tunnel to the **RedRelay Central Hub (`https://redrelay.onrender.com`)**.
+
+No open router ports. No static IP required. Full access to **32 isolated Redis databases (`DB 0–31`)** from anywhere in the world—with automatic failover if a device ever goes offline.
 
 ```bash
 npm install -g redrelay && redrelay start
 ```
 
-> **Zero-Friction Install (Works Even If npm Blocks `postinstall`):** Newer npm/pnpm environments may restrict lifecycle scripts by default. Running `npm install -g redrelay && redrelay start` handles everything automatically—detecting Android Termux vs. PC, auto-installing local `redis` on Termux if missing, configuring OS auto-start, opening your browser for 1-click pairing, saving credentials with `chmod 0600`, and launching the supervised background daemon. To allow automatic postinstall setup directly during install, use `npm install -g --allow-scripts=redrelay redrelay`.
+---
+
+## What's New in v3.2.0
+
+* **Auto-Adaptive Cloud Runtimes (Render + GitHub):** Beyond Android Termux and PCs, `redrelay` now detects **Render** and **GitHub Actions** automatically—handling container memory limits, health endpoints, and headless zero-browser pairing out of the box.
+* **Automatic Failover & Instant Device Migration:** If your primary phone loses internet, runs out of recharge, or shuts down, the Central Hub automatically shifts your traffic, DB names, and mirrored keys to an online standby node—**without changing a single `.env` file in your backend apps**.
+* **1-Click GitHub Cloud Runners & Emergency Backup:** Connect a dedicated GitHub account in Cloud Console V5 to launch cloud Redis runners on demand, rotate them seamlessly with zero dropped connections, or keep them ready as an automatic emergency backup when your edge device drops offline.
+* **Service-Scoped Cloud Credentials:** Generate isolated, revocable, zero-downtime rotatable keys per cloud deployment instead of sharing one global secret.
+* **Cloud Console V5:** Dedicated `/login` & `/signup`, Obsidian Dark & Light themes, Live Topology view, Connection Doctor, Request Latency Waterfall, Data Browser, Web CLI, and real-time MongoDB audit & error logs.
 
 ---
 
-## 60-Second Zero-Config Quickstart
+## One Package, Four Environments
 
-1. **Install & launch (Android Termux or PC):**
-   ```bash
-   npm install -g redrelay && redrelay start
-   ```
-2. **Approve your device in Cloud Console V5:**
-   Setup automatically opens `https://redrelay.onrender.com/pair?code=RR-XXXX-XXXX`. Sign in at `/login` (or create a free account at `/signup`), verify your device hardware specs in the approval modal, and click **Add & Connect**.
-3. **Verify live WSS uplink, telemetry & network RTT:**
+Install the exact same package anywhere—`redrelay` inspects its host and adapts automatically:
+
+| Capability | 📱 Android Termux | 💻 Windows / macOS / Linux PC | ☁️ Render Cloud | 🐙 GitHub Cloud Runner |
+| :--- | :--- | :--- | :--- | :--- |
+| **Pairing Flow** | 1-click browser approval | 1-click browser approval | Zero-browser (`REDRELAY_CLOUD_KEY`) | 1-click launch from Cloud Console |
+| **Redis Setup** | Auto-installed via `pkg` on local Unix socket | Auto-picks Native → WSL2 → Docker | Auto rootless Redis + container RAM cap | Auto native Redis on runner VM |
+| **Keep-Alive & Startup** | `Termux:Boot` + wake-lock + supervisor | Silent OS startup (VBS / LaunchAgent / systemd) | Built-in health endpoint + Hub 5-min ping-pong | Managed runtime budget + seamless handoff |
+| **Safety & Guards** | Smart thermal scaling & `46°C` write cutoff | Full performance + crash-loop protection | OOM-safe memory cap + honest durability status | Pre-exit snapshot sync + clean shutdown |
+| **Telemetry** | Battery, temp, CPU/GPU, 4G/5G/Wi-Fi, opt-in GPS | CPU, RAM, disk, GPU, AC/battery, network | Container RAM, CPU, IP, health & ping-pong | Runner RAM, CPU, countdown & live logs |
+
+---
+
+## Quickstart — Pick Your Runtime
+
+### 1. Android Phone (F-Droid Termux) or PC (Windows / macOS / Linux)
+
+```bash
+npm install -g redrelay && redrelay start
+```
+
+1. Setup detects your OS, prepares local Redis, configures background auto-start, and opens `https://redrelay.onrender.com/pair?code=RR-XXXX-XXXX`.
+2. Sign in (or create a free account), check your device specs in the popup, and click **Add & Connect**.
+3. Confirm everything is live:
    ```bash
    redrelay status
-   redrelay stats
    redrelay doctor --net
    ```
-4. **Connect your backend app in 1 `.env` line:**
-   Open **Cloud Console V5 → Connections & Access → REDRELAY_URI & API Tokens → + New API Token**, copy your scoped `REDRELAY_URI=...` into `.env`, and connect via [`redrelay-sdk`](https://www.npmjs.com/package/redrelay-sdk).
+
+> **Note:** Even if your npm/pnpm config blocks `postinstall` scripts, running `redrelay start` right after install completes the full setup automatically.
 
 ---
 
-## How the Edge Agent Works
+### 2. Render Cloud (Zero-Browser Deploy)
 
-```text
-┌───────────────────────────────────────────────────────────────────────────┐
-│                      RedRelay Central Cloud Hub                           │
-│                       [https://redrelay.onrender.com](https://redrelay.onrender.com)                       │
-│   Cloud Console V5 (/login, /signup, /console) · Gateway · Alerts · Logs  │
-└────────────────────────────────────▲──────────────────────────────────────┘
-                                     │ Outbound TLS WSS (/_agent/uplink)
-                                     │ 8s heartbeat · 16s failover · zero open ports
-┌────────────────────────────────────┴──────────────────────────────────────┐
-│                      redrelay Supervised Daemon                           │
-│  ┌─────────────────────┐  ┌─────────────────────┐  ┌───────────────────┐  │
-│  │  DaemonSupervisor   │  │  Security & Guard   │  │     Telemetry     │  │
-│  │ Bounded auto-spawn  │  │ Thermal cutoff 46°C │  │ Privacy-first     │  │
-│  │ Exclusive PID lock  │  │ Primitive arg check │  │ GPS OFF by def.   │  │
-│  └──────────┬──────────┘  └──────────┬──────────┘  └─────────┬─────────┘  │
-│             └────────────────────────┼───────────────────────┘            │
-│                                      ▼                                    │
-│                   Local Redis Engine (32 DBs · AOF everysec)              │
-│      📱 Termux: Unix Domain Socket (~/.redrelay/redis.sock, auto-pkg)     │
-│      💻 PC: Native / WSL2 / Docker (127.0.0.1:6379, mounted conf)         │
-└───────────────────────────────────────────────────────────────────────────┘
-```
-
-### Core Lifecycle Guarantees
-- **Supervised Process Recovery (`DaemonSupervisor`):** Runs the worker under a lightweight supervisor with exclusive PID lockfiles (`~/.redrelay/daemon.lock`) and exponential backoff respawn (`max 5 crashes / 5m`) to prevent runaway crash loops.
-- **Fast Mobile Network Failover:** `8s` WebSocket heartbeat detects dropped 4G/5G/Wi-Fi handovers within `16s`, enforces a `15s` stability window before resetting reconnect backoff, honors Hub `{ type: "reconnect", afterMs }` drain hints, and only wipes local secrets on explicit `4410`/revoked closes.
-- **Zero-Exposure Local Engine:** Local `redis-server` binds strictly to `~/.redrelay/redis.sock` (Termux) or `127.0.0.1` (PC) with a generated 48-char hex `requirepass` stored inside a `0600` config file—never exposed in process `argv`.
+1. Open **Cloud Console V5 → + Link → Render Cloud** and click **Create Scoped Key** to copy your `REDRELAY_CLOUD_KEY`.
+2. Create a Web Service on Render with:
+   * **Build Command:** `npm install redrelay`
+   * **Start Command:** `npx redrelay start`
+   * **Environment Variable:** `REDRELAY_CLOUD_KEY=rrc_...`
+3. Deploy. Your node pairs automatically, exposes its health & ping-pong route, caps memory safely for the container, and stays awake via the Hub's 5-minute keep-alive check.
 
 ---
 
-## What's New in v3.0.1 & v3.0.0
+### 3. GitHub Cloud Runner (1-Click from Console)
 
-### v3.0.1 — Termux Zero-Friction Stability Patch
-- **Supervisor Boot Fix:** Fixed `src/supervisor.js` execution guard when spawned through `bin/redrelay.js _supervisor`, ensuring `redrelay start` launches and persists cleanly in the background on Android Termux and PCs.
-- **Unix Socket Client-Cache Race Fix:** Cleared pre-boot cached TCP clients in `src/redis-manager.js` before polling a newly spawned `redis-server` on `redis.sock`, eliminating false startup timeouts (`Local Redis failed to start`).
-- **Automatic Termux Redis Recovery:** If `postinstall` was skipped by npm script policies and `redis-server` is missing on Termux, `redrelay start` automatically runs `pkg install -y redis` and boots immediately.
-- **Legacy Hub URL Migration:** Automatically migrates legacy placeholder Hub URLs in `~/.redrelay/config.json` to `https://redrelay.onrender.com`.
-
-### v3.0.0 — Security, Streaming Backup & Hardening Release
-- **Streaming AES-256-GCM Backups (`RRB2`) & AOF-Aware Restore:** Replaced full-file `readFileSync` buffering with constant-RAM streaming encryption + async `scrypt` (preserving backward compatibility with legacy `RRBK` v1 backups). `BGSAVE` polls `INFO persistence`, every snapshot undergoes post-write SHA-256 verification, and `restore` clears stale `appendonlydir` before loading `dump.rdb` and rebuilding AOF live.
-- **Defense-in-Depth Agent Hardening:** Strict primitive command argument validation (`areAllArgsPrimitives`) before `ioredis` execution, automatic `SLOWLOG` key/value redaction prior to telemetry push, mounted `redis-docker.conf` (no `--requirepass` in Docker `argv`), disk-full-safe `auditStream` handling, and cross-platform PID identity verification on Windows/macOS.
+1. Open **Cloud Console V5 → Devices & Telemetry → GitHub Actions Cloud Orchestrator**.
+2. Connect a **new/dedicated GitHub account** (recommended for experimental cloud runners).
+3. Click **Launch GitHub Redis**—or toggle **Use GitHub as Emergency Backup** so a cloud runner spins up automatically only when your primary device goes down.
 
 ---
 
-## Smart Cross-Platform Engine
+## Zero-Downtime Auto-Failover & Instant Migration
 
-`redrelay` inspects the host OS at setup and runtime, adapting its Redis backend, startup persistence, and telemetry collectors automatically:
+Self-hosted hardware shouldn't mean fragile apps. RedRelay treats your linked devices as a resilient fleet:
 
-| Capability | Android Termux (Phone Mode) | Windows / macOS / Linux (PC Mode) |
-| :--- | :--- | :--- |
-| **Environment Verification** | Verifies official **F-Droid Termux** (`TERMUX_APK_RELEASE=F_DROID`); blocks signature-mismatched Play Store/GitHub builds and downloads the official F-Droid APK to `Downloads/redrelay-apks/` | Auto-detects Windows, macOS, or Linux OS, CPU model, cores, RAM, GPU, and active network interface |
-| **Redis Backend** | Auto-installs `redis`, `termux-api`, `curl`, `procps`, `iproute2` via `pkg` (with runtime auto-install fallback on `redrelay start`); uses low-overhead Unix Domain Socket (`~/.redrelay/redis.sock`) | Auto-selects **Native** (`redis-server` / `valkey-server` / `memurai.exe`) → **WSL2** → **Docker (`redis:7-alpine` with mounted `redis-docker.conf`)**, or auto-installs via `winget` / `brew` / `apt` |
-| **Companion Apps & Startup** | Auto-detects & downloads missing F-Droid `Termux:API` & `Termux:Boot` APKs, opens Install & Battery/Permission screens, writes `~/.termux/boot/01-redrelay.sh` + `termux-wake-lock` | **Windows:** Silent `Startup/RedRelay.vbs` (zero console window) · **macOS:** `LaunchAgent` plist · **Linux:** `systemd --user` unit |
-| **Hardware Telemetry** | Battery %, charging, battery/CPU temp (°C), CPU/GPU load, carrier/5G/Wi-Fi speed, IST daily data usage, opt-in GPS | CPU usage & clock, RAM, disk usage, GPU name, AC/laptop battery status, live interface throughput |
-| **Thermal Protection** | Dynamic concurrency & Redis `hz` scaling across `performance` → `charging_eco` → `thermal_throttle` → hard write cutoff (`46°C`) | Full performance mode with optional `powerOverride` |
+* **Encrypted Key Mirroring:** Periodically mirrors your active databases (encrypted) to the Hub, and triggers an automatic pre-emptive capture if a phone's battery drops critically low or overheats.
+* **Zero-`.env`-Change Failover:** When your primary phone or server goes offline, the Hub restores your mirrored keys and DB names onto your healthiest online standby node and routes all existing `REDRELAY_URI` tokens there automatically.
+* **Zero-Error Changeover Buffer:** Optionally attach your own separate MongoDB URI in GitHub Settings to absorb live reads, writes, and deletes during runner transitions or emergency cold-starts—then flush every change back into Redis the moment the new node connects.
+* **Split-Brain-Safe Failback:** When your original phone comes back online days later, the Hub won't serve stale data—one click on **Safe Failback** syncs all fresh keys from the standby back to your phone before switching traffic home.
 
 ---
 
-## Thermal & Concurrency Protection
+## Connect Your Apps in One `.env` Line
 
-Designed to keep mobile hardware safe during 24×7 operation without sacrificing pipelined Redis speed:
-
-| Mode | Trigger Condition (Default) | Redis `hz` | Max Queue Depth | Write Behavior |
-| :--- | :--- | :---: | :---: | :--- |
-| **`performance`** | Normal temperature & unplugged | `6` | `128` | Full read/write (`64` concurrent ops) |
-| **`charging_eco`** | Charging or `>= 39°C` (recovers `< 36°C`) | `3` | `64` | Full read/write, reduced background CPU |
-| **`thermal_throttle`** | `>= 43°C` (recovers `< 39°C`) | `2` | `32` | Bounded queue depth to cool SoC |
-| **Hard Safety Cutoff** | `>= 46°C` *(cannot be bypassed by `powerOverride`)* | `2` | `32` | **Writes paused (`HTTP 503`)**, reads remain available |
-
----
-
-## CLI Reference
-
-| Command | Description |
-| :--- | :--- |
-| `redrelay setup [--hub <url>] [--force] [--no-clear]` | Run guided setup, Redis backend detection, OS auto-start & browser pairing (`--force` overrides the F-Droid check on Android) |
-| `redrelay start` | Start the detached 24×7 supervised background daemon (auto-runs setup if unlinked; auto-installs `redis` on Termux if missing) |
-| `redrelay stop` | Gracefully save local Redis (`SHUTDOWN SAVE`), stop daemon, release lock & wake-lock |
-| `redrelay restart` | Cleanly stop and relaunch the supervised background daemon |
-| `redrelay status` | Show daemon PID, Hub URL, linked node ID, WSS uplink state, durability & power mode |
-| `redrelay stats` | Print live device hardware telemetry (battery, temp, CPU, RAM, network) & local Redis stats |
-| `redrelay link [--hub <url>]` | Re-pair device with the Cloud Hub via browser approval popup |
-| `redrelay unlink` | Remotely revoke Hub node + all tokens, remove PC autostart & wipe local credentials |
-| `redrelay backup [create\|list\|verify\|restore <id>]` | Manage local streaming AES-256-GCM encrypted & SHA-256 verified backups |
-| `redrelay logs [agent\|redis\|audit]` | Native cross-platform live log stream (works on Windows, macOS, Linux & Termux; `Ctrl+C` safe) |
-| `redrelay bench [ops]` | Run local Redis baseline benchmark (`SET + GET` throughput & p95 latency) |
-| `redrelay doctor [--net]` | Full environment diagnostic (F-Droid, add-ons, Redis backend, boot, Hub readiness) + 10-probe RTT/jitter/loss test |
-| `redrelay config show \| set <key> <value>` | View current config (secrets redacted) or apply validated config updates |
-| `redrelay update` | Upgrade global `redrelay` to `@latest` and restart the daemon automatically |
-
----
-
-## Configuration & Privacy Controls
-
-All settings are strictly validated before atomic persistence (`chmod 0600`) to `~/.redrelay/config.json`. Run `redrelay restart` after changing Redis or uplink settings.
-
-```bash
-redrelay config show
-redrelay config set redisMaxMemory 512mb
-redrelay config set redisEvictionPolicy allkeys-lru
-redrelay config set redisBackend docker
-redrelay config set gps true
-redrelay restart
-```
-
-| Config Key | Allowed Values / Range | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `hubUrl` | Valid `https://` URL (`http://` on localhost only) | `https://redrelay.onrender.com` | Central Hub endpoint |
-| `deviceName` | 2–48 chars | Auto-detected | Display name shown during pairing |
-| `redisMaxMemory` | `\d+(kb\|mb\|gb)` (e.g. `256mb`, `512mb`, `1gb`) | Auto by RAM (`256mb`–`512mb`) | Local Redis `maxmemory` cap |
-| `redisEvictionPolicy` | `noeviction`, `allkeys-lru`, `volatile-lru`, `allkeys-lfu`, `volatile-lfu`, `volatile-ttl`, `allkeys-random` | `noeviction` | Eviction policy (`noeviction` protects durable data) |
-| `redisBackend` | `auto`, `native`, `docker`, `wsl`, `external` | `auto` | Local Redis runtime engine (PC & Termux) |
-| `aofEnabled` | `true` \| `false` | `true` | Enables Redis AOF durability (`appendfsync everysec`) |
-| `redisUseUnixSocket` | `true` \| `false` | `true` (Termux) / `false` (PC) | Connects to local Redis via `~/.redrelay/redis.sock` |
-| `powerOverride` | `auto`, `performance`, `charging_eco`, `thermal_throttle` | `auto` | Thermal concurrency & Redis `hz` guard profile |
-| `backupIntervalMin` | `5`–`1440` | `60` | Scheduled local encrypted backup interval (minutes) |
-| `backupRetentionCount` | `1`–`50` | `10` | Maximum local backups kept before rotating oldest |
-| `backupEncrypt` | `true` \| `false` | `true` | Encrypts local RDB backups with streaming AES-256-GCM |
-| `telemetryIntervalMs` | `5000`–`300000` | `15000` | Hardware & Redis telemetry push interval |
-| `gpsIntervalMs` | `30000`–`3600000` | `60000` | GPS polling interval when `gps` is enabled |
-| `maxPipelineSize` | `10`–`500` | `100` | Max commands allowed in a single pipeline batch |
-| `deviceInfo` / `battery` / `network` | `true` \| `false` | `true` | Privacy toggles for device specs, battery & carrier speed |
-| `networkDetails` / `gps` | `true` \| `false` | **`false`** | Opt-in privacy toggles for Wi-Fi SSID/IP & GPS location |
-
----
-
-## Streaming Encrypted Backups & AOF Restore
-
-Backups run locally on the edge device using constant-RAM streaming encryption without stalling live Redis traffic:
-
-```bash
-redrelay backup create            # Runs BGSAVE, streams AES-256-GCM encryption & verifies SHA-256
-redrelay backup list              # Lists retained local backups with sizes & verification state
-redrelay backup verify            # Re-verifies latest (or specific) backup integrity
-redrelay backup restore <id>      # Stops Redis, clears stale AOF, restores RDB & rebuilds AOF live
-```
-
-- **Safe Rollback Copies:** Up to 2 automatic `.pre-restore.*` snapshots are retained in `~/.redrelay/redis-data/` so failed restores roll back cleanly.
-- **Off-Device Disaster Recovery:** Backups live locally under `~/.redrelay/backups/`. Periodically copy `~/.redrelay/backups/` (or use **Data Browser → Export JSON** in Cloud Console V5) to external storage for off-device recovery.
-
----
-
-## Local File Layout & Security
-
-All agent state lives under `~/.redrelay/` with `chmod 0700` directories and `chmod 0600` secret files:
-
-```text
-~/.redrelay/
-├── config.json          # Linked node credentials, Redis password & settings (0600)
-├── redis.conf           # Generated Redis config — keeps requirepass out of process argv (0600)
-├── redis.sock           # Local Unix Domain Socket on Android Termux (0700)
-├── daemon.pid / .lock   # Exclusive supervisor PID & stale-lock guard
-├── runtime.json         # Live uplink, power mode & concurrency guard snapshot
-├── backup-history.json  # Backup SHA-256 manifest, verification & restore history
-├── redis-data/          # Local dump.rdb & appendonlydir/
-├── backups/             # Streaming AES-256-GCM encrypted RDB snapshots (*.rdb.enc)
-└── logs/                # agent.log, redis.log & rotated 5MB audit.log
-```
-
-- **Zero Secrets in Process List:** Both native `redis-server` and PC Docker (`redis-docker.conf`) read `requirepass` from `0600` files instead of CLI flags.
-- **Command Allowlist & Frame Caps:** Dangerous admin commands (`FLUSHALL`, `CONFIG`, `EVAL`, `MODULE`, `DEBUG`, `KEYS`) are blocked by default; uplink responses are capped at `4 MB` (`HTTP 413`) to prevent WebSocket `1009` disconnects.
-- **Redacted Slowlog & Privacy Defaults:** Slowlog telemetry strips key/value arguments before leaving the device; GPS and Wi-Fi SSID/IP reporting are disabled by default.
-
----
-
-## Connect Your Apps (`redrelay-sdk`)
-
-Once your device is **LIVE WSS**, copy your single **`REDRELAY_URI`** from **Cloud Console V5 → Connections & Access → REDRELAY_URI & API Tokens** into your backend project's `.env`:
+No more juggling five separate Redis environment variables. Generate a scoped token in **Cloud Console V5 → Connections & Access → REDRELAY_URI & API Tokens** and paste one line into your backend's `.env`:
 
 ```env
 REDRELAY_URI=redrelay://jrt_your_token@redrelay.onrender.com/0?node=nd_xxxx&app=my_backend
 ```
+
+### Node.js (`redrelay-sdk` — `ioredis`-compatible)
 
 ```bash
 npm install redrelay-sdk
@@ -234,37 +124,132 @@ npm install redrelay-sdk
 ```js
 const { RedRelayIORedis } = require("redrelay-sdk");
 
-const redis = new RedRelayIORedis(); // Auto-reads process.env.REDRELAY_URI
-await redis.set("hello", "from-edge-redis", "EX", 3600);
-console.log(await redis.get("hello"));
+const redis = new RedRelayIORedis(); // Automatically reads process.env.REDRELAY_URI
+
+await redis.set("user:101", JSON.stringify({ name: "Chandan", plan: "pro" }), "EX", 3600);
+const user = JSON.parse(await redis.get("user:101"));
+
+const tx = await redis.multi().incr("orders:today").setex("lock:101", 30, "1").exec();
+```
+
+### Direct HTTP / cURL (Python, Go, Rust, Edge Workers)
+
+```bash
+curl -X POST "[https://redrelay.onrender.com/db/0](https://redrelay.onrender.com/db/0)" \
+  -H "Authorization: Bearer YOUR_JRT_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '["SET", "hello", "from-redrelay", "EX", "3600"]'
 ```
 
 ---
 
-## Environment Variables & CI/CD
+## Mobile Thermal & Edge Protection
 
-| Variable | Effect |
+Running Redis 24×7 on a smartphone requires respecting thermals and battery health. `redrelay` dynamically scales concurrency and background load without interrupting reads:
+
+| Mode | Trigger Condition (Default) | Behavior |
+| :--- | :--- | :--- |
+| **`performance`** | Normal temperature & unplugged | Full read/write throughput |
+| **`charging_eco`** | Charging or `>= 39°C` (recovers `< 36°C`) | Reduced background CPU to keep battery cool |
+| **`thermal_throttle`** | `>= 43°C` (recovers `< 39°C`) | Tighter queue limits to cool the SoC |
+| **Hard Safety Cutoff** | `>= 46°C` *(always enforced)* | Writes paused safely (`503`); reads stay online |
+
+---
+
+## Encrypted Local Backups & Restore
+
+Create, verify, and restore encrypted, checksummed Redis snapshots locally with minimal RAM overhead:
+
+```bash
+redrelay backup create          # Triggers snapshot, encrypts & verifies integrity
+redrelay backup list            # Lists retained backups, sizes & verification status
+redrelay backup verify          # Re-verifies backup integrity on disk
+redrelay backup restore <id>    # Safely restores snapshot with automatic rollback copy
+```
+
+---
+
+## CLI Reference
+
+| Command | Description |
 | :--- | :--- |
-| `REDRELAY_HUB_URL` | Override default Central Hub URL (`https://redrelay.onrender.com`) |
-| `REDRELAY_SKIP_POSTINSTALL=1` | Skip automatic interactive setup during `npm install -g redrelay` (also skipped when `CI=true`) |
-| `REDRELAY_ALLOW_NON_FDROID=1` | Bypass the official F-Droid Termux enforcement check on Android |
-| `REDRELAY_ALLOW_INSECURE_HTTP=1` | Permit non-localhost `http://` Hub URLs for private LAN testing only |
+| `redrelay setup [--hub <url>] [--force]` | Guided setup, Redis backend detection, OS auto-start & pairing |
+| `redrelay start \| stop \| restart` | Control the supervised 24×7 background daemon (foreground in cloud modes) |
+| `redrelay status \| stats` | Daemon status, WSS uplink health & live hardware/Redis telemetry |
+| `redrelay link \| unlink` | Re-pair device or remotely revoke Hub node, tokens & OS autostart |
+| `redrelay backup [create\|list\|verify\|restore <id>]` | Manage encrypted & verified local Redis backups |
+| `redrelay logs [agent\|redis\|audit]` | Native cross-platform live log stream (Windows, macOS, Linux & Termux) |
+| `redrelay bench [ops]` | Run local Redis throughput & p95 latency benchmark |
+| `redrelay doctor [--net]` | Full system check + 10-probe Hub RTT, jitter & packet-loss test |
+| `redrelay config show \| set <key> <value>` | View config (secrets masked) or apply validated updates |
+| `redrelay update` | Upgrade global `redrelay` to `@latest` and restart cleanly |
+
+---
+
+## Configuration & Privacy Controls
+
+Privacy is opt-in by default—**GPS location and Wi-Fi SSID/IP are OFF** unless you explicitly enable them. All config changes are validated before saving:
+
+```bash
+redrelay config show
+redrelay config set redisMaxMemory 512mb
+redrelay config set redisEvictionPolicy allkeys-lru
+redrelay config set gps true
+redrelay restart
+```
+
+| Config Key | Default | Description |
+| :--- | :--- | :--- |
+| `hubUrl` | `https://redrelay.onrender.com` | Central Hub URL (`https://` enforced outside localhost) |
+| `deviceName` | Auto-detected | Display name shown in Cloud Console V5 |
+| `redisMaxMemory` | Auto by RAM | Local Redis memory cap (e.g. `256mb`, `512mb`, `1gb`) |
+| `redisEvictionPolicy` | `noeviction` | Eviction strategy (`noeviction`, `allkeys-lru`, `volatile-ttl`, etc.) |
+| `redisBackend` | `auto` | Force `native`, `docker`, `wsl`, or `external` Redis backend |
+| `aofEnabled` | `true` | Enables append-only durability (`everysec`) |
+| `powerOverride` | `auto` | `auto`, `performance`, `charging_eco`, or `thermal_throttle` |
+| `backupIntervalMin` | `60` | Scheduled local encrypted backup interval (`5–1440` mins) |
+| `backupRetentionCount` | `10` | Number of local backups retained (`1–50`) |
+| `deviceInfo` / `battery` / `network` | `true` | Telemetry visibility toggles |
+| `networkDetails` / `gps` | **`false`** | Opt-in Wi-Fi SSID/IP & GPS location toggles |
+
+### Cloud & Automation Environment Variables
+
+| Variable | Purpose |
+| :--- | :--- |
+| `REDRELAY_CLOUD_KEY` | Service-scoped key for zero-browser Render & GitHub auto-pairing |
+| `REDRELAY_HUB_URL` | Point agent to a self-hosted Central Hub instance |
+| `REDRELAY_MAX_MEMORY` | Override auto-detected Redis memory cap in cloud containers |
+| `REDRELAY_MAX_RUNTIME_MIN` | Planned runtime window for ephemeral cloud runners (max `345`) |
+| `REDRELAY_SKIP_POSTINSTALL=1` | Skip auto-setup during install (also skipped when `CI=true`) |
+| `REDRELAY_ALLOW_NON_FDROID=1` | Bypass official F-Droid Termux verification on Android |
+
+---
+
+## Security Built In
+
+* **Zero Open Inbound Ports:** All communication flows through authenticated outbound TLS WebSockets.
+* **Scoped Least-Privilege Access:** Lock backend tokens to specific databases (`0–31`), key prefixes, read-only or read-write roles, and per-minute rate limits—with instant revocation from the Console.
+* **Safe Local Isolation:** Local Redis binds only to loopback/Unix socket with auto-generated credentials kept strictly out of process arguments, and slowlog entries are redacted before leaving your device.
+* **Multi-Tenant Guardrails:** Dangerous admin, blocking, and unbounded full-scan commands are blocked at the gateway to protect edge and cloud nodes from accidental overload.
 
 ---
 
 ## Troubleshooting & 24×7 Pro Tips
 
-- **npm `allowScripts` Skipped Auto-Setup During Install:** No action needed—simply run `redrelay start` (or `redrelay setup`) right after install, or install with `npm install -g --allow-scripts=redrelay redrelay`.
-- **Android — "Non-F-Droid Termux Detected":** Play Store and GitHub builds use incompatible signing keys with F-Droid's `Termux:API` and `Termux:Boot`. RedRelay downloads the official F-Droid APK to `Downloads/redrelay-apks/com.termux-fdroid.apk`. Uninstall the old Termux build, install the F-Droid APK, and run `pkg update -y && pkg install -y nodejs && npm install -g redrelay && redrelay start`.
-- **Android 12+ Background Stability:** Disable Android's Phantom Process Killer once over ADB so Termux stays alive 24×7:
+* **Android — "Non-F-Droid Termux Detected":** Play Store and GitHub Termux builds use different signing keys than F-Droid's `Termux:API` and `Termux:Boot`. RedRelay automatically saves the official F-Droid APK to `Downloads/redrelay-apks/`. Uninstall the old build, install the F-Droid APK, and run:
+  ```bash
+  pkg update -y && pkg install -y nodejs && npm install -g redrelay && redrelay start
+  ```
+* **Android 12+ Background Stability:** Disable Android's Phantom Process Killer once over ADB for rock-solid 24×7 uptime:
   ```bash
   adb shell device_config put activity_manager max_phantom_processes 2147483647
   ```
-- **Termux `CANNOT LINK EXECUTABLE "node"` Error:** Run a full package upgrade so `libc++` and `openssl` match Node.js:
+* **Termux `CANNOT LINK EXECUTABLE "node"` Error:** Upgrade Termux core libraries so `openssl` and `libc++` match Node.js:
   ```bash
   apt upgrade -y -o Dpkg::Options::="--force-confold"
   ```
-- **Windows PC Redis Backend:** RedRelay automatically detects native `redis-server.exe` / `memurai.exe`, **WSL2** (`wsl sudo apt install -y redis-server`), or **Docker Desktop** (automatically launches `redis:7-alpine`).
+* **Windows PC Redis:** Automatically picks up native `redis-server.exe` / `memurai.exe`, **WSL2**, or **Docker Desktop** with zero manual config.
+* **Render Free Disk Warning:** Render Free containers use ephemeral disks (files reset on restart). Enable **Auto-Failover / Sync Keys to Hub** in Cloud Console V5 so your keys survive restarts and redeploys cleanly.
 
 ---
 
