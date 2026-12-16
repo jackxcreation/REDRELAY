@@ -380,22 +380,34 @@ function untrackClientSocket(ws) {
 }
 
 function listClientConnections(nodeId, ownerId) {
-  const set = clientSocketsByNodeId.get(nodeId);
-  if (!set || !set.size) return [];
+  const targetNodeIds = new Set([nodeId]);
+  for (const [logicalId, route] of nodeFailoverRoutes.entries()) {
+    if (route && route.targetNodeId === nodeId && (!ownerId || String(route.ownerId) === String(ownerId))) {
+      targetNodeIds.add(logicalId);
+    }
+  }
   const out = [];
-  for (const ws of set) {
-    const m = ws.tokenMeta;
-    if (!m || String(m.ownerId) !== String(ownerId)) continue;
-    const lat = calcPercentiles(m.recentRtts || []);
-    out.push({
-      connId: m.connId, app: m.app, sdkVersion: m.sdkVersion || "unknown", nodeId: m.nodeId,
-      tokenName: m.name, tokenPrefix: m.tokenPrefix || (m.principal && m.principal.isAdmin ? "MASTER_ADMIN" : ""),
-      role: m.role, db: m.db, allowedDbs: m.principal && m.principal.allowedDbs ? m.principal.allowedDbs : "ALL",
-      ip: m.ip, connectedAt: m.connectedAt, uptimeSec: Math.floor((Date.now() - m.connectedAtMs) / 1000),
-      lastActivityAt: m.lastActivityAt, reqCount: m.reqCount || 0, getCount: m.getCount || 0, setCount: m.setCount || 0,
-      errorCount: m.errorCount || 0, errorRatePct: m.reqCount ? Number(((m.errorCount / m.reqCount) * 100).toFixed(2)) : 0,
-      p95Ms: lat ? lat.p95 : null, inFlight: m.inFlight || 0
-    });
+  for (const nid of targetNodeIds) {
+    const set = clientSocketsByNodeId.get(nid);
+    if (!set || !set.size) continue;
+    for (const ws of set) {
+      const m = ws.tokenMeta;
+      if (!m || String(m.ownerId) !== String(ownerId)) continue;
+      const lat = calcPercentiles(m.recentRtts || []);
+      out.push({
+        connId: m.connId,
+        app: nid !== nodeId ? (m.app + " (routed)") : m.app,
+        sdkVersion: m.sdkVersion || "unknown",
+        nodeId: m.nodeId,
+        routedViaFailover: nid !== nodeId,
+        tokenName: m.name, tokenPrefix: m.tokenPrefix || (m.principal && m.principal.isAdmin ? "MASTER_ADMIN" : ""),
+        role: m.role, db: m.db, allowedDbs: m.principal && m.principal.allowedDbs ? m.principal.allowedDbs : "ALL",
+        ip: m.ip, connectedAt: m.connectedAt, uptimeSec: Math.floor((Date.now() - m.connectedAtMs) / 1000),
+        lastActivityAt: m.lastActivityAt, reqCount: m.reqCount || 0, getCount: m.getCount || 0, setCount: m.setCount || 0,
+        errorCount: m.errorCount || 0, errorRatePct: m.reqCount ? Number(((m.errorCount / m.reqCount) * 100).toFixed(2)) : 0,
+        p95Ms: lat ? lat.p95 : null, inFlight: m.inFlight || 0
+      });
+    }
   }
   return out;
 }

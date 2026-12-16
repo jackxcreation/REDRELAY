@@ -1081,6 +1081,7 @@
         history.pushState({ tab, anchorId }, "", u.pathname + u.search);
       } catch {}
     }
+    if (typeof window.renderOnboardingChecklist === "function") window.renderOnboardingChecklist();
     if (anchorId) highlightAnchor(anchorId);
     syncAllCustomSelects();
   }
@@ -1157,12 +1158,17 @@
   window.renderOnboardingChecklist = function v5Onboarding() {
     const card = document.getElementById("onboardingCard");
     if (!card || !window.state) return;
+    // Never hijack non-overview workspaces (Web CLI, Data Browser, Devices, Alerts, etc.)
+    if (window.state.tab && window.state.tab !== "overview") {
+      card.classList.add("hidden");
+      return;
+    }
     try { if (localStorage.getItem("rr_onb_hidden") === "1") { card.classList.add("hidden"); return; } } catch {}
     const active = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
     const hasNode = window.state.nodes.length > 0;
     const isOnline = Boolean(active && active.online);
-    const hasToken = (window.state.tokens && window.state.tokens.length > 0) || Boolean(active && active.activeAppConnections > 0);
     const hasTraffic = Boolean(active && active.latency && active.latency.totalRequests > 0);
+    const hasToken = (window.state.tokens && window.state.tokens.length > 0) || Boolean(active && active.activeAppConnections > 0) || hasTraffic;
 
     const steps = [
       { done: true, title: "1. Understand Central Hub", desc: "Your cloud control plane routes TLS commands to edge nodes with zero open ports.", btn: { label: "Quick Tour", act: "tour" } },

@@ -301,7 +301,10 @@ async function onGithubNodeOnline(record) {
   if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== record.nodeId) {
     pendingEmergencyBackups.delete(oId);
     try {
-      await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
+      const rest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
+      const origDoc = await Node.findOne({ nodeId: emerg.logicalNodeId, ownerId: record.ownerId }).lean().catch(() => null);
+      const mergedMeta = Object.assign({}, nodeDoc.dbMeta || {}, (origDoc && origDoc.dbMeta) || {}, rest.restoredDbMeta || {});
+      await Node.updateOne({ nodeId: record.nodeId }, { $set: { dbMeta: mergedMeta } }).catch(() => {});
       if (isBridging(emerg.logicalNodeId)) {
         await flushBridgeToTargetNode(emerg.logicalNodeId, record.nodeId, record.ownerId);
       }

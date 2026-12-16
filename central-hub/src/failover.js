@@ -317,9 +317,24 @@ async function handleNodeOffline(record, reason) {
           migrateTokensPermanently: false,
           actor: "hub_auto_failover"
         });
-      } catch {
+      } catch (foErr) {
         if (emergencyBackupHandler) {
-          await emergencyBackupHandler(record.nodeId, record.ownerId, reason).catch(() => {});
+          try {
+            const launched = await emergencyBackupHandler(record.nodeId, record.ownerId, reason);
+            if (!launched) {
+              recordAuditLog({
+                ownerId: record.ownerId, nodeId: record.nodeId, category: "DEVICE",
+                action: "auto_failover_skipped", level: "warn", actor: "hub_auto_failover",
+                message: "Auto-failover skipped (" + (foErr && foErr.message ? foErr.message : "no standby") + ") and GitHub emergency backup is disabled or not connected"
+              });
+            }
+          } catch (ghErr) {
+            recordAuditLog({
+              ownerId: record.ownerId, nodeId: record.nodeId, category: "DEVICE",
+              action: "github_backup_failed", level: "error", actor: "hub_emergency_backup",
+              message: "Emergency GitHub backup launch failed: " + (ghErr && ghErr.message ? ghErr.message : "unknown error")
+            });
+          }
         }
       }
     }, waitMs);
@@ -341,7 +356,21 @@ async function handleNodeOnline(record) {
       activeTargetNodeId: route.targetNodeId,
       message: "Primary node is back online. Click Safe Failback to sync fresh keys back without split-brain."
     });
+    return;
   }
+
+  // Auto-mirror an initial encrypted Hub snapshot 15s after connect if none exists yet
+  const tSnap = setTimeout(async () => {
+    try {
+      if (!activeNodes.has(record.nodeId)) return;
+      const doc = await Node.findOne({ nodeId: record.nodeId, revoked: false }).lean();
+      if (!doc || !mergeFailoverConfig(doc.failover).enabled) return;
+      if (!doc.failover || !doc.failover.lastSnapshotAt) {
+        await captureNodeSnapshot(record.nodeId, doc.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+      }
+    } catch {}
+  }, 15000);
+  if (typeof tSnap.unref === "function") tSnap.unref();
 }
 
 async function handleNodeTelemetry(record) {
