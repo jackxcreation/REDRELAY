@@ -224,8 +224,8 @@ test("LIVE REDIS FI: real Redis 7 enforces ACL rr_runtime/default NOPERM fencing
     // 2. Fence primary -> BOTH direct default TCP client AND rr_runtime client MUST be rejected by Redis 7 ACL with NOPERM!
     const fSt = await rm.setFencingEpochEnforced(2, true);
     assert.equal(fSt.serverFenced, true);
-    const rogueDefault = new Redis({ host: "127.0.0.1", port, password: pw });
-    const rogueRuntime = new Redis({ host: "127.0.0.1", port, username: "rr_runtime", password: rm.cfg.runtimeAclPassword });
+    const rogueDefault = new Redis({ host: "127.0.0.1", port, password: pw, enableReadyCheck: false, maxRetriesPerRequest: 1 });
+    const rogueRuntime = new Redis({ host: "127.0.0.1", port, username: "rr_runtime", password: rm.cfg.runtimeAclPassword, enableReadyCheck: false, maxRetriesPerRequest: 1 });
     try {
       await assert.rejects(() => rogueDefault.set("rogue_key", "bad"), /NOPERM/i);
       await assert.rejects(() => rogueRuntime.set("rogue_key2", "bad"), /NOPERM/i);

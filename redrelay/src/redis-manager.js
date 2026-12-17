@@ -183,7 +183,7 @@ class RedisManager {
       const defArgs = ["SETUSER", "default", "reset", "on"];
       if (defaultPw) defArgs.push(">" + defaultPw);
       else defArgs.push("nopass");
-      defArgs.push("~*", "&*", "+@read");
+      defArgs.push("~*", "&*", "+@read", "+ping", "+select", "+auth", "+hello", "+echo", "+quit");
       if (fenced) defArgs.push("-@write");
       else defArgs.push("+@write");
       await adminConn.call("ACL", ...defArgs);
@@ -419,7 +419,7 @@ class RedisManager {
     }
     if (this.cfg && (this.cfg.agentAclPassword || this.cfg.runtimeAclPassword)) {
       const defPassPart = this.cfg.redisPassword ? (">" + escAclPw(this.cfg.redisPassword)) : "nopass";
-      lines.push("user default on " + defPassPart + " ~* &* +@read " + (fencedFlag ? "-@write" : "+@write"));
+      lines.push("user default on " + defPassPart + " ~* &* -@all +@read +ping +select +auth +hello +echo +quit " + (fencedFlag ? "-@write" : "+@write"));
     }
     if (useSock) {
       lines.push('unixsocket "' + REDIS_SOCK_FILE.replace(/\\/g, "/") + '"');
@@ -543,7 +543,8 @@ class RedisManager {
         return true;
       }
     }
-    throw new Error("Local Redis (" + backend.type + ") failed to start. Check " + REDIS_LOG_FILE);
+    let logTail = ""; try { logTail = fs.readFileSync(REDIS_LOG_FILE, "utf8").trim().split(/\r?\n/).slice(-5).join(" | "); } catch {}
+    throw new Error("Local Redis (" + backend.type + ") failed to start. Check " + REDIS_LOG_FILE + (logTail ? (" :: " + logTail) : ""));
   }
 
   async stopServer() {
