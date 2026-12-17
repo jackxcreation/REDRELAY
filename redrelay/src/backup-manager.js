@@ -39,16 +39,27 @@ class BackupManager {
     writeJsonAtomic(this.historyFile, hist, 0o600);
   }
 
-  deriveKeyAsync(salt) {
+  getCandidateSecrets(preferredKeyId) {
+    const out = [];
+    const pushUniq = (s) => { const v = String(s || "").trim(); if (v && !out.includes(v)) out.push(v); };
+    const ring = (this.cfg && this.cfg.backupKeyRing && typeof this.cfg.backupKeyRing === "object") ? this.cfg.backupKeyRing : null;
+    if (preferredKeyId && ring && ring[preferredKeyId]) pushUniq(ring[preferredKeyId]);
+    pushUniq(this.cfg && this.cfg.backupKey);
+    if (ring) { for (const v of Object.values(ring)) pushUniq(v); }
+    pushUniq(this.cfg && this.cfg.redisPassword);
+    return out;
+  }
+
+  deriveKeyAsync(salt, secretOverride) {
     return new Promise((resolve, reject) => {
-      const secret = String(this.cfg.backupKey || this.cfg.redisPassword || "");
+      const secret = String(secretOverride || (this.cfg && (this.cfg.backupKey || this.cfg.redisPassword)) || "");
       if (!secret) return reject(new Error("Backup encryption key unavailable"));
       crypto.scrypt(secret, salt, 32, (err, key) => (err ? reject(err) : resolve(key)));
     });
   }
 
-  deriveKeySync(salt) {
-    const secret = String(this.cfg.backupKey || this.cfg.redisPassword || "");
+  deriveKeySync(salt, secretOverride) {
+    const secret = String(secretOverride || (this.cfg && (this.cfg.backupKey || this.cfg.redisPassword)) || "");
     if (!secret) throw new Error("Backup encryption key unavailable");
     return crypto.scryptSync(secret, salt, 32);
   }
@@ -87,24 +98,35 @@ class BackupManager {
 
     await new Promise((resolve, reject) => {
       const inp = fs.createReadStream(srcPath);
-      inp.on("error", reject);
-      cipher.on("error", reject);
-      out.on("error", reject);
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        try { inp.destroy(); } catch {}
+        try { out.destroy(); } catch {}
+        reject(err);
+      };
+      inp.on("error", fail);
+      cipher.on("error", fail);
+      out.on("error", fail);
       inp.on("data", (chunk) => {
-        shaHash.update(chunk);
-        const encChunk = cipher.update(chunk);
-        if (encChunk.length && !out.write(encChunk)) {
-          inp.pause();
-          out.once("drain", () => inp.resume());
-        }
+        try {
+          shaHash.update(chunk);
+          const encChunk = cipher.update(chunk);
+          if (encChunk.length && !out.write(encChunk)) {
+            inp.pause();
+            out.once("drain", () => inp.resume());
+          }
+        } catch (e) { fail(e); }
       });
       inp.on("end", () => {
+        if (settled) return;
         try {
           const finalBuf = cipher.final();
           if (finalBuf.length) out.write(finalBuf);
           const tag = cipher.getAuthTag();
-          out.end(tag, resolve);
-        } catch (e) { reject(e); }
+          out.end(tag, () => { if (!settled) { settled = true; resolve(); } });
+        } catch (e) { fail(e); }
       });
     });
 
@@ -112,8 +134,23 @@ class BackupManager {
     return { sha256: shaHash.digest("hex"), storedSizeBytes: st.size };
   }
 
-  // Streaming decryption supporting both v2 ("RRB2") and legacy v1 ("RRBK") encrypted backups
-  async decryptFileToPath(encPath, outPath) {
+  // Streaming decryption supporting v2 ("RRB2") and legacy v1 ("RRBK") across rotated backupKeyRing + redisPassword
+  async decryptFileToPath(encPath, outPath, preferredKeyId) {
+    const candidates = this.getCandidateSecrets(preferredKeyId);
+    if (!candidates.length) throw new Error("Backup encryption key unavailable");
+    let lastErr = null;
+    for (const secret of candidates) {
+      try {
+        return await this._decryptFileWithSecret(encPath, outPath, secret);
+      } catch (err) {
+        lastErr = err;
+        if (outPath) { try { fs.unlinkSync(outPath); } catch {} }
+      }
+    }
+    throw lastErr || new Error("Failed to decrypt backup with configured backup key ring");
+  }
+
+  async _decryptFileWithSecret(encPath, outPath, secret) {
     const st = await fs.promises.stat(encPath);
     if (st.size < 48) throw new Error("Encrypted backup file is truncated or corrupt");
 
@@ -131,7 +168,7 @@ class BackupManager {
       if (packedBuf.length < 80) throw new Error("Legacy v1 backup is truncated");
       const salt = packedBuf.subarray(4, 20), iv = packedBuf.subarray(20, 32), tag = packedBuf.subarray(32, 48);
       const expectedSha = packedBuf.subarray(48, 80), enc = packedBuf.subarray(80);
-      const key = await this.deriveKeyAsync(salt);
+      const key = await this.deriveKeyAsync(salt, secret);
       const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
       decipher.setAuthTag(tag);
       const plain = Buffer.concat([decipher.update(enc), decipher.final()]);
@@ -155,7 +192,7 @@ class BackupManager {
 
     const salt = headerBuf.subarray(4, 20);
     const iv = headerBuf.subarray(20, 32);
-    const key = await this.deriveKeyAsync(salt);
+    const key = await this.deriveKeyAsync(salt, secret);
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(tagBuf);
 
@@ -163,14 +200,22 @@ class BackupManager {
     let rawSizeBytes = 0;
     let firstBytes = Buffer.alloc(0);
 
-    const encEnd = st.size - 17; // inclusive end byte before 16-byte tag
+    const encEnd = st.size - 17;
     const outStream = outPath ? fs.createWriteStream(outPath, { mode: 0o600 }) : null;
 
     await new Promise((resolve, reject) => {
       const inp = fs.createReadStream(encPath, { start: 32, end: encEnd });
-      inp.on("error", reject);
-      decipher.on("error", reject);
-      if (outStream) outStream.on("error", reject);
+      let settled = false;
+      const fail = (e) => {
+        if (settled) return;
+        settled = true;
+        try { inp.destroy(); } catch {}
+        if (outStream) { try { outStream.destroy(); } catch {} }
+        reject(e);
+      };
+      inp.on("error", fail);
+      decipher.on("error", fail);
+      if (outStream) outStream.on("error", fail);
 
       inp.on("data", (chunk) => {
         try {
@@ -184,9 +229,10 @@ class BackupManager {
               outStream.once("drain", () => inp.resume());
             }
           }
-        } catch (e) { reject(e); }
+        } catch (e) { fail(e); }
       });
       inp.on("end", () => {
+        if (settled) return;
         try {
           const fin = decipher.final();
           if (fin.length) {
@@ -196,9 +242,9 @@ class BackupManager {
           }
           if (outStream) {
             if (fin.length) outStream.write(fin);
-            outStream.end(resolve);
-          } else resolve();
-        } catch (e) { reject(e); }
+            outStream.end(() => { if (!settled) { settled = true; resolve(); } });
+          } else { settled = true; resolve(); }
+        } catch (e) { fail(e); }
       });
     });
 
@@ -268,6 +314,7 @@ class BackupManager {
     const trigger = String(options.trigger || "manual");
     const encrypt = options.encrypt !== undefined ? Boolean(options.encrypt) : (this.cfg.backupEncrypt !== false);
     const hist = this.readHistory();
+    let tmpPath = null;
 
     try {
       if (this.redisMgr && !options.skipBgsave) {
@@ -283,7 +330,7 @@ class BackupManager {
       const id = "bkp_" + Date.now() + "_" + crypto.randomBytes(3).toString("hex");
       const fileName = id + (encrypt ? ".rdb.enc" : ".rdb");
       const destPath = path.join(this.backupDir, fileName);
-      const tmpPath = destPath + ".tmp";
+      tmpPath = destPath + ".tmp";
 
       let sha256, storedSizeBytes;
       if (encrypt) {
@@ -300,6 +347,7 @@ class BackupManager {
 
       const entry = {
         id, fileName, trigger, storageType: "local_device_storage", encrypted: encrypt,
+        keyId: encrypt ? (this.cfg.backupKeyId || "bk_v1") : null,
         rawSizeBytes: rdbStat.size, storedSizeBytes, sha256,
         verified: false, verifiedAt: null, createdAt: new Date().toISOString()
       };
@@ -318,6 +366,7 @@ class BackupManager {
       writeAudit("[BACKUP_OK] id=" + id + " | trigger=" + trigger + " | enc=" + encrypt + " | bytes=" + storedSizeBytes);
       return entry;
     } catch (err) {
+      if (tmpPath) { try { fs.unlinkSync(tmpPath); } catch {} }
       const failRec = { trigger, error: err && err.message ? err.message : String(err), at: new Date().toISOString() };
       hist.failures.unshift(failRec);
       hist.lastFailureAt = failRec.at;
@@ -350,7 +399,7 @@ class BackupManager {
 
     let sha256, headerOk, rawSizeBytes;
     if (target.encrypted) {
-      const dec = await this.decryptFileToPath(fullPath, null);
+      const dec = await this.decryptFileToPath(fullPath, null, target.keyId);
       sha256 = dec.sha256; headerOk = dec.headerOk; rawSizeBytes = dec.rawSizeBytes;
     } else {
       headerOk = await this.validateRdbHeaderFile(fullPath);
@@ -379,14 +428,16 @@ class BackupManager {
     this.ensurePaths();
     const liveRdb = path.join(this.dataDir, "dump.rdb");
     const tmpRdb = liveRdb + ".restoring";
-    const preRestoreCopy = path.join(this.dataDir, "dump.rdb.pre-restore." + Date.now());
+    const restoreTs = Date.now();
+    const preRestoreCopy = path.join(this.dataDir, "dump.rdb.pre-restore." + restoreTs);
+    const preRestoreAofStage = path.join(this.dataDir, ".pre-restore-aof." + restoreTs);
     const aofDir = path.join(this.dataDir, "appendonlydir");
     const aofFile = path.join(this.dataDir, "appendonly.aof");
 
     // 1. Decrypt/copy & verify integrity into staging file BEFORE touching live Redis!
     let checkRes;
     if (target.encrypted) {
-      checkRes = await this.decryptFileToPath(fullPath, tmpRdb);
+      checkRes = await this.decryptFileToPath(fullPath, tmpRdb, target.keyId);
     } else {
       await fs.promises.copyFile(fullPath, tmpRdb);
       checkRes = {
@@ -403,46 +454,89 @@ class BackupManager {
     const wasAofEnabled = this.cfg.aofEnabled !== false;
     if (manageRedis) await this.redisMgr.stopServer().catch(() => {});
 
+    let movedAofDir = false;
+    let movedAofFile = false;
     try {
       if (fs.existsSync(liveRdb)) await fs.promises.copyFile(liveRdb, preRestoreCopy);
-      // Remove old AOF files so Redis actually loads our restored dump.rdb on startup!
-      try { fs.rmSync(aofDir, { recursive: true, force: true }); } catch {}
-      try { fs.unlinkSync(aofFile); } catch {}
+
+      // Preserve existing AOF files safely into staging directory (NEVER permanently delete before verified boot!)
+      if (fs.existsSync(aofDir) || fs.existsSync(aofFile)) {
+        fs.mkdirSync(preRestoreAofStage, { recursive: true, mode: 0o700 });
+        if (fs.existsSync(aofDir)) {
+          fs.renameSync(aofDir, path.join(preRestoreAofStage, "appendonlydir"));
+          movedAofDir = true;
+        }
+        if (fs.existsSync(aofFile)) {
+          fs.renameSync(aofFile, path.join(preRestoreAofStage, "appendonly.aof"));
+          movedAofFile = true;
+        }
+      }
 
       await fs.promises.rename(tmpRdb, liveRdb);
       this.prunePreRestoreCopies();
 
+      let aofVerified = false;
       if (manageRedis) {
-        // Temporarily boot with AOF off so Redis loads dump.rdb cleanly
+        // Boot with AOF temporarily off so Redis loads our restored dump.rdb cleanly
         this.cfg.aofEnabled = false;
         await this.redisMgr.startServer();
+        const c = this.redisMgr.getClient(0);
+        const pong = await c.ping();
+        if (pong !== "PONG") throw new Error("Restored Redis failed post-boot PING verification");
+
         if (wasAofEnabled) {
-          // Re-enable AOF live so Redis rewrites the restored dataset into fresh AOF files!
-          try {
-            const c = this.redisMgr.getClient(0);
-            await c.call("CONFIG", "SET", "appendonly", "yes");
-            await new Promise((r) => setTimeout(r, 1200));
-          } catch {}
+          await c.call("CONFIG", "SET", "appendonly", "yes");
+          const aofDeadline = Date.now() + 30000;
+          while (Date.now() < aofDeadline) {
+            await new Promise((r) => setTimeout(r, 250));
+            const raw = await c.info("persistence").catch(() => "");
+            const enabled = /aof_enabled:1/.test(raw);
+            const rewriting = /aof_rewrite_in_progress:1/.test(raw);
+            if (/aof_last_bgrewrite_status:err/i.test(raw)) {
+              throw new Error("Redis AOF rebuild failed after restore (aof_last_bgrewrite_status:err)");
+            }
+            if (enabled && !rewriting) { aofVerified = true; break; }
+          }
+          if (!aofVerified) throw new Error("Redis AOF rebuild did not complete within 30s");
           this.cfg.aofEnabled = true;
           this.redisMgr.writeRedisConfigFile();
         }
       }
 
+      if (fs.existsSync(preRestoreAofStage)) {
+        try { fs.rmSync(preRestoreAofStage, { recursive: true, force: true }); } catch {}
+      }
+
       hist.lastRestore = {
-        backupId: target.id, status: "restored", aofRebuilt: Boolean(manageRedis && wasAofEnabled),
+        backupId: target.id, status: "restored", aofRebuilt: Boolean(manageRedis && wasAofEnabled && aofVerified),
         preRestoreSnapshot: fs.existsSync(preRestoreCopy) ? path.basename(preRestoreCopy) : null,
         at: new Date().toISOString()
       };
       this.saveHistory(hist);
-      writeAudit("[BACKUP_RESTORE_OK] id=" + target.id + " | aofRebuilt=" + Boolean(manageRedis && wasAofEnabled));
+      writeAudit("[BACKUP_RESTORE_OK] id=" + target.id + " | aofRebuilt=" + Boolean(manageRedis && wasAofEnabled && aofVerified));
       return hist.lastRestore;
     } catch (err) {
+      // FULL ROLLBACK: stop failed Redis, restore BOTH dump.rdb AND original AOF files, and restart live Redis!
       this.cfg.aofEnabled = wasAofEnabled;
+      if (manageRedis) await this.redisMgr.stopServer().catch(() => {});
       try { fs.unlinkSync(tmpRdb); } catch {}
       if (fs.existsSync(preRestoreCopy)) { try { fs.copyFileSync(preRestoreCopy, liveRdb); } catch {} }
-      hist.lastRestore = { backupId: target.id, status: "failed", error: err.message, at: new Date().toISOString() };
+      if (movedAofDir && fs.existsSync(path.join(preRestoreAofStage, "appendonlydir"))) {
+        try { fs.rmSync(aofDir, { recursive: true, force: true }); } catch {}
+        try { fs.renameSync(path.join(preRestoreAofStage, "appendonlydir"), aofDir); } catch {}
+      }
+      if (movedAofFile && fs.existsSync(path.join(preRestoreAofStage, "appendonly.aof"))) {
+        try { fs.unlinkSync(aofFile); } catch {}
+        try { fs.renameSync(path.join(preRestoreAofStage, "appendonly.aof"), aofFile); } catch {}
+      }
+      if (fs.existsSync(preRestoreAofStage)) { try { fs.rmSync(preRestoreAofStage, { recursive: true, force: true }); } catch {} }
+      if (manageRedis) {
+        try { this.redisMgr.writeRedisConfigFile(); } catch {}
+        await this.redisMgr.startServer().catch(() => {});
+      }
+      hist.lastRestore = { backupId: target.id, status: "failed_rolled_back", error: err.message, at: new Date().toISOString() };
       this.saveHistory(hist);
-      writeAudit("[BACKUP_RESTORE_FAIL] id=" + target.id + " | err=" + err.message);
+      writeAudit("[BACKUP_RESTORE_FAIL] id=" + target.id + " | rolledBack=true | err=" + err.message);
       throw err;
     }
   }

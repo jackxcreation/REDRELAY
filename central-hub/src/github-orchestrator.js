@@ -2,14 +2,14 @@
 
 const crypto = require("crypto");
 const { User, Node, ApiToken, NodeSnapshot, CloudCredential, GithubWorkflowRun } = require("./models");
-const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies, sha256 } = require("./utils/crypto");
+const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies, sha256, safeEqual } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const {
   activeNodes, sendToNode, broadcastToOwner, setNodeFailoverRoute, getNodeFailoverRoute,
   registerLifecycleHooks, invalidateAuthCache, listLogicalNodesRoutedTo, getActiveNodeForOwner
 } = require("./relay");
 const {
-  captureNodeSnapshot, restoreSnapshotToTarget,
+  captureNodeSnapshot, restoreSnapshotToTarget, acquireDistributedLock, releaseDistributedLock,
   registerEmergencyBackupHandler, registerGithubRunnerOfflineHandler
 } = require("./failover");
 const { activateBridge, handleBridgeCommand, flushBridgeToTargetNode, testBridgeConnection, getBridgeStatus, isBridging } = require("./bridge-buffer");
@@ -228,15 +228,24 @@ async function upsertRepoFile(token, owner, repo, filePath, contentStr, commitMs
   });
 }
 
+function getSlotSecretName(slotId) {
+  return String(slotId || "a").toLowerCase() === "b" ? "REDRELAY_CLOUD_KEY_B" : "REDRELAY_CLOUD_KEY_A";
+}
+
 function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId }) {
   const profile = WORKFLOW_PROFILES[(rotationIndex || 0) % WORKFLOW_PROFILES.length];
   const runTag = "rev-" + (rotationIndex + 1) + "-" + randomHex(3);
+  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.0").replace(/[^0-9a-zA-Z.-]/g, "");
+  const cleanSlot = String(slotId || "a").toLowerCase() === "b" ? "b" : "a";
+  const secretName = getSlotSecretName(cleanSlot);
   const testScript = "// Auto-generated CI verification script (" + runTag + ")\n" +
     "// Profile: " + profile.label + "\n" +
     profile.checkScript + "\n";
 
   const yml = [
     "name: RedRelay CI & Cache Runner (" + profile.id + ")",
+    "permissions:",
+    "  contents: read",
     "on:",
     "  workflow_dispatch:",
     "    inputs:",
@@ -247,40 +256,44 @@ function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex,
     "      slot_id:",
     "        description: 'Runner slot (a or b)'",
     "        required: false",
-    "        default: '" + slotId + "'",
+    "        default: '" + cleanSlot + "'",
     "      target_node_id:",
     "        description: 'Optional logical node for emergency backup'",
     "        required: false",
     "        default: '" + (targetLogicalNodeId || "") + "'",
+    "concurrency:",
+    "  group: redrelay-slot-${{ inputs.slot_id || '" + cleanSlot + "' }}",
+    "  cancel-in-progress: false",
     "jobs:",
     "  verify_and_run:",
     "    runs-on: ubuntu-latest",
     "    timeout-minutes: 350",
     "    steps:",
     "      - name: Checkout workspace (" + runTag + ")",
-    "        uses: actions/checkout@v4",
+    "        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683",
     "      - name: Setup Node.js 20",
-    "        uses: actions/setup-node@v4",
+    "        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
     "        with:",
     "          node-version: 20",
     "      - name: Run " + profile.label,
     "        run: node scripts/ci-verify.js",
-    "      - name: Install RedRelay runtime",
-    "        run: npm install --no-audit --no-fund redrelay",
+    "      - name: Install pinned RedRelay runtime",
+    "        run: npm install --no-audit --no-fund redrelay@" + pinnedPkg,
     "      - name: Execute RedRelay Cloud Node (" + runTag + ")",
     "        env:",
-    "          REDRELAY_CLOUD_KEY: ${{ secrets.REDRELAY_CLOUD_KEY }}",
+    "          REDRELAY_CLOUD_KEY: ${{ secrets." + secretName + " || secrets.REDRELAY_CLOUD_KEY }}",
     "          REDRELAY_HUB_URL: '" + hubUrl + "'",
-    "          REDRELAY_SLOT_ID: ${{ inputs.slot_id || '" + slotId + "' }}",
+    "          REDRELAY_SLOT_ID: ${{ inputs.slot_id || '" + cleanSlot + "' }}",
     "          REDRELAY_TARGET_NODE_ID: ${{ inputs.target_node_id || '" + (targetLogicalNodeId || "") + "' }}",
     "          REDRELAY_MAX_RUNTIME_MIN: ${{ inputs.runtime_minutes || '" + runtimeMin + "' }}",
+    "          REDRELAY_SKIP_POSTINSTALL: '1'",
     "        run: npx redrelay start"
   ].join("\n") + "\n";
 
-  return { profile, runTag, testScript, yml };
+  return { profile, runTag, testScript, yml, secretName, pinnedPkg };
 }
 
-async function ensureRepoAndSecret(token, owner, repoName, cloudKey) {
+async function ensureRepoAndSecret(token, owner, repoName, cloudKey, slotId) {
   let repoData = null;
   try {
     const r = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName));
@@ -299,9 +312,10 @@ async function ensureRepoAndSecret(token, owner, repoName, cloudKey) {
     await new Promise((r) => setTimeout(r, 1500));
   }
 
+  const secretName = getSlotSecretName(slotId);
   const pk = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/secrets/public-key");
   const encryptedValue = await sealGithubSecret(pk.data.key, cloudKey);
-  await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/secrets/REDRELAY_CLOUD_KEY", {
+  await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/secrets/" + secretName, {
     method: "PUT",
     body: {
       encrypted_value: encryptedValue,
@@ -312,59 +326,67 @@ async function ensureRepoAndSecret(token, owner, repoName, cloudKey) {
 }
 
 async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targetLogicalNodeId, reason, actor, ip }) {
-  const user = await User.findById(userId);
-  if (!user || !user.githubIntegration || !user.githubIntegration.connected || !user.githubIntegration.tokenEnc) {
-    throw Object.assign(new Error("GitHub account is not connected. Connect a dedicated GitHub account first."), { statusCode: 400 });
+  const lockKey = "gh_dispatch:" + String(userId);
+  const holderId = await acquireDistributedLock(lockKey, userId, 45000, reason || "github_dispatch");
+  if (!holderId) {
+    throw Object.assign(new Error("A GitHub workflow dispatch is already in progress for this account. Please wait a few seconds."), { statusCode: 409 });
   }
-  const gh = user.githubIntegration;
-  const token = decryptSecret(gh.tokenEnc);
-  if (!token) throw Object.assign(new Error("Stored GitHub token could not be decrypted. Please reconnect GitHub."), { statusCode: 401 });
 
-  const owner = gh.repoOwner || gh.username;
-  const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
-  const nextSlot = slotOverride || (gh.activeSlot === "a" ? "b" : "a");
-  const runtimeMin = pickRandomRuntime(gh.minRuntimeMin, gh.maxRuntimeMin);
-  const rotCount = Number(gh.rotationCount || 0);
-
-  // Create fresh Service-Scoped Level-2 CloudCredential locked to provider="github"
-  const rawKey = "rrc_" + randomHex(24);
-  await CloudCredential.create({
-    credId: "cc_" + randomHex(8),
-    ownerId: user._id,
-    provider: "github",
-    serviceName: "gh-" + repoName + "-" + nextSlot,
-    secretHash: hmacTokenHash(rawKey),
-    secretHint: maskSecretHint(rawKey),
-    generation: rotCount + 1,
-    status: "active",
-    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-  });
-
-  const repoInfo = await ensureRepoAndSecret(token, owner, repoName, rawKey);
-  const bundle = buildDynamicWorkflowBundle({
-    hubUrl: hubUrl || process.env.PUBLIC_BASE_URL || "https://redrelay.onrender.com",
-    slotId: nextSlot,
-    runtimeMin,
-    rotationIndex: rotCount,
-    targetLogicalNodeId
-  });
-
-  await upsertRepoFile(token, owner, repoName, "scripts/ci-verify.js", bundle.testScript, "chore(ci): update " + bundle.profile.id + " verification (" + bundle.runTag + ")");
-  await upsertRepoFile(token, owner, repoName, ".github/workflows/redrelay-ci.yml", bundle.yml, "ci: configure " + bundle.profile.label + " [" + bundle.runTag + "]");
-
-  const defaultBranch = (repoInfo && repoInfo.default_branch) || "main";
-  await new Promise((r) => setTimeout(r, 1200));
-  await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/workflows/redrelay-ci.yml/dispatches", {
-    method: "POST",
-    body: {
-      ref: defaultBranch,
-      inputs: {
-        runtime_minutes: String(runtimeMin),
-        slot_id: nextSlot,
-        target_node_id: String(targetLogicalNodeId || "")
-      }
+  let createdCredId = null;
+  try {
+    const user = await User.findById(userId);
+    if (!user || !user.githubIntegration || !user.githubIntegration.connected || !user.githubIntegration.tokenEnc) {
+      throw Object.assign(new Error("GitHub account is not connected. Connect a dedicated GitHub account first."), { statusCode: 400 });
     }
-  });
+    const gh = user.githubIntegration;
+    const token = decryptSecret(gh.tokenEnc);
+    if (!token) throw Object.assign(new Error("Stored GitHub token could not be decrypted. Please reconnect GitHub."), { statusCode: 401 });
+
+    const owner = gh.repoOwner || gh.username;
+    const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
+    const nextSlot = slotOverride || (gh.activeSlot === "a" ? "b" : "a");
+    const runtimeMin = pickRandomRuntime(gh.minRuntimeMin, gh.maxRuntimeMin);
+    const rotCount = Number(gh.rotationCount || 0);
+
+    const rawKey = "rrc_" + randomHex(24);
+    createdCredId = "cc_" + randomHex(8);
+    await CloudCredential.create({
+      credId: createdCredId,
+      ownerId: user._id,
+      provider: "github",
+      serviceName: "gh-" + repoName + "-" + nextSlot,
+      secretHash: hmacTokenHash(rawKey),
+      secretHint: maskSecretHint(rawKey),
+      generation: rotCount + 1,
+      status: "active",
+      expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000)
+    });
+
+    const repoInfo = await ensureRepoAndSecret(token, owner, repoName, rawKey, nextSlot);
+    const bundle = buildDynamicWorkflowBundle({
+      hubUrl: hubUrl || process.env.PUBLIC_BASE_URL || "https://redrelay.onrender.com",
+      slotId: nextSlot,
+      runtimeMin,
+      rotationIndex: rotCount,
+      targetLogicalNodeId
+    });
+
+    await upsertRepoFile(token, owner, repoName, "scripts/ci-verify.js", bundle.testScript, "chore(ci): update " + bundle.profile.id + " verification (" + bundle.runTag + ")");
+    await upsertRepoFile(token, owner, repoName, ".github/workflows/redrelay-ci.yml", bundle.yml, "ci: configure " + bundle.profile.label + " [" + bundle.runTag + "]");
+
+    const defaultBranch = (repoInfo && repoInfo.default_branch) || "main";
+    await new Promise((r) => setTimeout(r, 1200));
+    await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/workflows/redrelay-ci.yml/dispatches", {
+      method: "POST",
+      body: {
+        ref: defaultBranch,
+        inputs: {
+          runtime_minutes: String(runtimeMin),
+          slot_id: nextSlot,
+          target_node_id: String(targetLogicalNodeId || "")
+        }
+      }
+    });
 
   const canonNode = await ensureCanonicalGithubNode(user._id, { repo: owner + "/" + repoName });
   const workflowRunId = "wf_" + randomHex(4);
@@ -401,17 +423,25 @@ async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targe
     message: "Dispatched GitHub workflow " + workflowRunId + " [" + owner + "/" + repoName + ", slot=" + nextSlot + ", " + runtimeMin + "m, " + bundle.profile.id + "] (" + (reason || "manual") + ")"
   });
 
-  return {
-    ok: true,
-    workflowRunId,
-    canonicalNodeId: canonNode.nodeId,
-    repo: owner + "/" + repoName,
-    slotId: nextSlot,
-    runtimeMin,
-    profile: bundle.profile.id,
-    runTag: bundle.runTag,
-    actionsUrl: "https://github.com/" + owner + "/" + repoName + "/actions"
-  };
+    return {
+      ok: true,
+      workflowRunId,
+      canonicalNodeId: canonNode.nodeId,
+      repo: owner + "/" + repoName,
+      slotId: nextSlot,
+      runtimeMin,
+      profile: bundle.profile.id,
+      runTag: bundle.runTag,
+      actionsUrl: "https://github.com/" + owner + "/" + repoName + "/actions"
+    };
+  } catch (err) {
+    if (createdCredId) {
+      await CloudCredential.updateOne({ credId: createdCredId }, { $set: { status: "revoked" } }).catch(() => {});
+    }
+    throw err;
+  } finally {
+    await releaseDistributedLock(lockKey, holderId);
+  }
 }
 
 // Called when a GitHub runner sends github_rotation_imminent (T - 3min before exit)
@@ -504,24 +534,34 @@ async function onGithubNodeOnline(record) {
     for (const d of dbRouted) routedSet.add(d.nodeId);
     const routedLogicalIds = Array.from(routedSet);
 
-    // 1. Momentary Zero-Error Bridge during ~2s handover
+    // 0. Verify new runner Redis responds to PING before attempting handover!
+    const pingOut = await sendToNode(record.nodeId, record.ownerId, { type: "redis_cmd", _directNode: true, db: 0, cmd: ["PING"], role: "admin", sourceTag: "GH_HANDOVER_VERIFY" }, 5000);
+    if (!pingOut || pingOut.result !== "PONG") {
+      throw new Error("New GitHub runner failed pre-handover PING check");
+    }
+
+    // 1. Momentary Zero-Error Bridge during handover
     const bridgeEncUri = gh.bridgeEnabled ? gh.bridgeMongoUriEnc : null;
+    const bridgePolicy = gh.bridgeEnabled ? (gh.bridgePolicy || "persistent_mongodb") : "memory_only";
     if (!isBridging(canon.nodeId)) {
-      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, reason: "github_workflow_handover", seedFromSnapshot: false }).catch(() => {});
+      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false });
     }
     for (const lid of routedLogicalIds) {
       if (!isBridging(lid)) {
-        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, reason: "github_workflow_handover", seedFromSnapshot: false }).catch(() => {});
+        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false });
       }
     }
 
-    // 2. Capture FRESH LIVE snapshot from previous runner before shutting it down!
+    // 2. Capture FRESH LIVE snapshot from previous runner before shutting it down (abort if incomplete!)
     let syncedOutKeys = 0;
     if (prevRunnerId && activeNodes.has(prevRunnerId)) {
-      const cap = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: prevRunnerId, silent: true }).catch(() => null);
+      const cap = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: prevRunnerId, silent: true });
+      if (cap && cap.complete === false) {
+        throw new Error("Retiring runner snapshot incomplete (" + cap.skippedKeys + " skipped) — keeping old runner active");
+      }
       syncedOutKeys = Number((cap && cap.totalKeys) || 0);
       for (const lid of routedLogicalIds) {
-        await captureNodeSnapshot(lid, record.ownerId, { sourceNodeId: prevRunnerId, silent: true }).catch(() => {});
+        await captureNodeSnapshot(lid, record.ownerId, { sourceNodeId: prevRunnerId, silent: true });
       }
     }
 
@@ -531,21 +571,21 @@ async function onGithubNodeOnline(record) {
        (currentRoute && currentRoute.targetNodeId === record.nodeId))
     );
 
-    // 3. Hydrate new GitHub runner from latest encrypted Hub snapshots (skip overwriting fresher RAM on same-runner reconnect!)
+    // 3. Hydrate new GitHub runner with STRICT verification (throws on decrypt/checksum/import failure!)
     let rest = { dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 };
     if (isSameRunnerReconnect) {
       const capFresh = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => null);
       rest.keysRestored = Number((capFresh && capFresh.totalKeys) || 0);
       rest.dbsRestored = Number((capFresh && capFresh.dbsCaptured) || 0);
     } else {
-      rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId);
+      rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId, { strict: true });
       if (rest.snapshotCount === 0 && routedLogicalIds.length) {
-        rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId);
+        rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId, { strict: true });
         if (rest.keysRestored > 0) {
           await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
         }
       } else if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) {
-        const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
+        const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId, { strict: true });
         rest.keysRestored = Math.max(rest.keysRestored, emergRest.keysRestored);
         rest.dbsRestored = Math.max(rest.dbsRestored, emergRest.dbsRestored);
         rest.restoredDbMeta = Object.assign({}, rest.restoredDbMeta, emergRest.restoredDbMeta);
@@ -563,22 +603,25 @@ async function onGithubNodeOnline(record) {
       }
     }
 
-    // 5. Flush all Bridge writes/deletes accumulated during changeover onto the new runner
+    // 5. 2-Phase Barrier Flush + Atomic Route Cutover INSIDE the barrier (zero dropped/lost concurrent writes!)
+    const wfRunId = cm.workflowRunId || ("wf_" + randomHex(4));
     let flushedKeys = 0;
     if (isBridging(canon.nodeId)) {
-      const fl = await flushBridgeToTargetNode(canon.nodeId, record.nodeId, record.ownerId).catch(() => ({ flushedKeys: 0 }));
+      const fl = await flushBridgeToTargetNode(canon.nodeId, record.nodeId, record.ownerId, {
+        onBeforeDeactivate: () => setNodeFailoverRoute(canon.nodeId, record.nodeId, record.ownerId, "github_active_workflow")
+      });
       flushedKeys += Number(fl.flushedKeys || 0);
+    } else {
+      setNodeFailoverRoute(canon.nodeId, record.nodeId, record.ownerId, "github_active_workflow");
     }
     for (const lid of routedLogicalIds) {
       if (isBridging(lid)) {
-        const fl = await flushBridgeToTargetNode(lid, record.nodeId, record.ownerId).catch(() => ({ flushedKeys: 0 }));
+        const fl = await flushBridgeToTargetNode(lid, record.nodeId, record.ownerId, {
+          onBeforeDeactivate: () => setNodeFailoverRoute(lid, canon.nodeId, record.ownerId, emerg ? "github_emergency_backup" : "github_cloud_failover")
+        });
         flushedKeys += Number(fl.flushedKeys || 0);
       }
     }
-
-    // 6. Atomically flip canonical GitHub Cloud route -> new live runner + persist all routed nodes -> canonical GitHub Cloud!
-    const wfRunId = cm.workflowRunId || ("wf_" + randomHex(4));
-    setNodeFailoverRoute(canon.nodeId, record.nodeId, record.ownerId, "github_active_workflow");
 
     for (const lid of routedLogicalIds) {
       setNodeFailoverRoute(lid, canon.nodeId, record.ownerId, emerg ? "github_emergency_backup" : "github_cloud_failover");
@@ -666,7 +709,16 @@ async function onGithubNodeOnline(record) {
       message: "GitHub workflow " + wfRunId + " is LIVE (" + (rest.keysRestored + flushedKeys) + " keys synced, zero dropped connections)!"
     });
   } catch (err) {
-    console.warn("[GitHubOrchestrator] Handover error:", err.message);
+    console.warn("[GitHubOrchestrator] Handover aborted safely (old runner kept alive):", err.message);
+    await GithubWorkflowRun.updateMany(
+      { ownerId: record.ownerId, runnerNodeId: record.nodeId },
+      { $set: { status: "failed", endedAt: new Date() } }
+    ).catch(() => {});
+    recordAuditLog({
+      ownerId: record.ownerId, nodeId: record.nodeId, category: "DEVICE",
+      action: "github_handover_aborted", level: "error", actor: "hub_orchestrator",
+      message: "Aborted unsafe GitHub runner cutover (previous runner retained): " + err.message
+    });
   }
 }
 
@@ -807,7 +859,8 @@ function attachGithubRoutes(app, deps) {
       const code = String(req.query.code || "").trim();
       const state = String(req.query.state || "").trim();
       const cookies = parseCookies(req);
-      if (!code || !state || cookies[OAUTH_STATE_COOKIE] !== state) {
+      res.setHeader("Set-Cookie", OAUTH_STATE_COOKIE + "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+      if (!code || !state || !cookies[OAUTH_STATE_COOKIE] || !safeEqual(cookies[OAUTH_STATE_COOKIE], state)) {
         return res.redirect("/console?tab=devices&gh_err=invalid_oauth_state");
       }
       const sess = await deps.resolveSessionUser(req);
@@ -965,6 +1018,11 @@ function attachGithubRoutes(app, deps) {
             await GithubWorkflowRun.updateOne({ _id: doc._id }, { $set: { status: "ended", endedAt: doc.endedAt || new Date() } }).catch(() => {});
           }
         }
+        const staleCutoff = new Date(Date.now() - 4 * 60 * 1000);
+        await GithubWorkflowRun.updateMany(
+          { ownerId: req.user._id, status: { $in: ["dispatching", "dispatched", "queued"] }, startedAt: { $lte: staleCutoff } },
+          { $set: { status: "timed_out", endedAt: new Date() } }
+        ).catch(() => {});
       }
 
       const rawRuns = await GithubWorkflowRun.find({ ownerId: req.user._id }).sort({ startedAt: -1 }).limit(50).lean();

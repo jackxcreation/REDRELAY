@@ -13,14 +13,15 @@ function shouldAutoRunSetup(env, fsCheck, platformOverride) {
     return { run: false, mode: null, reason: "skipped_by_env" };
   }
 
-  // Avoid auto-running interactive setup during local source development `npm ci` inside repo (where tests/ exists)
-  const isLocalDevRepo = exists(path.join(__dirname, "..", "tests")) && e.npm_config_global !== "true";
-  if (isLocalDevRepo) {
-    return { run: false, mode: null, reason: "local_dev_repo" };
-  }
-
   if (isRenderEnv(e)) {
     return { run: true, mode: "render", osFamily: "linux", reason: "render_cloud_build" };
+  }
+
+  // Strictly block auto-setup on ANY non-global install (both dev repos AND consumer `npm install redrelay`!)
+  const isGlobalInstall = e.npm_config_global === "true" || e.REDRELAY_FORCE_POSTINSTALL === "1";
+  if (!isGlobalInstall) {
+    const isLocalDevRepo = exists(path.join(__dirname, "..", "tests"));
+    return { run: false, mode: null, reason: isLocalDevRepo ? "local_dev_repo" : "local_dependency_install" };
   }
 
   const plat = detectPlatform({ env: e, platform: platformOverride || process.platform, existsSync: exists });
@@ -45,8 +46,8 @@ if (require.main === module) {
     prepareBuild()
       .then(() => process.exit(0))
       .catch((err) => {
-        console.error("\n[RedRelay Render Build Warning]", err && err.message ? err.message : err);
-        process.exit(0);
+        console.error("\n[RedRelay Render Build FATAL]", err && err.message ? err.message : err);
+        process.exit(1);
       });
   } else {
     const { runFullSetup } = require("../src/setup");

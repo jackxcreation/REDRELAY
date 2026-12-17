@@ -574,22 +574,26 @@ class RedisManager {
       }
       if (op === "db_export") {
         let cursor = String(p.cursor || "0");
-        const maxKeys = Math.max(1, Math.min(500, Number(p.maxKeys || DEFAULT_EXPORT_MAX_KEYS)));
-        const maxKeyBytes = Math.max(1024, Math.min(1024 * 1024, Number(p.maxKeyBytes || DEFAULT_EXPORT_MAX_KEY_BYTES)));
-        const maxTotalBytes = Math.max(4096, Math.min(4 * 1024 * 1024, Number(p.maxTotalBytes || DEFAULT_EXPORT_MAX_TOTAL_BYTES)));
+        const maxKeys = Math.max(1, Math.min(1000, Number(p.maxKeys || DEFAULT_EXPORT_MAX_KEYS)));
+        const maxKeyBytes = Math.max(1024, Math.min(2 * 1024 * 1024, Number(p.maxKeyBytes || DEFAULT_EXPORT_MAX_KEY_BYTES)));
+        const maxTotalBytes = Math.max(4096, Math.min(3 * 1024 * 1024, Number(p.maxTotalBytes || DEFAULT_EXPORT_MAX_TOTAL_BYTES)));
         const records = [], skippedKeys = []; let totalBytes = 0, stopReason = null;
-        for (let pass = 0; pass < 20 && records.length < maxKeys; pass++) {
+        const seenInPage = new Set();
+        for (let pass = 0; pass < 30 && records.length < maxKeys; pass++) {
           if (o.signal && o.signal.aborted) throw Object.assign(new Error("Export cancelled"), { statusCode: 499 });
-          const [nc, batch] = await r.scan(cursor, "COUNT", Math.min(50, maxKeys - records.length));
+          const [nc, batch] = await r.scan(cursor, "COUNT", Math.min(100, maxKeys - records.length));
           cursor = nc;
-          if (batch.length) {
-            const mp = r.pipeline(); for (const k of batch) { mp.type(k); mp.ttl(k); mp.call("MEMORY", "USAGE", k); }
+          const uniqueBatch = batch.filter((k) => { if (seenInPage.has(k)) return false; seenInPage.add(k); return true; });
+          if (uniqueBatch.length) {
+            const mp = r.pipeline(); for (const k of uniqueBatch) { mp.type(k); mp.pttl(k); mp.call("MEMORY", "USAGE", k); }
             const mr = await mp.exec(); const eligible = [];
-            for (let i = 0; i < batch.length; i++) {
-              const k = batch[i], t = mr[i * 3] && mr[i * 3][1], ttl = mr[i * 3 + 1] ? mr[i * 3 + 1][1] : -1, mem = Number((mr[i * 3 + 2] && mr[i * 3 + 2][1]) || 0);
+            for (let i = 0; i < uniqueBatch.length; i++) {
+              const k = uniqueBatch[i], t = mr[i * 3] && mr[i * 3][1], pttl = mr[i * 3 + 1] ? Number(mr[i * 3 + 1][1]) : -1, mem = Number((mr[i * 3 + 2] && mr[i * 3 + 2][1]) || 0);
+              if (t === "none" || pttl === -2) continue;
               if (!VALID_KEY_TYPES.has(t)) { skippedKeys.push({ key: k, type: t || "unknown", bytes: mem, reason: "unsupported_type" }); continue; }
               if (mem > maxKeyBytes) { skippedKeys.push({ key: k, type: t, bytes: mem, reason: "exceeds_maxKeyBytes" }); continue; }
-              eligible.push({ key: k, type: t, ttl, mem });
+              const ttl = pttl > 0 ? Math.max(1, Math.ceil(pttl / 1000)) : -1;
+              eligible.push({ key: k, type: t, ttl, pttl, mem });
             }
             if (eligible.length) {
               const vp = r.pipeline();
@@ -604,7 +608,7 @@ class RedisManager {
                 if (err || rv === null || rv === undefined) continue;
                 let val = rv;
                 if (it.type === "zset" && Array.isArray(rv)) { val = []; for (let j = 0; j < rv.length; j += 2) val.push({ member: rv[j], score: Number(rv[j + 1]) }); }
-                const recObj = { key: it.key, type: it.type, ttl: it.ttl, value: val };
+                const recObj = { key: it.key, type: it.type, ttl: it.ttl, pttl: it.pttl, value: val };
                 const recBytes = Buffer.byteLength(JSON.stringify(recObj), "utf8");
                 if (recBytes > maxKeyBytes) { skippedKeys.push({ key: it.key, type: it.type, bytes: recBytes, reason: "serialized_exceeds_maxKeyBytes" }); continue; }
                 if (totalBytes + recBytes > maxTotalBytes) { stopReason = "maxTotalBytes_reached"; break; }
@@ -616,12 +620,15 @@ class RedisManager {
           if (cursor === "0" || stopReason) break;
         }
         writeAudit("[ADMIN_EXPORT] DB:" + db + " | exported=" + records.length + " | skipped=" + skippedKeys.length);
-        return { db, nextCursor: cursor, hasMore: cursor !== "0", stopReason, count: records.length, totalBytes, skippedKeys: skippedKeys.slice(0, 100), records };
+        return { db, nextCursor: cursor, hasMore: cursor !== "0", stopReason, count: records.length, totalBytes, skippedCount: skippedKeys.length, skippedKeys: skippedKeys.slice(0, 100), records };
       }
       if (op === "db_import") {
         const operationId = String(p.operationId || ("imp_" + crypto.randomBytes(6).toString("hex")));
-        const recs = Array.isArray(p.records) ? p.records.slice(0, 1000) : [];
-        if (!recs.length) throw Object.assign(new Error("No records provided"), { statusCode: 400 });
+        const recs = Array.isArray(p.records) ? p.records.slice(0, 2000) : [];
+        if (p.flushBeforeImport === true) {
+          await r.flushdb();
+        }
+        if (!recs.length && p.flushBeforeImport !== true) throw Object.assign(new Error("No records provided"), { statusCode: 400 });
         let imported = 0; const failed = [];
         for (let off = 0; off < recs.length; off += 50) {
           if (o.signal && o.signal.aborted) throw Object.assign(new Error("Import cancelled at offset " + off), { statusCode: 499 });
@@ -629,12 +636,25 @@ class RedisManager {
           for (const rec of chunk) {
             const schemaErr = this.validateImportRecord(rec);
             if (schemaErr) { failed.push({ key: (rec && rec.key) ? String(rec.key) : "(invalid)", error: schemaErr }); continue; }
-            const t = String(rec.type || "string").toLowerCase(), ttl = Number(rec.ttl !== undefined ? rec.ttl : -1), startIdx = cmdCursor;
-            if (t === "string") { const v = typeof rec.value === "string" ? rec.value : JSON.stringify(rec.value !== undefined ? rec.value : ""); if (ttl > 0) pipe.set(rec.key, v, "EX", ttl); else pipe.set(rec.key, v); cmdCursor += 1; }
-            else if (t === "hash") { pipe.del(rec.key); cmdCursor += 1; if (Object.keys(rec.value).length) { pipe.hset(rec.key, rec.value); cmdCursor += 1; } if (ttl > 0) { pipe.expire(rec.key, ttl); cmdCursor += 1; } }
-            else if (t === "list") { pipe.del(rec.key); cmdCursor += 1; if (rec.value.length) { pipe.rpush(rec.key, ...rec.value.map(String)); cmdCursor += 1; } if (ttl > 0) { pipe.expire(rec.key, ttl); cmdCursor += 1; } }
-            else if (t === "set") { pipe.del(rec.key); cmdCursor += 1; if (rec.value.length) { pipe.sadd(rec.key, ...rec.value.map(String)); cmdCursor += 1; } if (ttl > 0) { pipe.expire(rec.key, ttl); cmdCursor += 1; } }
-            else if (t === "zset") { pipe.del(rec.key); cmdCursor += 1; const flat = []; for (const it of rec.value) flat.push(Number(it.score || 0), String(it.member !== undefined ? it.member : it)); if (flat.length) { pipe.zadd(rec.key, ...flat); cmdCursor += 1; } if (ttl > 0) { pipe.expire(rec.key, ttl); cmdCursor += 1; } }
+            const t = String(rec.type || "string").toLowerCase();
+            const pttl = rec.pttl !== undefined ? Number(rec.pttl) : -1;
+            const ttl = Number(rec.ttl !== undefined ? rec.ttl : -1);
+            const startIdx = cmdCursor;
+            const applyExpiry = () => {
+              if (pttl > 0) { pipe.pexpire(rec.key, Math.round(pttl)); cmdCursor += 1; }
+              else if (ttl > 0) { pipe.expire(rec.key, Math.round(ttl)); cmdCursor += 1; }
+            };
+            if (t === "string") {
+              const v = typeof rec.value === "string" ? rec.value : JSON.stringify(rec.value !== undefined ? rec.value : "");
+              if (pttl > 0) pipe.set(rec.key, v, "PX", Math.round(pttl));
+              else if (ttl > 0) pipe.set(rec.key, v, "EX", Math.round(ttl));
+              else pipe.set(rec.key, v);
+              cmdCursor += 1;
+            }
+            else if (t === "hash") { pipe.del(rec.key); cmdCursor += 1; if (Object.keys(rec.value).length) { pipe.hset(rec.key, rec.value); cmdCursor += 1; } applyExpiry(); }
+            else if (t === "list") { pipe.del(rec.key); cmdCursor += 1; if (rec.value.length) { pipe.rpush(rec.key, ...rec.value.map(String)); cmdCursor += 1; } applyExpiry(); }
+            else if (t === "set") { pipe.del(rec.key); cmdCursor += 1; if (rec.value.length) { pipe.sadd(rec.key, ...rec.value.map(String)); cmdCursor += 1; } applyExpiry(); }
+            else if (t === "zset") { pipe.del(rec.key); cmdCursor += 1; const flat = []; for (const it of rec.value) flat.push(Number(it.score || 0), String(it.member !== undefined ? it.member : it)); if (flat.length) { pipe.zadd(rec.key, ...flat); cmdCursor += 1; } applyExpiry(); }
             tracking.push({ key: rec.key, startIdx, endIdx: cmdCursor });
           }
           if (!tracking.length) continue;

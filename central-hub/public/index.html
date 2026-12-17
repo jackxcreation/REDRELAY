@@ -107,7 +107,7 @@
     <!-- Multi-Device Switcher -->
     <div class="device-switcher">
       <div class="device-switcher-label">
-        <span>Active Phone Node</span>
+        <span id="sideSwitcherLabel">Active Node</span>
         <button type="button" class="btn btn-ghost btn-xs" id="openLinkGuideBtn">+ Link</button>
       </div>
       <select id="nodeSelect" style="padding:7px 9px;font-size:12.5px;"></select>
@@ -217,12 +217,16 @@
 
       <div class="grid grid-2 mb-14">
         <div class="card">
-          <div class="card-title">Phone Hardware &amp; Permanent Endpoints <span id="hwBatPill" class="badge b-green">--</span></div>
+          <div class="card-title"><span id="hwCardTitle">Phone Hardware &amp; Permanent Endpoints</span> <span id="hwBatPill" class="badge b-green">--</span></div>
           <div class="gauge-grid mb-14">
-            <div class="stat-tile"><div class="kpi-sub">Battery / Temp</div><div class="stat-tile-v" id="hwBat">--% · --°C</div></div>
-            <div class="stat-tile"><div class="kpi-sub">CPU / RAM Used</div><div class="stat-tile-v" id="hwCpuRam">--% · --%</div></div>
-            <div class="stat-tile"><div class="kpi-sub">Operator / Live Speed</div><div class="stat-tile-v" style="font-size:15px;" id="hwNet">--</div></div>
-            <div class="stat-tile"><div class="kpi-sub">Termux Data Today</div><div class="stat-tile-v" id="hwDataToday">0 B</div></div>
+            <div class="stat-tile"><div class="kpi-sub" id="hwLbl1">Battery / Temp</div><div class="stat-tile-v" id="hwBat">--% · --°C</div></div>
+            <div class="stat-tile"><div class="kpi-sub" id="hwLbl2">CPU / RAM Used</div><div class="stat-tile-v" id="hwCpuRam">--% · --%</div></div>
+            <div class="stat-tile"><div class="kpi-sub" id="hwLbl3">Operator / Live Speed</div><div class="stat-tile-v" style="font-size:15px;" id="hwNet">--</div></div>
+            <div class="stat-tile"><div class="kpi-sub" id="hwLbl4">Termux Data Today</div><div class="stat-tile-v" id="hwDataToday">0 B</div></div>
+          </div>
+          <div class="gauge-grid mb-14 hidden" id="hwCloudExtraGrid">
+            <div class="stat-tile"><div class="kpi-sub">Runner Public IP</div><div class="stat-tile-v mono" style="font-size:15px;" id="hwCloudIp">--</div></div>
+            <div class="stat-tile"><div class="kpi-sub">Workflow &amp; Runtime</div><div class="stat-tile-v mono" style="font-size:13.5px;" id="hwCloudMeta">--</div></div>
           </div>
           <div class="flex justify-between items-center mb-10 wrap gap-6">
             <div class="kpi-sub" style="margin:0;">Single .env Connection URI &amp; Permanent Endpoints</div>
@@ -246,7 +250,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Phone-Local Redis Benchmark <span class="badge b-amber">LOCAL PHONE ONLY (NOT E2E)</span></div>
+          <div class="card-title"><span id="benchCardTitle">Phone-Local Redis Benchmark</span> <span id="benchCardBadge" class="badge b-amber">LOCAL PHONE ONLY (NOT E2E)</span></div>
           <div class="flex gap-8 wrap mb-10">
             <select id="benchDb" style="width:120px;"></select>
             <select id="benchType" style="width:130px;">
@@ -443,7 +447,7 @@
         <div class="muted mono mt-8" style="font-size:11.5px;" id="fleetHeartbeatInfo">Last Heartbeat: -- | Replication/Failover: Not enabled (single edge node)</div>
       </div>
 
-      <div class="grid grid-4 mb-14">
+      <div class="grid grid-4 mb-14" id="phoneHwMetricsRow">
         <div class="card">
           <div class="card-title">Battery &amp; Power <span id="dBatBadge" class="badge b-green">--</span></div>
           <div class="kpi" id="dBatPct">--%</div>

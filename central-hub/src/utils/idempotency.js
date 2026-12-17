@@ -3,8 +3,9 @@
 const { sha256 } = require("./crypto");
 
 class IdempotencyManager {
-  constructor(ttlMs) {
+  constructor(ttlMs, maxEntries) {
     this.ttlMs = Number(ttlMs || 30000);
+    this.maxEntries = Math.max(100, Number(maxEntries || 10000));
     this.store = new Map();
   }
 
@@ -58,6 +59,14 @@ class IdempotencyManager {
       throw err;
     });
 
+    if (this.store.size >= this.maxEntries) {
+      this.cleanup();
+      while (this.store.size >= this.maxEntries) {
+        const oldestKey = this.store.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.store.delete(oldestKey);
+      }
+    }
     this.store.set(scopeKey, entry);
     return entry.promise;
   }

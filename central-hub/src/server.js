@@ -56,10 +56,19 @@ app.use((req, res, next) => {
 });
 
 const rateBuckets = new Map();
+const MAX_RATE_BUCKETS = 50000;
 function hitRateLimit(bucketKey, maxHits, windowMs) {
   const now = Date.now();
   let e = rateBuckets.get(bucketKey);
-  if (!e || now > e.resetAt) { e = { count: 1, resetAt: now + windowMs }; rateBuckets.set(bucketKey, e); return false; }
+  if (!e || now > e.resetAt) {
+    if (rateBuckets.size >= MAX_RATE_BUCKETS) {
+      const oldest = rateBuckets.keys().next().value;
+      if (oldest !== undefined) rateBuckets.delete(oldest);
+    }
+    e = { count: 1, resetAt: now + windowMs };
+    rateBuckets.set(bucketKey, e);
+    return false;
+  }
   e.count++; return e.count > maxHits;
 }
 
@@ -105,7 +114,7 @@ async function resolveSessionUser(req) {
   const cookies = parseCookies(req);
   const raw = cookies[COOKIE_NAME];
   if (!raw) return null;
-  const sess = await Session.findOne({ tokenHash: sha256(raw), expiresAt: { $gt: new Date() } }).lean();
+  const sess = await Session.findOne({ tokenHash: sha256(raw), status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } }).lean();
   if (!sess) return null;
   const user = await User.findById(sess.userId).lean();
   if (user && (!sess.lastActiveAt || Date.now() - new Date(sess.lastActiveAt).getTime() > 60000)) {
@@ -458,6 +467,7 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
       }
       if (!scopedCred.allowedServiceId) scopedCred.allowedServiceId = serviceId;
       scopedCred.lastUsedAt = new Date();
+      if (provider === "github") scopedCred.status = "revoked";
       await scopedCred.save();
       user = await User.findById(scopedCred.ownerId).lean();
     } else {
@@ -1322,8 +1332,7 @@ async function authenticateGateway(req, res, next) {
     if (!principal) { recordGatewayAuthFail(ip); return res.status(401).json({ ok: false, error: "Unauthorized" }); }
     if (!checkTokenRateLimit(principal.cacheKey, principal.rateLimitPerMin)) return res.status(429).json({ ok: false, error: "Token rate limit exceeded" });
     if (req.params.nodeId && !isExplicitNodeAuthorizedForPrincipal(req.params.nodeId, principal)) {
-      const sameOwnerNode = await Node.findOne({ nodeId: req.params.nodeId, ownerId: principal.ownerId, revoked: false }).select("_id").lean().catch(() => null);
-      if (!sameOwnerNode) return res.status(403).json({ ok: false, error: "Token does not match target node" });
+      return res.status(403).json({ ok: false, error: "Token does not match target node" });
     }
     req.principal = principal; next();
   } catch (err) { safeError(res, err, "Gateway authentication failed"); }

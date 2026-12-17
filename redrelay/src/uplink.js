@@ -147,8 +147,10 @@ class HubUplink {
     try {
       const hwPromise = this.customTelemetryProvider ? this.customTelemetryProvider({ cfg: this.cfg, forceGps }) : collectTelemetry({ cfg: this.cfg, forceGps });
       const [hw, redis] = await Promise.all([hwPromise, this.redisMgr.getRedisSummary().catch(() => null)]);
-      this.sendJson({ type: "telemetry", nodeId: this.cfg.nodeId, hardware: hw, redis });
-      return { hardware: hw, redis };
+      const redisHealthy = Boolean(redis && !redis.error) || (await this.redisMgr.isLocalPingOk().catch(() => false));
+      const enrichedHw = hw && typeof hw === "object" ? Object.assign({}, hw, { redisHealthy }) : { redisHealthy };
+      this.sendJson({ type: "telemetry", nodeId: this.cfg.nodeId, hardware: enrichedHw, redis, redisHealthy });
+      return { hardware: enrichedHw, redis, redisHealthy };
     } catch { return null; }
   }
 

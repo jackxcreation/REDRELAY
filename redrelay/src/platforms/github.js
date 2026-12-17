@@ -137,10 +137,74 @@ function readCpuUsage() {
   return { cores: cpus.length || 2, soc: (cpus[0] && cpus[0].model) || os.arch(), arch: process.arch, usagePct, load1m: Number((loads[0] || 0).toFixed(2)) };
 }
 
+let prevGhNet = null;
+let ghNetBaseline = null;
+
+function readLinuxNetMetrics() {
+  let rx = 0, tx = 0;
+  try {
+    const raw = fs.readFileSync("/proc/net/dev", "utf8");
+    for (const line of raw.split("\n").slice(2)) {
+      const m = line.trim().match(/^([^:]+):\s*(.+)$/);
+      if (!m) continue;
+      const iface = m[1].trim();
+      if (iface === "lo" || iface.startsWith("docker") || iface.startsWith("veth")) continue;
+      const cols = m[2].trim().split(/\s+/);
+      rx += Number(cols[0] || 0);
+      tx += Number(cols[8] || 0);
+    }
+  } catch {}
+  const now = Date.now();
+  if (!ghNetBaseline && (rx > 0 || tx > 0)) ghNetBaseline = { rx, tx };
+  let downloadBps = 0, uploadBps = 0;
+  if (prevGhNet && now > prevGhNet.ts) {
+    const dt = (now - prevGhNet.ts) / 1000;
+    downloadBps = Math.max(0, Math.round((rx - prevGhNet.rx) / dt));
+    uploadBps = Math.max(0, Math.round((tx - prevGhNet.tx) / dt));
+  }
+  prevGhNet = { rx, tx, ts: now };
+  const sessionBytes = ghNetBaseline ? Math.max(0, (rx - ghNetBaseline.rx) + (tx - ghNetBaseline.tx)) : 0;
+  return { speed: { downloadBps, uploadBps, totalBps: downloadBps + uploadBps }, sessionBytes };
+}
+
+function readLinuxStorageMetrics(dirPath) {
+  let totalGb = null, usedGb = null, freeGb = null, usedPct = null, redisDataBytes = 0;
+  try {
+    const target = fs.existsSync(dirPath) ? dirPath : "/";
+    const df = spawnSync("df", ["-Pk", target], { encoding: "utf8", timeout: 2000 });
+    if (df.status === 0 && df.stdout) {
+      const lines = df.stdout.trim().split("\n");
+      if (lines.length >= 2) {
+        const cols = lines[lines.length - 1].trim().split(/\s+/);
+        const totKb = Number(cols[1] || 0), usedKb = Number(cols[2] || 0), availKb = Number(cols[3] || 0);
+        if (totKb > 0) {
+          totalGb = Number((totKb / 1048576).toFixed(1));
+          usedGb = Number((usedKb / 1048576).toFixed(1));
+          freeGb = Number((availKb / 1048576).toFixed(1));
+          usedPct = Number(((usedKb / totKb) * 100).toFixed(1));
+        }
+      }
+    }
+  } catch {}
+  try {
+    if (fs.existsSync(dirPath)) {
+      for (const name of fs.readdirSync(dirPath)) {
+        try {
+          const st = fs.statSync(path.join(dirPath, name));
+          if (st.isFile()) redisDataBytes += st.size;
+        } catch {}
+      }
+    }
+  } catch {}
+  return { mount: dirPath, totalGb, usedGb, freeGb, usedPct, redisDataBytes };
+}
+
 async function collectGithubTelemetry(meta, publicIp) {
   const totalBytes = os.totalmem(), freeBytes = os.freemem(), usedBytes = Math.max(0, totalBytes - freeBytes);
   const totalMb = Math.round(totalBytes / 1048576), usedMb = Math.round(usedBytes / 1048576);
   const remainingSec = Math.max(0, Math.round((new Date(meta.endsAt).getTime() - Date.now()) / 1000));
+  const netM = readLinuxNetMetrics();
+  const stoM = readLinuxStorageMetrics(DATA_DIR);
   return {
     timestamp: new Date().toISOString(),
     platformType: "github",
@@ -154,10 +218,10 @@ async function collectGithubTelemetry(meta, publicIp) {
     cpu: readCpuUsage(),
     gpu: { model: "GitHub Virtual CPU", loadPct: null, telemetryAvailable: false },
     memory: { totalMb, usedMb, availableMb: Math.max(0, totalMb - usedMb), usedPct: Number(((usedMb / Math.max(1, totalMb)) * 100).toFixed(1)), nodeRssMb: Math.round(process.memoryUsage().rss / 1048576) },
-    storage: { mount: DATA_DIR, totalGb: null, usedGb: null, freeGb: null, usedPct: null, redisDataBytes: 0 },
+    storage: stoM,
     battery: { enabled: false, redacted: true, percentage: null, charging: true, plugged: "CLOUD_AC", status: "GITHUB_RUNNER", health: "GOOD", tempC: null },
     temperature: { batteryC: null, cpuC: null, highestReliableC: null, zones: [] },
-    network: { enabled: true, transport: "GitHub Actions", operator: meta.repo, ipAddress: publicIp, speed: { downloadBps: 0, uploadBps: 0, totalBps: 0 }, dataUsedToday: { date: new Date().toISOString().slice(0, 10), termuxAgentTotalBytes: 0, deviceTotalBytes: 0 } },
+    network: { enabled: true, transport: "GitHub Actions", operator: meta.repo, ipAddress: publicIp, speed: netM.speed, dataUsedToday: { date: new Date().toISOString().slice(0, 10), termuxAgentTotalBytes: netM.sessionBytes, deviceTotalBytes: netM.sessionBytes } },
     gps: { enabled: false, available: false, latitude: null, longitude: null },
     cloud: {
       provider: "github",

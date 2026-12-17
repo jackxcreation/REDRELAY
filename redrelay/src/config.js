@@ -273,6 +273,19 @@ function migrateConfig(cfg) {
   if (!cfg.backupIntervalMin) { cfg.backupIntervalMin = 60; dirty = true; }
   if (!cfg.backupRetentionCount) { cfg.backupRetentionCount = 10; dirty = true; }
   if (cfg.backupEncrypt === undefined) { cfg.backupEncrypt = true; dirty = true; }
+  if (!cfg.backupKey) {
+    cfg.backupKey = crypto.randomBytes(32).toString("hex");
+    cfg.backupKeyId = cfg.backupKeyId || "bk_v1";
+    dirty = true;
+  }
+  if (!cfg.backupKeyRing || typeof cfg.backupKeyRing !== "object") {
+    cfg.backupKeyId = cfg.backupKeyId || "bk_v1";
+    cfg.backupKeyRing = { [cfg.backupKeyId]: cfg.backupKey };
+    dirty = true;
+  } else if (cfg.backupKeyId && !cfg.backupKeyRing[cfg.backupKeyId]) {
+    cfg.backupKeyRing[cfg.backupKeyId] = cfg.backupKey;
+    dirty = true;
+  }
   if (cfg.redisUseUnixSocket === undefined) { cfg.redisUseUnixSocket = isTermuxEnv(); dirty = true; }
   if (!cfg.maxResponseBytes) { cfg.maxResponseBytes = 4 * 1024 * 1024; dirty = true; }
   if (!cfg.redisBackend) { cfg.redisBackend = "auto"; dirty = true; }
@@ -304,10 +317,12 @@ function loadConfig() {
     thermalEcoOn: 39, thermalEcoOff: 36, thermalThrottleOn: 43, thermalThrottleOff: 39, thermalHardCutoffC: 46,
     telemetryIntervalMs: 15000, gpsIntervalMs: 60000,
     backupIntervalMin: 60, backupRetentionCount: 10, backupEncrypt: true,
+    backupKeyId: "bk_v1", backupKey: crypto.randomBytes(32).toString("hex"),
     redisBackend: "auto", redisUseUnixSocket: isTermuxEnv(), maxResponseBytes: 4 * 1024 * 1024,
     telemetry: { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
     auditLogWrites: true, auditLogReads: false, createdAt: new Date().toISOString()
   };
+  fresh.backupKeyRing = { [fresh.backupKeyId]: fresh.backupKey };
   writeJsonAtomic(CONFIG_FILE, fresh, 0o600);
   return fresh;
 }

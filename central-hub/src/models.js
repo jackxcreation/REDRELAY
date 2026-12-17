@@ -30,6 +30,7 @@ const UserSchema = new Schema({
       minRuntimeMin: 45,
       maxRuntimeMin: 240,
       bridgeEnabled: false,
+      bridgePolicy: "persistent_mongodb",
       bridgeMongoUriEnc: null,
       bridgeMongoHint: "",
       activeSlot: "a",
@@ -95,6 +96,9 @@ const NodeSchema = new Schema({
       lastFailoverAt: null,
       lastFailoverReason: "",
       lastSnapshotAt: null,
+      lastCompleteGenerationId: null,
+      snapshotComplete: true,
+      epoch: 1,
       failbackPending: false
     })
   },
@@ -130,6 +134,7 @@ const ApiTokenSchema = new Schema({
   defaultDb: { type: Number, default: 0 },
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   nodeId: { type: String, required: true, index: true },
+  migratedFromNodeIds: { type: [String], default: [] },
   name: { type: String, required: true },
   allowedDbs: { type: [Number], default: [0] },
   role: { type: String, enum: ["readwrite", "readonly"], default: "readwrite" },
@@ -241,14 +246,41 @@ const NodeSnapshotSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   logicalNodeId: { type: String, required: true, index: true },
   sourceNodeId: { type: String, required: true },
+  generationId: { type: String, default: "legacy", index: true },
   dbIndex: { type: Number, required: true, min: 0, max: 31 },
   dbMeta: { type: Schema.Types.Mixed, default: null },
   keyCount: { type: Number, default: 0 },
   byteSize: { type: Number, default: 0 },
-  encryptedRecords: { type: String, required: true },
+  chunkCount: { type: Number, default: 1 },
+  complete: { type: Boolean, default: true },
+  skippedCount: { type: Number, default: 0 },
+  sha256: { type: String, default: "" },
+  encryptedRecords: { type: String, default: "" },
   capturedAt: { type: Date, default: Date.now }
 }, { timestamps: true });
 NodeSnapshotSchema.index({ logicalNodeId: 1, dbIndex: 1 }, { unique: true });
+
+const NodeSnapshotChunkSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  generationId: { type: String, required: true, index: true },
+  dbIndex: { type: Number, required: true, min: 0, max: 31 },
+  chunkIndex: { type: Number, required: true, min: 0 },
+  keyCount: { type: Number, default: 0 },
+  byteSize: { type: Number, default: 0 },
+  sha256: { type: String, required: true },
+  encryptedRecords: { type: String, required: true },
+  capturedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+NodeSnapshotChunkSchema.index({ logicalNodeId: 1, generationId: 1, dbIndex: 1, chunkIndex: 1 }, { unique: true });
+
+const DistributedLockSchema = new Schema({
+  lockKey: { type: String, required: true, unique: true },
+  ownerId: { type: String, default: "" },
+  holderId: { type: String, required: true },
+  reason: { type: String, default: "" },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
 
 const GithubWorkflowRunSchema = new Schema({
   workflowRunId: { type: String, required: true, unique: true },
@@ -262,7 +294,7 @@ const GithubWorkflowRunSchema = new Schema({
   profile: { type: String, default: "" },
   slotId: { type: String, default: "a" },
   reason: { type: String, default: "manual" },
-  status: { type: String, enum: ["dispatching", "active", "rotating", "retired", "ended", "failed"], default: "dispatching", index: true },
+  status: { type: String, enum: ["created", "dispatching", "dispatched", "queued", "running", "connected", "hydrating", "verified", "active", "rotating", "retired", "ended", "failed", "cancelled", "timed_out", "expired"], default: "dispatching", index: true },
   startedAt: { type: Date, default: Date.now, index: true },
   connectedAt: { type: Date, default: null },
   plannedEndsAt: { type: Date, default: null },
@@ -288,5 +320,7 @@ module.exports = {
   Alert: mongoose.model("Alert", AlertSchema),
   CloudCredential: mongoose.model("CloudCredential", CloudCredentialSchema),
   NodeSnapshot: mongoose.model("NodeSnapshot", NodeSnapshotSchema),
+  NodeSnapshotChunk: mongoose.model("NodeSnapshotChunk", NodeSnapshotChunkSchema),
+  DistributedLock: mongoose.model("DistributedLock", DistributedLockSchema),
   GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema)
 };

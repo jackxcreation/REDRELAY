@@ -312,6 +312,74 @@ async function assertSafeWebhookUrl(rawUrl, lookupFn) {
   return u.toString();
 }
 
+// SSRF Protection for user-supplied Bridge MongoDB URIs (blocks localhost, RFC1918, link-local, metadata & SRV bypasses)
+async function assertSafeMongoUri(rawUri, lookupFn, srvLookupFn) {
+  const uri = String(rawUri || "").trim();
+  const isSrv = /^mongodb\+srv:\/\//i.test(uri);
+  const isStd = /^mongodb:\/\//i.test(uri);
+  if (!isSrv && !isStd) {
+    throw Object.assign(new Error("Bridge URI must start with mongodb:// or mongodb+srv://"), { statusCode: 400 });
+  }
+  const rest = uri.replace(/^mongodb(\+srv)?:\/\//i, "");
+  const authorityPart = rest.split("/")[0].split("?")[0];
+  const hostListRaw = authorityPart.includes("@") ? authorityPart.slice(authorityPart.lastIndexOf("@") + 1) : authorityPart;
+  const hostEntries = hostListRaw.split(",").map((h) => h.trim()).filter(Boolean);
+  if (!hostEntries.length) {
+    throw Object.assign(new Error("Bridge MongoDB URI missing hostname"), { statusCode: 400 });
+  }
+  const doLookup = lookupFn || ((h) => dns.lookup(h, { all: true }));
+  const doSrv = srvLookupFn || ((h) => dns.resolveSrv("_mongodb._tcp." + h));
+
+  const validateHost = async (hostRaw) => {
+    const host = String(hostRaw || "").replace(/^\[|\]$/g, "").replace(/:\d+$/, "").toLowerCase().trim();
+    if (!host) throw Object.assign(new Error("Invalid MongoDB hostname"), { statusCode: 400 });
+    if (host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) {
+      throw Object.assign(new Error("Bridge MongoDB URI cannot target internal/localhost domains"), { statusCode: 400 });
+    }
+    if (net.isIP(host)) {
+      if (isPrivateOrReservedIp(host)) {
+        throw Object.assign(new Error("Bridge MongoDB URI cannot target private or reserved IP ranges"), { statusCode: 400 });
+      }
+      return;
+    }
+    let recs;
+    try { recs = await doLookup(host); }
+    catch { throw Object.assign(new Error("Bridge MongoDB hostname could not be resolved: " + host), { statusCode: 400 }); }
+    if (!Array.isArray(recs) || !recs.length) {
+      throw Object.assign(new Error("Bridge MongoDB hostname returned no DNS records"), { statusCode: 400 });
+    }
+    for (const rec of recs) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw Object.assign(new Error("Bridge MongoDB hostname resolves to a blocked private/internal IP"), { statusCode: 400 });
+      }
+    }
+  };
+
+  for (const entry of hostEntries) {
+    const hostOnly = entry.replace(/^\[|\]$/g, "").replace(/:\d+$/, "").toLowerCase().trim();
+    if (isSrv) {
+      if (hostOnly === "localhost" || hostOnly.endsWith(".local") || hostOnly.endsWith(".internal") || hostOnly.endsWith(".localhost")) {
+        throw Object.assign(new Error("Bridge MongoDB URI cannot target internal/localhost domains"), { statusCode: 400 });
+      }
+      if (net.isIP(hostOnly)) {
+        throw Object.assign(new Error("mongodb+srv:// requires a DNS hostname, not an IP address"), { statusCode: 400 });
+      }
+      let srvRecs;
+      try { srvRecs = await doSrv(hostOnly); }
+      catch { throw Object.assign(new Error("Bridge MongoDB SRV records could not be resolved"), { statusCode: 400 }); }
+      if (!Array.isArray(srvRecs) || !srvRecs.length) {
+        throw Object.assign(new Error("Bridge MongoDB SRV lookup returned no targets"), { statusCode: 400 });
+      }
+      for (const s of srvRecs) {
+        await validateHost(s.name);
+      }
+    } else {
+      await validateHost(entry);
+    }
+  }
+  return uri;
+}
+
 function signWebhookPayload(bodyStr) {
   const key = String(process.env.HUB_WEBHOOK_SIGNING_KEY || getTokenPepperRing().active);
   return "sha256=" + crypto.createHmac("sha256", key).update(String(bodyStr || "")).digest("hex");
@@ -340,5 +408,6 @@ module.exports = {
   extractClientIp,
   isPrivateOrReservedIp,
   assertSafeWebhookUrl,
+  assertSafeMongoUri,
   signWebhookPayload
 };

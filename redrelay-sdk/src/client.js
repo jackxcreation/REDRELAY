@@ -184,10 +184,11 @@ class RedRelayClient {
         if (sc === 401 || sc === 403) {
           this._fatalAuthError = true;
           clearTimeout(this.reconnectTimer);
-        } else if (sc === 429) {
-          this.reconnectDelayMs = Math.max(this.reconnectDelayMs, 15000);
+        } else {
+          if (sc === 429) this.reconnectDelayMs = Math.max(this.reconnectDelayMs, 15000);
+          if (!this.closed && !this._fatalAuthError) this._scheduleReconnect();
         }
-        const err = Object.assign(new Error("RedRelay handshake rejected (HTTP " + sc + ")"), { statusCode: sc });
+        const err = Object.assign(new Error("RedRelay handshake rejected (HTTP " + sc + ")"), { statusCode: sc, transient: sc !== 401 && sc !== 403 });
         if (!settled) { settled = true; reject(err); }
       });
 
@@ -306,10 +307,19 @@ class RedRelayClient {
       const wirePayload = JSON.stringify(wireObj);
       const serializeMs = Number((performance.now() - t0).toFixed(3));
 
+      const sendCancel = () => {
+        try {
+          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: "cancel_req", id, correlationId }));
+          }
+        } catch {}
+      };
+
       const timer = setTimeout(() => {
         const p = this.pending.get(id); if (!p) return;
         this.pending.delete(id);
         if (p.signal && p.onAbort) try { p.signal.removeEventListener("abort", p.onAbort); } catch {}
+        sendCancel();
         this._recordSample({ ok: false, failureKind: "timeout", opType, timings: { sdk_serialize_ms: serializeMs, e2e_rtt_ms: Number((performance.now() - t0).toFixed(2)), hub_processing_ms: null, hub_agent_rtt_ms: null, agent_queue_wait_ms: null, agent_processing_ms: null, redis_ms: null } });
         reject(Object.assign(new Error("RedRelay request timed out after " + opts.timeoutMs + "ms"), { statusCode: 504, correlationId }));
       }, opts.timeoutMs);
@@ -319,6 +329,7 @@ class RedRelayClient {
         entry.onAbort = () => {
           if (!this.pending.has(id)) return;
           clearTimeout(timer); this.pending.delete(id);
+          sendCancel();
           this._recordSample({ ok: false, failureKind: "cancelled", opType, timings: null });
           reject(Object.assign(new Error("Request cancelled by AbortSignal"), { statusCode: 499, correlationId }));
         };

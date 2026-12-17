@@ -1551,10 +1551,13 @@
           (fo.activeTargetNodeId ? ('<span class="badge b-amber">FAILOVER -> ' + window.esc(fo.activeTargetNodeId) + "</span>") : "") +
         "</div>" +
         '<div class="gauge-grid mb-14">' +
-          '<div class="stat-tile"><div class="kpi-sub">CPU Usage</div><div class="stat-tile-v">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + "</div></div>" +
-          '<div class="stat-tile"><div class="kpi-sub">System RAM</div><div class="stat-tile-v">' + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + "</div></div>" +
-          '<div class="stat-tile"><div class="kpi-sub">Battery</div><div class="stat-tile-v">' + (bat.percentage != null ? bat.percentage + "%" + (bat.charging ? " ⚡" : "") : "N/A") + "</div></div>" +
-          '<div class="stat-tile"><div class="kpi-sub">Temperature</div><div class="stat-tile-v">' + (tmp.batteryC != null ? tmp.batteryC + "°C" : (tmp.cpuC != null ? tmp.cpuC + "°C" : "N/A")) + "</div></div>" +
+          '<div class="stat-tile"><div class="kpi-sub">CPU Usage</div><div class="stat-tile-v">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + (cpu.cores ? (' <span class="muted text-xs">(' + cpu.cores + "c)</span>") : "") + "</div></div>" +
+          '<div class="stat-tile"><div class="kpi-sub">System RAM</div><div class="stat-tile-v">' + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + (mem.totalMb ? (' <span class="muted text-xs">' + mem.usedMb + "/" + mem.totalMb + "MB</span>") : "") + "</div></div>" +
+          ((n.runtimeType === "github" || n.runtimeType === "render")
+            ? ('<div class="stat-tile"><div class="kpi-sub">Public IP</div><div class="stat-tile-v mono" style="font-size:14px;">' + window.esc((hw.network && hw.network.ipAddress) || (n.cloudMeta && n.cloudMeta.ip) || (prof && prof.publicIp) || "N/A") + "</div></div>" +
+               '<div class="stat-tile"><div class="kpi-sub">Disk Storage</div><div class="stat-tile-v" style="font-size:14px;">' + (hw.storage && hw.storage.totalGb ? (hw.storage.usedGb + " / " + hw.storage.totalGb + " GB") : (red.rdb && red.rdb.sizeBytes ? ("RDB " + window.fmtBytes(red.rdb.sizeBytes)) : "N/A")) + "</div></div>")
+            : ('<div class="stat-tile"><div class="kpi-sub">Battery</div><div class="stat-tile-v">' + (bat.percentage != null ? bat.percentage + "%" + (bat.charging ? " ⚡" : "") : "N/A") + "</div></div>" +
+               '<div class="stat-tile"><div class="kpi-sub">Temperature</div><div class="stat-tile-v">' + (tmp.batteryC != null ? tmp.batteryC + "°C" : (tmp.cpuC != null ? tmp.cpuC + "°C" : "N/A")) + "</div></div>")) +
         "</div>" +
         '<div class="mb-14">' +
           '<div class="spec-row"><span class="muted">Group</span><strong class="mono">' + window.esc(n.group || "default") + "</strong></div>" +
@@ -1645,7 +1648,9 @@
         '<div class="mono muted" style="font-size:11.5px;">' + window.esc((n.profile && n.profile.deviceName) || n.deviceId) + " · " + window.esc(n.nodeId) + (n.activeWorkflowRunId ? (' · <span class="badge b-purple">' + window.esc(n.activeWorkflowRunId) + "</span>") : "") + "</div>" +
         '<div class="device-card-metrics">' +
           '<div><div class="dev-m-lbl">CPU / RAM</div><div class="dev-m-val">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + " · " + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + "</div></div>" +
-          '<div><div class="dev-m-lbl">Bat / Temp</div><div class="dev-m-val">' + batStr + " · " + tempStr + "</div></div>" +
+          ((n.runtimeType === "github" || n.runtimeType === "render")
+            ? ('<div><div class="dev-m-lbl">Public IP</div><div class="dev-m-val">' + window.esc((hw.network && hw.network.ipAddress) || (n.cloudMeta && n.cloudMeta.ip) || (n.profile && n.profile.publicIp) || "--") + "</div></div>")
+            : ('<div><div class="dev-m-lbl">Bat / Temp</div><div class="dev-m-val">' + batStr + " · " + tempStr + "</div></div>")) +
           '<div><div class="dev-m-lbl">Keys / HB</div><div class="dev-m-val">' + Number(red.totalKeys || 0).toLocaleString() + " · " + hbStr + "</div></div>" +
         "</div>" +
         '<div class="flex justify-between items-center gap-6 wrap">' +
@@ -1716,6 +1721,189 @@
     return Boolean(n && (n.runtimeType === "render" || (n.profile && n.profile.platformType === "render") || (n.cloudMeta && n.cloudMeta.provider === "render")));
   }
 
+  function isGithubNode(n) {
+    return Boolean(n && (n.runtimeType === "github" || (n.profile && n.profile.platformType === "github") || (n.cloudMeta && n.cloudMeta.provider === "github")));
+  }
+
+  function ensureGithubRunnerCard() {
+    const devTab = document.getElementById("tab-devices");
+    if (!devTab || document.getElementById("v5GithubRunnerCard")) return;
+    const card = document.createElement("div");
+    card.id = "v5GithubRunnerCard";
+    card.className = "card v5-gh-card mb-14 hidden";
+    card.innerHTML =
+      '<div class="card-title">' +
+        '<span>GitHub Actions Runner Telemetry <span id="v5GhRunnerWfBadge" class="badge b-purple">--</span> <span id="v5GhRunnerSlotBadge" class="badge b-cyan">SLOT</span> <span id="v5GhRunnerHealthBadge" class="badge b-green">LIVE</span></span>' +
+        '<div class="flex gap-6 wrap">' +
+          '<button type="button" class="btn btn-cyan btn-xs" id="v5GhRunnerOpenTabBtn">Workflows &amp; History</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" id="v5GhRunnerRotateBtn">Blue-Green Rotate</button>' +
+        "</div>" +
+      "</div>" +
+      '<div class="v5-render-grid">' +
+        '<div class="stat-tile"><div class="kpi-sub">System RAM</div><div class="stat-tile-v" id="v5GhRamVal">-- / -- MB</div><div class="kpi-sub mono" id="v5GhRamSub">Node RSS: --</div><div class="bar-bg" style="margin-top:8px;"><div class="bar-fill" id="v5GhRamBar" style="width:0%"></div></div></div>' +
+        '<div class="stat-tile"><div class="kpi-sub">CPU &amp; Compute</div><div class="stat-tile-v" id="v5GhCpuVal">--% · -- cores</div><div class="kpi-sub mono" id="v5GhCpuSub">Load 1m: --</div></div>' +
+        '<div class="stat-tile"><div class="kpi-sub">Disk Storage</div><div class="stat-tile-v" id="v5GhDiskVal">--</div><div class="kpi-sub mono" id="v5GhDiskSub">Redis RDB: --</div><div class="bar-bg" style="margin-top:8px;"><div class="bar-fill" id="v5GhDiskBar" style="width:0%"></div></div></div>' +
+        '<div class="stat-tile"><div class="kpi-sub">Network Speed &amp; Public IP</div><div class="stat-tile-v mono" style="font-size:15px;" id="v5GhIpVal">--</div><div class="kpi-sub mono" id="v5GhNetSpeedVal">↓ 0 B/s · ↑ 0 B/s</div><div class="kpi-sub mono" id="v5GhNetDataVal">Transferred: --</div></div>' +
+      "</div>" +
+      '<div class="spec-row"><span class="muted">Repository &amp; Workflow</span><strong class="mono" id="v5GhRepoSpec">--</strong></div>' +
+      '<div class="spec-row"><span class="muted">OS / Architecture / Node</span><strong class="mono" id="v5GhOsSpec">--</strong></div>' +
+      '<div class="spec-row"><span class="muted">CPU Model</span><strong class="mono" id="v5GhSocSpec">--</strong></div>' +
+      '<div class="spec-row"><span class="muted">Agent / VM Uptime &amp; Planned End</span><strong class="mono" id="v5GhTimeSpec">--</strong></div>' +
+      '<div class="mt-12 flex gap-8 wrap">' +
+        '<a id="v5GhActionsRunLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs hidden">Open GitHub Actions Run</a>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-action="copy-el" data-target="v5GhIpVal">Copy Public IP</button>' +
+      "</div>";
+
+    const gridEl = document.getElementById("devicesGrid");
+    if (gridEl && gridEl.nextSibling) devTab.insertBefore(card, gridEl.nextSibling);
+    else devTab.appendChild(card);
+
+    card.querySelector("#v5GhRunnerOpenTabBtn").addEventListener("click", () => navigateToTab("github", null, true));
+    card.querySelector("#v5GhRunnerRotateBtn").addEventListener("click", () => {
+      const b = document.getElementById("v5GhRotateBtn");
+      if (b) b.click();
+      else navigateToTab("github", null, true);
+    });
+  }
+
+  function renderRuntimeAdaptiveView() {
+    ensureGithubRunnerCard();
+    if (typeof window.getActiveNode !== "function") return;
+    const n = window.getActiveNode();
+    const isGh = isGithubNode(n);
+    const isRen = isRenderNode(n);
+    const isCloud = isGh || isRen;
+
+    // 1. Sidebar Switcher Label
+    const swLbl = document.getElementById("sideSwitcherLabel");
+    if (swLbl) swLbl.textContent = isGh ? "Active Cloud Node" : isRen ? "Active Render Node" : "Active Phone Node";
+
+    // 2. Overview Card — Hardware & Permanent Endpoints + Benchmark Header
+    const hwTitle = document.getElementById("hwCardTitle");
+    const hwPill = document.getElementById("hwBatPill");
+    const l1 = document.getElementById("hwLbl1"), l2 = document.getElementById("hwLbl2"), l3 = document.getElementById("hwLbl3"), l4 = document.getElementById("hwLbl4");
+    const v1 = document.getElementById("hwBat"), v2 = document.getElementById("hwCpuRam"), v3 = document.getElementById("hwNet"), v4 = document.getElementById("hwDataToday");
+    const extraGrid = document.getElementById("hwCloudExtraGrid");
+    const benchTitle = document.getElementById("benchCardTitle");
+    const benchBadge = document.getElementById("benchCardBadge");
+
+    if (n && isCloud) {
+      const hw = n.telemetry || {};
+      const cpu = hw.cpu || {};
+      const mem = hw.memory || {};
+      const sto = hw.storage || {};
+      const net = hw.network || {};
+      const spd = net.speed || {};
+      const dat = net.dataUsedToday || {};
+      const prof = n.profile || {};
+      const cm = n.cloudMeta || {};
+      const cl = hw.cloud || {};
+      const red = n.redis || {};
+
+      const wfId = n.activeWorkflowRunId || cm.activeWorkflowRunId || cm.workflowRunId || "";
+      const slot = String(cl.slotId || cm.slotId || "").toUpperCase();
+      const pubIp = net.ipAddress || cl.ip || cm.ip || prof.publicIp || "--";
+      const remSec = cl.endsAt || cm.endsAt ? Math.max(0, Math.round((new Date(cl.endsAt || cm.endsAt).getTime() - Date.now()) / 1000)) : null;
+
+      if (hwTitle) hwTitle.textContent = isGh ? "GitHub Actions Runner & Permanent Endpoints" : "Render Cloud Server & Permanent Endpoints";
+      if (hwPill) {
+        hwPill.textContent = isGh ? (wfId ? (wfId + " · GITHUB") : "GITHUB ACTIONS") : "RENDER CLOUD";
+        hwPill.className = "badge " + (n.online ? "b-cyan" : "b-amber");
+      }
+      if (l1) l1.textContent = "CPU & Cores";
+      if (l2) l2.textContent = "System RAM";
+      if (l3) l3.textContent = "Disk Storage";
+      if (l4) l4.textContent = "Network Speed (↓ / ↑)";
+
+      if (v1) v1.textContent = (cpu.usagePct != null ? cpu.usagePct + "%" : "--") + " · " + (cpu.cores || prof.cpuCores || "?") + "c" + (cpu.load1m != null ? (" · load " + cpu.load1m) : "");
+      if (v2) v2.textContent = mem.totalMb ? (mem.usedMb + " / " + mem.totalMb + " MB (" + mem.usedPct + "%)") : (mem.usedPct != null ? mem.usedPct + "%" : "--");
+      if (v3) v3.textContent = sto.totalGb ? (sto.usedGb + " / " + sto.totalGb + " GB (" + sto.usedPct + "%)") : ("RDB: " + window.fmtBytes((red.rdb && red.rdb.sizeBytes) || sto.redisDataBytes || 0));
+      const dl = Number(spd.downloadBps || 0), ul = Number(spd.uploadBps || 0);
+      if (v4) v4.textContent = "↓ " + window.fmtBytes(dl) + "/s · ↑ " + window.fmtBytes(ul) + "/s";
+
+      if (extraGrid) extraGrid.classList.remove("hidden");
+      const ipEl = document.getElementById("hwCloudIp");
+      const metaEl = document.getElementById("hwCloudMeta");
+      if (ipEl) ipEl.textContent = pubIp;
+      if (metaEl) {
+        if (isGh) {
+          const parts = [];
+          if (wfId) parts.push(wfId);
+          if (slot) parts.push("Slot " + slot);
+          if (remSec != null) parts.push(window.fmtUptime(remSec) + " left");
+          else if (hw.uptimeSec) parts.push("Up " + window.fmtUptime(hw.uptimeSec));
+          metaEl.textContent = parts.join(" · ") || (cm.repo || "GitHub Actions");
+        } else {
+          metaEl.textContent = String(cm.region || prof.region || "Render").toUpperCase() + (hw.uptimeSec ? (" · Up " + window.fmtUptime(hw.uptimeSec)) : "");
+        }
+      }
+      if (benchTitle) benchTitle.textContent = isGh ? "GitHub Runner Local Benchmark" : "Render Local Redis Benchmark";
+      if (benchBadge) benchBadge.textContent = isGh ? "RUNNER LOCAL ONLY (NOT E2E)" : "CONTAINER LOCAL ONLY (NOT E2E)";
+
+      // 3. Devices & Fleet — GitHub Runner Card + hide Android-only Battery/GPS/Termux cards
+      const ghCard = document.getElementById("v5GithubRunnerCard");
+      const phoneRow = document.getElementById("phoneHwMetricsRow");
+      const gpsCard = document.getElementById("dGpsCoords") ? document.getElementById("dGpsCoords").closest(".card") : null;
+      if (ghCard) ghCard.classList.toggle("hidden", !isGh);
+      if (phoneRow) phoneRow.classList.toggle("hidden", isGh);
+      if (gpsCard) gpsCard.classList.toggle("hidden", isCloud);
+
+      if (isGh && ghCard) {
+        document.getElementById("v5GhRunnerWfBadge").textContent = wfId || "STANDBY";
+        document.getElementById("v5GhRunnerSlotBadge").textContent = slot ? ("SLOT " + slot) : "CLOUD";
+        const hb = document.getElementById("v5GhRunnerHealthBadge");
+        hb.textContent = n.online ? "ONLINE · LIVE" : "OFFLINE";
+        hb.className = "badge " + (n.online ? "b-green" : "b-amber");
+
+        const ramPct = mem.usedPct != null ? mem.usedPct : (mem.totalMb ? Math.round((mem.usedMb / Math.max(1, mem.totalMb)) * 100) : 0);
+        document.getElementById("v5GhRamVal").textContent = mem.totalMb ? (mem.usedMb + " / " + mem.totalMb + " MB (" + ramPct + "%)") : "--";
+        document.getElementById("v5GhRamSub").textContent = "Node RSS: " + (mem.nodeRssMb != null ? mem.nodeRssMb + " MB" : "--") + " · Free: " + (mem.availableMb != null ? mem.availableMb + " MB" : "--");
+        document.getElementById("v5GhRamBar").style.width = Math.min(100, ramPct) + "%";
+
+        document.getElementById("v5GhCpuVal").textContent = (cpu.usagePct != null ? cpu.usagePct + "%" : "--") + " · " + (cpu.cores || prof.cpuCores || "?") + " cores";
+        document.getElementById("v5GhCpuSub").textContent = "Load 1m: " + (cpu.load1m != null ? cpu.load1m : "--") + " · Arch: " + (prof.arch || cpu.arch || "x64");
+
+        const diskPct = sto.usedPct != null ? sto.usedPct : 0;
+        document.getElementById("v5GhDiskVal").textContent = sto.totalGb ? (sto.usedGb + " / " + sto.totalGb + " GB (" + diskPct + "%)") : "Pending Agent Update";
+        document.getElementById("v5GhDiskSub").textContent = "Redis RDB: " + window.fmtBytes((red.rdb && red.rdb.sizeBytes) || sto.redisDataBytes || 0) + (sto.freeGb != null ? (" · Free: " + sto.freeGb + " GB") : "");
+        document.getElementById("v5GhDiskBar").style.width = Math.min(100, diskPct) + "%";
+
+        document.getElementById("v5GhIpVal").textContent = pubIp;
+        document.getElementById("v5GhNetSpeedVal").textContent = "↓ " + window.fmtBytes(dl) + "/s · ↑ " + window.fmtBytes(ul) + "/s";
+        document.getElementById("v5GhNetDataVal").textContent = "Session Net: " + window.fmtBytes(dat.deviceTotalBytes || dat.termuxAgentTotalBytes || 0);
+
+        document.getElementById("v5GhRepoSpec").textContent = (cm.repo || cl.repo || net.operator || "--") + (cm.workflow ? (" · " + cm.workflow) : "");
+        document.getElementById("v5GhOsSpec").textContent = (prof.osLabel || "Ubuntu Linux") + " · " + (prof.arch || "x64") + (prof.nodeVersion ? (" · Node " + prof.nodeVersion) : "");
+        document.getElementById("v5GhSocSpec").textContent = cpu.soc || prof.soc || "GitHub Actions Virtual CPU";
+        document.getElementById("v5GhTimeSpec").textContent = "Agent " + window.fmtUptime(hw.uptimeSec || 0) + " / VM " + window.fmtUptime(hw.osUptimeSec || 0) + (cm.endsAt ? (" · Ends " + new Date(cm.endsAt).toLocaleTimeString()) : "");
+
+        const runLink = document.getElementById("v5GhActionsRunLink");
+        if (runLink) {
+          const url = cm.runUrl || cl.runUrl || "";
+          if (url) { runLink.href = url; runLink.classList.remove("hidden"); }
+          else runLink.classList.add("hidden");
+        }
+      }
+    } else {
+      // Restore exact Phone / Android labels & cards
+      if (hwTitle) hwTitle.textContent = "Phone Hardware & Permanent Endpoints";
+      if (l1) l1.textContent = "Battery / Temp";
+      if (l2) l2.textContent = "CPU / RAM Used";
+      if (l3) l3.textContent = "Operator / Live Speed";
+      if (l4) l4.textContent = "Termux Data Today";
+      if (extraGrid) extraGrid.classList.add("hidden");
+      if (benchTitle) benchTitle.textContent = "Phone-Local Redis Benchmark";
+      if (benchBadge) benchBadge.textContent = "LOCAL PHONE ONLY (NOT E2E)";
+
+      const ghCard = document.getElementById("v5GithubRunnerCard");
+      const phoneRow = document.getElementById("phoneHwMetricsRow");
+      const gpsCard = document.getElementById("dGpsCoords") ? document.getElementById("dGpsCoords").closest(".card") : null;
+      if (ghCard) ghCard.classList.add("hidden");
+      if (phoneRow) phoneRow.classList.remove("hidden");
+      if (gpsCard) gpsCard.classList.remove("hidden");
+    }
+  }
+
   function ensureRenderServerCards() {
     const devTab = document.getElementById("tab-devices");
     if (devTab && !document.getElementById("v5RenderServerCard")) {
@@ -1780,8 +1968,8 @@
 
     const gpsCard = document.getElementById("dGpsCoords") ? document.getElementById("dGpsCoords").closest(".card") : null;
     const batCard = document.getElementById("dBatPct") ? document.getElementById("dBatPct").closest(".card") : null;
-    if (gpsCard) gpsCard.classList.toggle("hidden", isRen);
-    if (batCard) batCard.classList.toggle("hidden", isRen);
+    if (gpsCard) gpsCard.classList.toggle("hidden", isRen || isGithubNode(n));
+    if (batCard) batCard.classList.toggle("hidden", isRen || isGithubNode(n));
 
     if (!isRen) return;
 
@@ -1954,12 +2142,19 @@
     window.renderTopbarAndViews = function v5TopbarWithRender() {
       prevV5Topbar();
       renderRenderServerView();
+      renderRuntimeAdaptiveView();
       const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
       if (isRenderNode(n)) {
         const et = document.getElementById("v5EdgeFlowTitle");
         const es = document.getElementById("v5EdgeFlowSub");
         if (et) et.textContent = n.nodeName + " (Render)";
         if (es) es.textContent = n.online ? "RENDER CLOUD · 5m Keep-Alive Active" : "Render Cloud — Offline / Waking";
+      } else if (isGithubNode(n)) {
+        const et = document.getElementById("v5EdgeFlowTitle");
+        const es = document.getElementById("v5EdgeFlowSub");
+        const wf = n.activeWorkflowRunId || (n.cloudMeta && n.cloudMeta.activeWorkflowRunId) || "";
+        if (et) et.textContent = n.nodeName + (wf ? (" · " + wf) : "");
+        if (es) es.textContent = n.online ? "GITHUB ACTIONS · Blue-Green Auto-Rotate" : "GitHub Cloud — Standby / Launching";
       }
     };
   }

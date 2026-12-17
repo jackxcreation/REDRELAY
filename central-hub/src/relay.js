@@ -478,7 +478,9 @@ async function fetchPrincipalFromDb(candidateHashes) {
   if (tokDoc) {
     return {
       isAdmin: false, cacheKey: tokDoc.tokenHash, tokenPrefix: tokDoc.tokenPrefix,
-      ownerId: String(tokDoc.ownerId), nodeId: tokDoc.nodeId, name: tokDoc.name, role: tokDoc.role,
+      ownerId: String(tokDoc.ownerId), nodeId: tokDoc.nodeId,
+      migratedFromNodeIds: Array.isArray(tokDoc.migratedFromNodeIds) ? tokDoc.migratedFromNodeIds : [],
+      name: tokDoc.name, role: tokDoc.role,
       keyPrefix: tokDoc.keyPrefix || "", rateLimitPerMin: tokDoc.rateLimitPerMin || DEFAULT_TOKEN_RATE_PER_MIN,
       allowedDbs: Array.isArray(tokDoc.allowedDbs) ? tokDoc.allowedDbs : [0]
     };
@@ -616,6 +618,7 @@ function listLogicalNodesRoutedTo(targetNodeId, ownerId) {
 function isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal) {
   if (!explicitNodeId || !principal) return true;
   if (principal.nodeId === explicitNodeId) return true;
+  if (Array.isArray(principal.migratedFromNodeIds) && principal.migratedFromNodeIds.includes(explicitNodeId)) return true;
   const effA = resolveEffectiveNodeId(explicitNodeId, principal.ownerId);
   const effB = resolveEffectiveNodeId(principal.nodeId, principal.ownerId);
   if (effA === principal.nodeId || effB === explicitNodeId || effA === effB) return true;
@@ -700,6 +703,14 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
   }
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
+  const cacheNodeId = resolveEffectiveNodeId(nodeId, ownerId);
+  const invalidateScope = (keys) => {
+    const scopes = new Set([nodeId, cacheNodeId, ...listLogicalNodesRoutedTo(cacheNodeId, ownerId)]);
+    for (const sid of scopes) {
+      if (keys === null) hotCache.invalidateDb(sid, db);
+      else hotCache.invalidateKeys(sid, db, keys);
+    }
+  };
   let readKey = null;
   let readStartGen = null;
 
@@ -707,10 +718,10 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
     const cu = String(messageObj.cmd[0]).toUpperCase();
     if (cu === "GET") {
       readKey = String(messageObj.cmd[1]);
-      readStartGen = hotCache.getGeneration(nodeId, db, readKey);
+      readStartGen = hotCache.getGeneration(cacheNodeId, db, readKey);
       if (consistency === "fast") {
         const t0 = performance.now();
-        const cached = hotCache.get(nodeId, db, readKey);
+        const cached = hotCache.get(cacheNodeId, db, readKey);
         if (cached.hit) {
           const ms = Number((performance.now() - t0).toFixed(2));
           recordNodeMetric(nodeId, { ok: true, opType: "GET", hubProcessingMs: ms, hubAgentRttMs: ms, redisMs: 0, agentMs: 0, fromCache: true, correlationId: messageObj.correlationId });
@@ -722,14 +733,13 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
         }
       }
     } else if (MUTATING_CMDS.has(cu)) {
-      // Pre-invalidate BEFORE sending to node so any concurrent in-flight GET sees bumped generation!
-      if (cu === "FLUSHDB" || cu === "FLUSHALL") hotCache.invalidateDb(nodeId, db);
-      else hotCache.invalidateKeys(nodeId, db, extractCommandKeys(messageObj.cmd));
+      if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
+      else invalidateScope(extractCommandKeys(messageObj.cmd));
     }
   } else if (messageObj.type === "redis_pipeline" && Array.isArray(messageObj.commands)) {
     for (const c of messageObj.commands) {
       if (Array.isArray(c) && MUTATING_CMDS.has(String(c[0]).toUpperCase())) {
-        hotCache.invalidateKeys(nodeId, db, extractCommandKeys(c));
+        invalidateScope(extractCommandKeys(c));
       }
     }
   }
@@ -739,17 +749,18 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
   if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
     if (cu === "GET" && readKey !== null) {
-      hotCache.set(nodeId, db, readKey, out.result, undefined, readStartGen);
+      hotCache.set(cacheNodeId, db, readKey, out.result, undefined, readStartGen);
     } else if ((cu === "SET" || cu === "SETEX" || cu === "PSETEX") && messageObj.cmd.length >= 3 && out.result === "OK") {
       const ttlMs = parseSetTtlMs(messageObj.cmd);
       const valArg = cu === "SET" ? String(messageObj.cmd[2]) : String(messageObj.cmd[3]);
-      hotCache.set(nodeId, db, String(messageObj.cmd[1]), valArg, ttlMs || undefined);
+      invalidateScope([String(messageObj.cmd[1])]);
+      hotCache.set(cacheNodeId, db, String(messageObj.cmd[1]), valArg, ttlMs || undefined);
     } else if (MUTATING_CMDS.has(cu)) {
-      if (cu === "FLUSHDB" || cu === "FLUSHALL") hotCache.invalidateDb(nodeId, db);
-      else hotCache.invalidateKeys(nodeId, db, extractCommandKeys(messageObj.cmd));
+      if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
+      else invalidateScope(extractCommandKeys(messageObj.cmd));
     }
   } else if (messageObj.type === "admin_op" && ["db_flush", "db_import", "key_set", "key_delete", "key_rename", "backup_restore"].includes(messageObj.op)) {
-    hotCache.invalidateDb(nodeId, db);
+    invalidateScope(null);
   }
 
   return out;
@@ -1083,12 +1094,8 @@ function attachWebSockets(httpServer) {
         if (socketClosed || socket.destroyed) return;
         if (!principal) { recordGatewayAuthFail(ip); return safeFail("401 Unauthorized"); }
         if (explicitNodeId && !isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal)) {
-          const sameOwnerNode = await Node.findOne({ nodeId: explicitNodeId, ownerId: principal.ownerId, revoked: false }).select("_id").lean().catch(() => null);
-          if (socketClosed || socket.destroyed) return;
-          if (!sameOwnerNode) {
-            recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_NODE_MISMATCH", message: "WS rejected: token belongs to " + principal.nodeId + " but client requested " + explicitNodeId, path: urlObj.pathname, method: "WS", ip });
-            return safeFail("403 Forbidden");
-          }
+          recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_NODE_MISMATCH", message: "WS rejected: token belongs to " + principal.nodeId + " but client requested " + explicitNodeId, path: urlObj.pathname, method: "WS", ip });
+          return safeFail("403 Forbidden");
         }
         if (!principal.isAdmin && !principal.allowedDbs.includes(db)) {
           recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_DB_FORBIDDEN", message: "WS rejected: token '" + principal.name + "' allowed DBs [" + principal.allowedDbs.join(",") + "] does not include DB " + db, path: urlObj.pathname, method: "WS", ip });
@@ -1211,6 +1218,11 @@ function attachWebSockets(httpServer) {
 
       if (msg.type === "telemetry") {
         record.lastTelemetry = msg.hardware || null; record.lastRedis = msg.redis || null;
+        const rOk = msg.redisHealthy !== undefined
+          ? Boolean(msg.redisHealthy)
+          : (msg.hardware && msg.hardware.redisHealthy !== undefined ? Boolean(msg.hardware.redisHealthy) : Boolean(msg.redis && !msg.redis.error));
+        record.redisHealthy = rOk;
+        record.unhealthyRedisStreak = rOk ? 0 : ((record.unhealthyRedisStreak || 0) + 1);
         const aliases = listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId);
         const viewerOnline = hasSseViewers(ws.ownerId, ws.nodeId) || aliases.some((aid) => hasSseViewers(ws.ownerId, aid));
         const latStats = viewerOnline ? getLatencyStats(ws.nodeId) : null;
@@ -1274,13 +1286,26 @@ function attachWebSockets(httpServer) {
       const { id, correlationId, idempotencyKey, consistency, type, cmd, pipeline, atomic, timeoutMs } = msg || {};
       meta.lastActivityAt = new Date().toISOString();
       if (type === "ping") return ws.send(JSON.stringify({ id, ok: true, type: "pong", serverTs: Date.now() }));
+      if (type === "cancel_req" && id) {
+        if (meta.clientToAgentReqId && meta.clientToAgentReqId.has(String(id))) {
+          const agReqId = meta.clientToAgentReqId.get(String(id));
+          meta.clientToAgentReqId.delete(String(id));
+          cancelPendingRequestOnNode(meta.nodeId, meta.ownerId, agReqId);
+        }
+        return;
+      }
 
       if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin)) { meta.errorCount++; return ws.send(JSON.stringify({ id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" })); }
       if (meta.inFlight >= 64) { meta.errorCount++; return ws.send(JSON.stringify({ id, correlationId, ok: false, code: 429, error: "Client WS concurrency limit reached" })); }
 
       meta.inFlight++; meta.reqCount++;
+      if (!meta.clientToAgentReqId) meta.clientToAgentReqId = new Map();
       let trackedReqId = null;
-      const trackReq = (rid) => { trackedReqId = rid; meta.pendingAgentReqIds.add(rid); };
+      const trackReq = (rid) => {
+        trackedReqId = rid;
+        meta.pendingAgentReqIds.add(rid);
+        if (id !== undefined && id !== null) meta.clientToAgentReqId.set(String(id), rid);
+      };
       const t0 = performance.now();
 
       try {
@@ -1325,7 +1350,7 @@ function attachWebSockets(httpServer) {
       } catch (err) {
         meta.errorCount++;
         if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, code: err.statusCode || 500, error: err.message }));
-      } finally { meta.inFlight--; if (trackedReqId) meta.pendingAgentReqIds.delete(trackedReqId); }
+      } finally { meta.inFlight--; if (trackedReqId) meta.pendingAgentReqIds.delete(trackedReqId); if (id !== undefined && id !== null && meta.clientToAgentReqId) meta.clientToAgentReqId.delete(String(id)); }
     });
 
     ws.on("close", () => {
