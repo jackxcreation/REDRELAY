@@ -73,6 +73,7 @@ const NodeSchema = new Schema({
   maintenance: { type: Boolean, default: false },
   agentVersion: { type: String, default: "unknown" },
   runtimeType: { type: String, enum: ["termux", "pc", "render", "github", "cloud"], default: "termux" },
+  isEphemeralSlot: { type: Boolean, default: false, index: true },
   cloudMeta: { type: Schema.Types.Mixed, default: null },
   alertConfig: {
     type: Schema.Types.Mixed,
@@ -249,6 +250,31 @@ const NodeSnapshotSchema = new Schema({
 }, { timestamps: true });
 NodeSnapshotSchema.index({ logicalNodeId: 1, dbIndex: 1 }, { unique: true });
 
+const GithubWorkflowRunSchema = new Schema({
+  workflowRunId: { type: String, required: true, unique: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  canonicalNodeId: { type: String, required: true, index: true },
+  runnerNodeId: { type: String, default: "", index: true },
+  githubRunId: { type: String, default: "" },
+  runUrl: { type: String, default: "" },
+  repo: { type: String, default: "" },
+  workflow: { type: String, default: "" },
+  profile: { type: String, default: "" },
+  slotId: { type: String, default: "a" },
+  reason: { type: String, default: "manual" },
+  status: { type: String, enum: ["dispatching", "active", "rotating", "retired", "ended", "failed"], default: "dispatching", index: true },
+  startedAt: { type: Date, default: Date.now, index: true },
+  connectedAt: { type: Date, default: null },
+  plannedEndsAt: { type: Date, default: null },
+  endedAt: { type: Date, default: null },
+  keysSyncedIn: { type: Number, default: 0 },
+  keysSyncedOut: { type: Number, default: 0 },
+  lastKeysCount: { type: Number, default: 0 },
+  ip: { type: String, default: "" },
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
+GithubWorkflowRunSchema.index({ ownerId: 1, startedAt: -1 });
+
 module.exports = {
   User: mongoose.model("User", UserSchema),
   Session: mongoose.model("Session", SessionSchema),
@@ -261,5 +287,6 @@ module.exports = {
   PairingSession: mongoose.model("PairingSession", PairingSessionSchema),
   Alert: mongoose.model("Alert", AlertSchema),
   CloudCredential: mongoose.model("CloudCredential", CloudCredentialSchema),
-  NodeSnapshot: mongoose.model("NodeSnapshot", NodeSnapshotSchema)
+  NodeSnapshot: mongoose.model("NodeSnapshot", NodeSnapshotSchema),
+  GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema)
 };

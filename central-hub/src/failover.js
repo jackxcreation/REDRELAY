@@ -4,8 +4,8 @@ const { Node, DatabaseRecord, ApiToken, NodeSnapshot } = require("./models");
 const { encryptSecret, decryptSecret } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const {
-  activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache,
-  hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks
+  activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache, getActiveNodeForOwner,
+  hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId
 } = require("./relay");
 
 const offlineFailoverTimers = new Map(); // logicalNodeId -> timer
@@ -13,7 +13,9 @@ const snapshotInProgress = new Set();
 const preemptiveCooldown = new Map(); // nodeId -> lastTs
 let snapshotSchedulerTimer = null;
 let emergencyBackupHandler = null;
+let githubRunnerOfflineHandler = null;
 function registerEmergencyBackupHandler(fn) { emergencyBackupHandler = typeof fn === "function" ? fn : null; }
+function registerGithubRunnerOfflineHandler(fn) { githubRunnerOfflineHandler = typeof fn === "function" ? fn : null; }
 
 function mergeFailoverConfig(raw) {
   const s = (raw && typeof raw === "object") ? raw : {};
@@ -32,12 +34,12 @@ function mergeFailoverConfig(raw) {
 }
 
 async function selectBestStandbyNode(ownerId, excludeNodeId, preferredIds) {
-  const docs = await Node.find({ ownerId, revoked: false, maintenance: { $ne: true }, nodeId: { $ne: excludeNodeId } }).lean();
+  const docs = await Node.find({ ownerId, revoked: false, isEphemeralSlot: { $ne: true }, maintenance: { $ne: true }, nodeId: { $ne: excludeNodeId } }).lean();
   const prefList = Array.isArray(preferredIds) ? preferredIds.map(String) : [];
   const candidates = [];
 
   for (const n of docs) {
-    const live = activeNodes.get(n.nodeId);
+    const live = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, ownerId) : activeNodes.get(n.nodeId);
     if (!live || !live.ws || live.ws.readyState !== 1 || live.healthy === false) continue;
     const hw = live.lastTelemetry || n.lastTelemetry || {};
     const memPct = hw.memory && typeof hw.memory.usedPct === "number" ? hw.memory.usedPct : 50;
@@ -65,8 +67,8 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
     const nodeDoc = await Node.findOne({ nodeId: logicalNodeId, ownerId, revoked: false }).lean();
     if (!nodeDoc) throw Object.assign(new Error("Node not found"), { statusCode: 404 });
 
-    // Capture from currently active node (could be standby if failed over, or direct primary)
-    const sourceNodeId = o.sourceNodeId || (getNodeFailoverRoute(logicalNodeId)?.targetNodeId) || logicalNodeId;
+    // Capture from currently active node (follows multi-hop failover chain to live runner!)
+    const sourceNodeId = o.sourceNodeId || resolveEffectiveNodeId(logicalNodeId, ownerId) || logicalNodeId;
     const live = activeNodes.get(sourceNodeId);
     if (!live || !live.ws || live.ws.readyState !== 1) {
       throw Object.assign(new Error("Source node is offline — cannot capture live snapshot"), { statusCode: 503 });
@@ -180,7 +182,7 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
   if (targetNodeId) {
     targetDoc = await Node.findOne({ nodeId: targetNodeId, ownerId, revoked: false }).lean();
     if (!targetDoc) throw Object.assign(new Error("Target standby node not found"), { statusCode: 404 });
-    const liveTarget = activeNodes.get(targetDoc.nodeId);
+    const liveTarget = targetDoc.runtimeType === "github" ? getActiveNodeForOwner(targetDoc.nodeId, ownerId) : activeNodes.get(targetDoc.nodeId);
     if (!liveTarget || !liveTarget.ws || liveTarget.ws.readyState !== 1) {
       throw Object.assign(new Error("Selected target node is currently offline"), { statusCode: 503 });
     }
@@ -195,8 +197,9 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     await captureNodeSnapshot(logicalNodeId, ownerId, { sourceNodeId: currentSource, silent: true }).catch(() => {});
   }
 
-  // Restore all encrypted DB keys onto the target device
-  const restoreRes = await restoreSnapshotToTarget(logicalNodeId, targetDoc.nodeId, ownerId);
+  // Restore all encrypted DB keys onto the target device (resolving canonical GitHub -> live runner)
+  const effectiveTargetId = resolveEffectiveNodeId(targetDoc.nodeId, ownerId);
+  const restoreRes = await restoreSnapshotToTarget(logicalNodeId, effectiveTargetId, ownerId);
 
   // Merge DB names/labels (dbMeta) onto target node so Console shows exact DB names
   const mergedTargetMeta = Object.assign({}, targetDoc.dbMeta || {}, primary.dbMeta || {}, restoreRes.restoredDbMeta || {});
@@ -300,8 +303,16 @@ async function handleNodeOffline(record, reason) {
   if (!record || !record.nodeId) return;
   cancelOfflineFailover(record.nodeId);
   try {
-    const doc = await Node.findOne({ nodeId: record.nodeId, ownerId: record.ownerId, revoked: false }).lean();
+    const doc = await Node.findOne({ nodeId: record.nodeId, ownerId: record.ownerId }).lean();
     if (!doc) return;
+    // Ephemeral GitHub workflow runner went offline -> delegate directly to GitHub Orchestrator!
+    if (doc.runtimeType === "github" && doc.isEphemeralSlot) {
+      if (githubRunnerOfflineHandler) {
+        await githubRunnerOfflineHandler(record, doc, reason).catch(() => {});
+      }
+      return;
+    }
+    if (doc.revoked) return;
     const fCfg = mergeFailoverConfig(doc.failover);
     if (!fCfg.enabled) return;
 
@@ -414,15 +425,17 @@ async function initFailoverEngine() {
   // Periodic background encrypted snapshot mirror for online failover-enabled / ephemeral Render nodes
   if (!snapshotSchedulerTimer) {
     snapshotSchedulerTimer = setInterval(async () => {
-      for (const [nodeId, rec] of activeNodes.entries()) {
+      const docsToMirror = await Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).lean().catch(() => []);
+      for (const doc of docsToMirror) {
         try {
-          const doc = await Node.findOne({ nodeId, revoked: false }).lean();
-          if (!doc) continue;
+          const effId = resolveEffectiveNodeId(doc.nodeId, doc.ownerId);
+          if (!activeNodes.has(effId)) continue;
           const fCfg = mergeFailoverConfig(doc.failover);
-          if (!fCfg.enabled && doc.runtimeType !== "render") continue;
+          if (!fCfg.enabled && doc.runtimeType !== "render" && doc.runtimeType !== "github") continue;
+          const intervalMin = doc.runtimeType === "github" ? Math.min(5, fCfg.snapshotIntervalMin) : fCfg.snapshotIntervalMin;
           const lastAt = fCfg.lastSnapshotAt ? new Date(fCfg.lastSnapshotAt).getTime() : 0;
-          if (Date.now() - lastAt >= fCfg.snapshotIntervalMin * 60 * 1000) {
-            await captureNodeSnapshot(nodeId, doc.ownerId, { sourceNodeId: nodeId, silent: true }).catch(() => {});
+          if (Date.now() - lastAt >= intervalMin * 60 * 1000) {
+            await captureNodeSnapshot(doc.nodeId, doc.ownerId, { sourceNodeId: effId, silent: true }).catch(() => {});
           }
         } catch {}
       }
@@ -439,5 +452,6 @@ module.exports = {
   migrateOrFailoverNode,
   failbackNode,
   initFailoverEngine,
-  registerEmergencyBackupHandler
+  registerEmergencyBackupHandler,
+  registerGithubRunnerOfflineHandler
 };

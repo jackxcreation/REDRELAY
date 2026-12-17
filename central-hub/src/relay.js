@@ -380,9 +380,12 @@ function untrackClientSocket(ws) {
 }
 
 function listClientConnections(nodeId, ownerId) {
-  const targetNodeIds = new Set([nodeId]);
+  const effTarget = resolveEffectiveNodeId(nodeId, ownerId);
+  const targetNodeIds = new Set([nodeId, effTarget]);
   for (const [logicalId, route] of nodeFailoverRoutes.entries()) {
-    if (route && route.targetNodeId === nodeId && (!ownerId || String(route.ownerId) === String(ownerId))) {
+    if (!route || (ownerId && String(route.ownerId) !== String(ownerId))) continue;
+    const resolved = resolveEffectiveNodeId(logicalId, ownerId);
+    if (route.targetNodeId === nodeId || resolved === nodeId || resolved === effTarget) {
       targetNodeIds.add(logicalId);
     }
   }
@@ -576,17 +579,46 @@ function getNodeFailoverRoute(logicalNodeId) {
   return nodeFailoverRoutes.get(logicalNodeId) || null;
 }
 
+function getFailoverRouteChain(nodeId, ownerId) {
+  const chain = [nodeId];
+  const visited = new Set([nodeId]);
+  let curId = nodeId;
+  for (let hop = 0; hop < 5; hop++) {
+    const route = nodeFailoverRoutes.get(curId);
+    if (!route || !route.targetNodeId) break;
+    if (ownerId && String(route.ownerId) !== String(ownerId)) break;
+    if (visited.has(route.targetNodeId)) break;
+    visited.add(route.targetNodeId);
+    curId = route.targetNodeId;
+    chain.push(curId);
+  }
+  return chain;
+}
+
 function resolveEffectiveNodeId(nodeId, ownerId) {
-  const route = nodeFailoverRoutes.get(nodeId);
-  if (route && (!ownerId || String(route.ownerId) === String(ownerId))) return route.targetNodeId;
-  return nodeId;
+  const chain = getFailoverRouteChain(nodeId, ownerId);
+  return chain[chain.length - 1];
+}
+
+function listLogicalNodesRoutedTo(targetNodeId, ownerId) {
+  const out = [];
+  for (const [logicalId, route] of nodeFailoverRoutes.entries()) {
+    if (!route) continue;
+    if (ownerId && String(route.ownerId) !== String(ownerId)) continue;
+    const chain = getFailoverRouteChain(logicalId, ownerId);
+    if (chain.includes(targetNodeId) && logicalId !== targetNodeId) {
+      out.push(logicalId);
+    }
+  }
+  return out;
 }
 
 function isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal) {
   if (!explicitNodeId || !principal) return true;
   if (principal.nodeId === explicitNodeId) return true;
-  if (resolveEffectiveNodeId(explicitNodeId, principal.ownerId) === principal.nodeId) return true;
-  if (resolveEffectiveNodeId(principal.nodeId, principal.ownerId) === explicitNodeId) return true;
+  const effA = resolveEffectiveNodeId(explicitNodeId, principal.ownerId);
+  const effB = resolveEffectiveNodeId(principal.nodeId, principal.ownerId);
+  if (effA === principal.nodeId || effB === explicitNodeId || effA === effB) return true;
   return false;
 }
 
@@ -660,8 +692,11 @@ function isBulkMessage(m) {
 async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) {
   const o = opts || {};
   if (typeof relayLifecycleHooks.onBridgeCommand === "function") {
-    const bridged = await relayLifecycleHooks.onBridgeCommand(nodeId, ownerId, messageObj);
-    if (bridged) return bridged;
+    const hopChain = getFailoverRouteChain(nodeId, ownerId);
+    for (const hopId of hopChain) {
+      const bridged = await relayLifecycleHooks.onBridgeCommand(hopId, ownerId, messageObj);
+      if (bridged) return bridged;
+    }
   }
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
@@ -1163,10 +1198,16 @@ function attachWebSockets(httpServer) {
 
       if (msg.type === "telemetry") {
         record.lastTelemetry = msg.hardware || null; record.lastRedis = msg.redis || null;
-        const viewerOnline = hasSseViewers(ws.ownerId, ws.nodeId);
+        const aliases = listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId);
+        const viewerOnline = hasSseViewers(ws.ownerId, ws.nodeId) || aliases.some((aid) => hasSseViewers(ws.ownerId, aid));
         const latStats = viewerOnline ? getLatencyStats(ws.nodeId) : null;
         if (viewerOnline) {
           broadcastToOwner(ws.ownerId, "telemetry", { nodeId: ws.nodeId, hardware: record.lastTelemetry, redis: record.lastRedis, latency: latStats, lastHeartbeatAt: record.lastHeartbeatAt }, ws.nodeId);
+          for (const aid of aliases) {
+            if (hasSseViewers(ws.ownerId, aid)) {
+              broadcastToOwner(ws.ownerId, "telemetry", { nodeId: aid, hardware: record.lastTelemetry, redis: record.lastRedis, latency: latStats, lastHeartbeatAt: record.lastHeartbeatAt }, aid);
+            }
+          }
         }
         const evalLat = latStats || getLatencyStats(ws.nodeId);
         const triggered = evaluateAlertConditions({ telemetry: record.lastTelemetry, redis: record.lastRedis, latency: evalLat, pendingQueueDepth: record.pending.size, reconnectsIn5m: (nodeReconnectHistory.get(ws.nodeId) || []).length, alertConfig: record.alertConfig });
@@ -1187,7 +1228,12 @@ function attachWebSockets(httpServer) {
         return;
       }
 
-      if (msg.type === "audit_event" && msg.line) broadcastToOwner(ws.ownerId, "audit", { nodeId: ws.nodeId, line: msg.line }, ws.nodeId);
+      if (msg.type === "audit_event" && msg.line) {
+        broadcastToOwner(ws.ownerId, "audit", { nodeId: ws.nodeId, line: msg.line }, ws.nodeId);
+        for (const aid of listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId)) {
+          broadcastToOwner(ws.ownerId, "audit", { nodeId: aid, line: msg.line }, aid);
+        }
+      }
     });
 
     // Perform async DB status update AFTER listeners are attached!
@@ -1342,5 +1388,5 @@ module.exports = {
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo
 };

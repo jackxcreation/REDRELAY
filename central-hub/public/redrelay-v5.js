@@ -49,6 +49,7 @@
       id: "infrastructure", label: "Infrastructure",
       items: [
         { id: "nav-devices", tab: "devices", label: "Devices & Fleet", icon: "devices" },
+        { id: "nav-github", tab: "github", label: "GitHub Workflows", icon: "cloud", badgeId: "navGhActiveBadge" },
         { id: "nav-apps", tab: "apps", label: "Applications", icon: "apps" },
         { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases & Connections", icon: "dbs" },
         { id: "nav-tokens", tab: "dbs", anchor: "tokensDirectoryCard", label: "API Tokens & URIs", icon: "tokens" }
@@ -80,7 +81,8 @@
   const TAB_META = {
     overview: { crumb: "Overview", title: "Overview & Live Monitor", desc: "Real-time hub health, Redis memory, throughput, latency waterfall, and Connection Doctor." },
     perf: { crumb: "Overview / Performance", title: "Performance Center", desc: "Measured Hub-to-Node RTT percentiles, remote probes, and keyspace command analytics." },
-    devices: { crumb: "Infrastructure / Fleet", title: "Devices & Fleet", desc: "Manage Android Termux, desktop, Render, and GitHub nodes with live hardware telemetry and auto-failover." },
+    devices: { crumb: "Infrastructure / Fleet", title: "Devices & Fleet", desc: "Manage permanent Android Termux, desktop, Render, and GitHub Cloud nodes with live telemetry and failover." },
+    github: { crumb: "Infrastructure / GitHub Workflows", title: "GitHub Workflows & Live Data", desc: "Inspect active and closed GitHub workflow runs by unique Workflow ID, browse live Redis data, and configure Blue-Green rotation." },
     apps: { crumb: "Infrastructure / Applications", title: "Connected Applications", desc: "Monitor live SDK and WebSocket clients connected to your active node and revoke sessions instantly." },
     dbs: { crumb: "Infrastructure / Databases", title: "Databases & Connections", desc: "Configure isolated Redis logical databases (0–31), manage scoped jrt_ tokens, and generate REDRELAY_URI links." },
     browser: { crumb: "Data Workspace / Browser", title: "Data Browser", desc: "Search and filter keys across 32 Redis databases, edit JSON payloads, manage TTLs, clone, or bulk delete." },
@@ -351,7 +353,8 @@
       ntRole: { compact: false, icon: "shield", searchable: false, ariaLabel: "Token Role" },
       nkType: { compact: false, icon: "browser", searchable: false, ariaLabel: "Key Data Type" },
       kamToDb: { compact: false, icon: "dbs", searchable: true, ariaLabel: "Destination Database" },
-      v5StandbySelect: { compact: true, icon: "devices", searchable: true, ariaLabel: "Standby Failover Node" }
+      v5StandbySelect: { compact: true, icon: "devices", searchable: true, ariaLabel: "Standby Failover Node" },
+      ghDataDbSel: { compact: true, icon: "dbs", searchable: true, ariaLabel: "GitHub Quick Data DB" }
     };
     document.querySelectorAll("select").forEach((sel) => {
       if (!customSelectMap.has(sel)) {
@@ -1639,7 +1642,7 @@
           '<span class="flex gap-6"><span class="badge b-cyan">' + typeLabel + '</span><span class="badge ' + (active ? "b-green" : "b-purple") + '">' + (active ? "ACTIVE" : "SELECT") + "</span></span>" +
         "</div>" +
         '<div style="font-size:15.5px;font-weight:750;margin-bottom:2px;">' + window.esc(n.nodeName) + "</div>" +
-        '<div class="mono muted" style="font-size:11.5px;">' + window.esc((n.profile && n.profile.deviceName) || n.deviceId) + " · " + window.esc(n.nodeId) + "</div>" +
+        '<div class="mono muted" style="font-size:11.5px;">' + window.esc((n.profile && n.profile.deviceName) || n.deviceId) + " · " + window.esc(n.nodeId) + (n.activeWorkflowRunId ? (' · <span class="badge b-purple">' + window.esc(n.activeWorkflowRunId) + "</span>") : "") + "</div>" +
         '<div class="device-card-metrics">' +
           '<div><div class="dev-m-lbl">CPU / RAM</div><div class="dev-m-val">' + (cpu.usagePct != null ? cpu.usagePct + "%" : "N/A") + " · " + (mem.usedPct != null ? mem.usedPct + "%" : "N/A") + "</div></div>" +
           '<div><div class="dev-m-lbl">Bat / Temp</div><div class="dev-m-val">' + batStr + " · " + tempStr + "</div></div>" +
@@ -2122,8 +2125,8 @@
   // 19. GITHUB CLOUD ORCHESTRATOR + BRIDGE MONGODB + EMERGENCY BACKUP UI
   // --------------------------------------------------------------------------
   function ensureGithubControlCard() {
-    const devTab = document.getElementById("tab-devices");
-    if (!devTab || document.getElementById("v5GithubControlCard")) return;
+    const ghMount = document.getElementById("ghSettingsMount") || document.getElementById("tab-devices");
+    if (!ghMount || document.getElementById("v5GithubControlCard")) return;
 
     const card = document.createElement("div");
     card.id = "v5GithubControlCard";
@@ -2169,9 +2172,7 @@
         "</div>" +
       "</div>";
 
-    const foCard = document.getElementById("v5FailoverCard");
-    if (foCard && foCard.nextSibling) devTab.insertBefore(card, foCard.nextSibling);
-    else devTab.appendChild(card);
+    ghMount.appendChild(card);
 
     card.querySelector("#v5GhOauthBtn").addEventListener("click", async () => {
       try {
@@ -2296,6 +2297,232 @@
       refreshGithubControlCard();
     };
   }
+
+
+  // --------------------------------------------------------------------------
+  // 20. DEDICATED GITHUB WORKFLOWS TAB CONTROLLER (ACTIVE/CLOSED RUNS + DATA BROWSER)
+  // --------------------------------------------------------------------------
+  let ghWorkflowRunsCache = [];
+  let ghWorkflowFilter = "all";
+  let ghCanonicalNodeId = null;
+  let ghQuickKeysCache = [];
+  let ghLastSelectedKey = null;
+
+  function fmtDur(sec) {
+    const s = Math.max(0, Number(sec || 0));
+    if (s < 60) return s + "s";
+    const m = Math.floor(s / 60), remS = s % 60;
+    if (m < 60) return m + "m " + remS + "s";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+
+  function renderGhWorkflowRunsTable() {
+    const tb = document.getElementById("ghWfHistoryBody");
+    if (!tb) return;
+    let list = ghWorkflowRunsCache.slice();
+    if (ghWorkflowFilter === "active") list = list.filter((r) => r.status === "active" || r.status === "rotating" || r.status === "dispatching");
+    else if (ghWorkflowFilter === "closed") list = list.filter((r) => r.status === "retired" || r.status === "ended");
+    else if (ghWorkflowFilter === "failed") list = list.filter((r) => r.status === "failed");
+
+    if (!list.length) {
+      tb.innerHTML = '<tr><td colspan="9" class="muted">No workflow runs match this filter.</td></tr>';
+      return;
+    }
+
+    tb.innerHTML = list.map((r) => {
+      const bCls = r.status === "active" ? "b-green" : (r.status === "rotating" || r.status === "dispatching") ? "b-cyan" : r.status === "failed" ? "b-red" : "b-purple";
+      const startStr = r.startedAt ? new Date(r.startedAt).toLocaleString() : "--";
+      const endStr = r.endedAt ? new Date(r.endedAt).toLocaleString() : (r.status === "active" ? "Running..." : "--");
+      const linkHtml = r.runUrl
+        ? ('<a href="' + window.esc(r.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Actions</a>')
+        : '<span class="muted">--</span>';
+      return "<tr>" +
+        '<td class="mono"><strong>' + window.esc(r.workflowRunId) + '</strong>' + (r.githubRunId ? ('<div class="muted text-xs">#' + window.esc(r.githubRunId) + "</div>") : "") + "</td>" +
+        '<td><span class="badge ' + bCls + '">' + window.esc(String(r.status || "").toUpperCase()) + "</span></td>" +
+        '<td class="mono">Slot ' + window.esc(String(r.slotId || "a").toUpperCase()) + (r.profile ? (" · " + window.esc(r.profile)) : "") + "</td>" +
+        '<td class="mono" style="white-space:nowrap;">' + window.esc(startStr) + "</td>" +
+        '<td class="mono" style="white-space:nowrap;">' + window.esc(endStr) + "</td>" +
+        '<td class="mono">' + fmtDur(r.durationSec) + "</td>" +
+        '<td class="mono">' + Number(r.lastKeysCount || r.keysSyncedIn || 0) + "</td>" +
+        '<td class="muted text-xs">' + window.esc(r.reason || "manual") + "</td>" +
+        "<td>" + linkHtml + "</td>" +
+      "</tr>";
+    }).join("");
+  }
+
+  async function scanGhQuickData() {
+    const tb = document.getElementById("ghDataKeysBody");
+    if (!tb) return;
+    if (!ghCanonicalNodeId) {
+      tb.innerHTML = '<tr><td colspan="4" class="muted">No GitHub Cloud node ready yet — launch a workflow first.</td></tr>';
+      return;
+    }
+    const dbSel = document.getElementById("ghDataDbSel");
+    const patIn = document.getElementById("ghDataPatternIn");
+    const db = Number((dbSel && dbSel.value) || 0);
+    const pattern = (patIn && patIn.value.trim()) || "*";
+    tb.innerHTML = '<tr><td colspan="4" class="muted">Scanning live GitHub Cloud DB ' + db + "...</td></tr>";
+    try {
+      const r = await window.api("/api/nodes/" + encodeURIComponent(ghCanonicalNodeId) + "/admin", {
+        method: "POST",
+        body: { op: "keys_scan", payload: { db, pattern, cursor: "0", type: "all" } }
+      });
+      const items = (r.data && r.data.items) || [];
+      ghQuickKeysCache = items;
+      if (!items.length) {
+        tb.innerHTML = '<tr><td colspan="4" class="muted">No keys found in DB ' + db + ' for pattern "' + window.esc(pattern) + '".</td></tr>';
+        return;
+      }
+      tb.innerHTML = items.map((k, idx) =>
+        '<tr>' +
+          '<td class="mono" style="color:var(--cyan);cursor:pointer;word-break:break-all;" data-gh-key-idx="' + idx + '">' + window.esc(k.key) + "</td>" +
+          '<td><span class="badge b-purple">' + window.esc(k.type) + "</span></td>" +
+          '<td class="mono">' + (k.ttl < 0 ? "∞" : k.ttl + "s") + "</td>" +
+          '<td class="mono muted">' + window.fmtBytes(k.memBytes) + "</td>" +
+        "</tr>"
+      ).join("");
+    } catch (err) {
+      tb.innerHTML = '<tr><td colspan="4" class="muted">Unable to scan GitHub Cloud: ' + window.esc(err.message) + "</td></tr>";
+    }
+  }
+
+  async function previewGhQuickKey(idx) {
+    const item = ghQuickKeysCache[idx];
+    if (!item || !ghCanonicalNodeId) return;
+    const db = Number((document.getElementById("ghDataDbSel") && document.getElementById("ghDataDbSel").value) || 0);
+    const nameEl = document.getElementById("ghPreviewKeyName");
+    const valEl = document.getElementById("ghPreviewValBox");
+    const editBtn = document.getElementById("ghEditInBrowserBtn");
+    ghLastSelectedKey = { db, key: item.key };
+    if (nameEl) nameEl.textContent = "DB " + db + " · " + item.key + " (" + item.type + ")";
+    if (valEl) valEl.textContent = "Loading value...";
+    try {
+      const r = await window.api("/api/nodes/" + encodeURIComponent(ghCanonicalNodeId) + "/admin", {
+        method: "POST",
+        body: { op: "key_get", payload: { db, key: item.key } }
+      });
+      const d = r.data || {};
+      let txt = d.value ?? "";
+      if (d.type === "string") {
+        try { txt = JSON.stringify(JSON.parse(txt), null, 2); } catch {}
+      } else {
+        txt = JSON.stringify(txt, null, 2);
+      }
+      if (valEl) valEl.textContent = String(txt);
+      if (editBtn) editBtn.classList.remove("hidden");
+    } catch (err) {
+      if (valEl) valEl.textContent = "Error: " + err.message;
+    }
+  }
+
+  window.loadGithubWorkflowsTab = async function v5LoadGithubWorkflowsTab(forceRefresh) {
+    ensureGithubControlCard();
+    refreshGithubControlCard();
+    try {
+      const r = await window.api("/api/github/workflows" + (forceRefresh ? "?refresh=1" : ""));
+      const cn = r.canonicalNode;
+      const act = r.activeRun;
+      ghCanonicalNodeId = cn ? cn.nodeId : null;
+      ghWorkflowRunsCache = r.runs || [];
+
+      const navBadge = document.getElementById("navGhActiveBadge");
+      if (navBadge) {
+        const ac = (r.stats && r.stats.activeCount) || 0;
+        navBadge.textContent = ac ? "LIVE" : "0";
+        navBadge.style.background = ac ? "var(--green)" : "var(--red)";
+        navBadge.classList.toggle("hidden", ac === 0);
+      }
+
+      const stB = document.getElementById("ghWfStatusBadge");
+      if (stB) {
+        stB.textContent = (cn && cn.online) ? (act && act.status === "rotating" ? "ROTATING" : "LIVE") : "OFFLINE";
+        stB.className = "badge " + ((cn && cn.online) ? "b-green" : "b-amber");
+      }
+      const idEl = document.getElementById("ghWfActiveId");
+      if (idEl) idEl.textContent = (act && act.workflowRunId) || (cn && cn.activeWorkflowRunId) || "No Active Run";
+      const slEl = document.getElementById("ghWfSlotSub");
+      if (slEl) slEl.textContent = act ? ("Slot " + String(act.slotId || "a").toUpperCase() + (act.profile ? (" · " + act.profile) : "") + (act.githubRunId ? (" · GH #" + act.githubRunId) : "")) : "Launch a workflow to start";
+      const stEl = document.getElementById("ghWfStartedVal");
+      if (stEl) stEl.textContent = act && act.startedAt ? new Date(act.startedAt).toLocaleTimeString() : "--";
+      const endEl = document.getElementById("ghWfEndsSub");
+      if (endEl) endEl.textContent = act && act.plannedEndsAt ? ("Planned End: " + new Date(act.plannedEndsAt).toLocaleTimeString()) : "Planned End: --";
+      const kEl = document.getElementById("ghWfKeysVal");
+      if (kEl) kEl.textContent = Number((cn && cn.totalKeys) || 0).toLocaleString();
+      const mEl = document.getElementById("ghWfMemSub");
+      if (mEl) mEl.textContent = "Mem: " + ((cn && cn.usedMemoryHuman) || "--") + " | Bridge: " + ((cn && cn.bridge && cn.bridge.active) ? "ACTIVE" : "Standby");
+      const cEl = document.getElementById("ghWfCountsVal");
+      if (cEl) cEl.textContent = ((r.stats && r.stats.totalRuns) || 0) + " runs (" + ((r.stats && r.stats.closedCount) || 0) + " closed)";
+      const rEl = document.getElementById("ghWfRoutedSub");
+      const routed = r.routedNodes || [];
+      if (rEl) rEl.textContent = routed.length ? ("Serving Failover: " + routed.map((x) => x.nodeName).join(", ")) : "Routed Devices: Direct";
+
+      renderGhWorkflowRunsTable();
+      if (cn && cn.online && !ghQuickKeysCache.length) scanGhQuickData();
+    } catch (err) {
+      const tb = document.getElementById("ghWfHistoryBody");
+      if (tb) tb.innerHTML = '<tr><td colspan="9" class="muted">Failed to load GitHub workflows: ' + window.esc(err.message) + "</td></tr>";
+    }
+  };
+
+  function bindGithubWorkflowsTabEvents() {
+    const chips = document.getElementById("ghWfFilterChips");
+    if (chips) {
+      chips.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-ghwf]");
+        if (!b) return;
+        chips.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === b));
+        ghWorkflowFilter = b.getAttribute("data-ghwf");
+        renderGhWorkflowRunsTable();
+      });
+    }
+    const scanBtn = document.getElementById("ghDataScanBtn");
+    if (scanBtn) scanBtn.addEventListener("click", scanGhQuickData);
+    const patIn = document.getElementById("ghDataPatternIn");
+    if (patIn) patIn.addEventListener("keydown", (e) => { if (e.key === "Enter") scanGhQuickData(); });
+    const dbSel = document.getElementById("ghDataDbSel");
+    if (dbSel) dbSel.addEventListener("change", scanGhQuickData);
+
+    const kBody = document.getElementById("ghDataKeysBody");
+    if (kBody) {
+      kBody.addEventListener("click", (e) => {
+        const cell = e.target.closest("[data-gh-key-idx]");
+        if (cell) previewGhQuickKey(Number(cell.getAttribute("data-gh-key-idx")));
+      });
+    }
+    const editBtn = document.getElementById("ghEditInBrowserBtn");
+    if (editBtn) {
+      editBtn.addEventListener("click", () => {
+        if (ghCanonicalNodeId && typeof window.selectActiveNode === "function") window.selectActiveNode(ghCanonicalNodeId);
+        if (ghLastSelectedKey && document.getElementById("browserDb")) {
+          document.getElementById("browserDb").value = String(ghLastSelectedKey.db);
+        }
+        navigateToTab("browser", null, true);
+      });
+    }
+
+    const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+    bindClick("ghTabRefreshBtn", () => window.loadGithubWorkflowsTab(true));
+    bindClick("ghTabLaunchBtn", () => { const b = document.getElementById("v5GhLaunchBtn"); if (b) b.click(); });
+    bindClick("ghTabRotateBtn", () => { const b = document.getElementById("v5GhRotateBtn"); if (b) b.click(); });
+    bindClick("ghTabSyncKeysBtn", async () => {
+      if (!ghCanonicalNodeId) return window.toast("No active GitHub Cloud node", { type: "warning" });
+      try {
+        const r = await window.api("/api/nodes/" + encodeURIComponent(ghCanonicalNodeId) + "/sync-snapshot", { method: "POST" });
+        const s = r.snapshot || {};
+        window.toast("Mirrored " + (s.totalKeys || 0) + " keys across " + (s.dbsCaptured || 0) + " DB(s)!", { type: "success" });
+      } catch (e) { window.toast(e.message, { type: "error" }); }
+    });
+    bindClick("ghTabOpenBrowserBtn", () => {
+      if (ghCanonicalNodeId && typeof window.selectActiveNode === "function") window.selectActiveNode(ghCanonicalNodeId);
+      navigateToTab("browser", null, true);
+    });
+    bindClick("ghTabOpenCliBtn", () => {
+      if (ghCanonicalNodeId && typeof window.selectActiveNode === "function") window.selectActiveNode(ghCanonicalNodeId);
+      navigateToTab("cli", null, true);
+    });
+  }
+
+  bindGithubWorkflowsTabEvents();
 
   // Upgrade native selects and boot sync
   enhanceAllPageSelects();

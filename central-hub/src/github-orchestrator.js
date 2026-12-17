@@ -1,16 +1,159 @@
 "use strict";
 
 const crypto = require("crypto");
-const { User, Node, CloudCredential } = require("./models");
-const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies } = require("./utils/crypto");
-const { recordAuditLog } = require("./db-logger");
-const { activeNodes, sendToNode, broadcastToOwner, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks } = require("./relay");
-const { captureNodeSnapshot, restoreSnapshotToTarget, registerEmergencyBackupHandler } = require("./failover");
+const { User, Node, ApiToken, NodeSnapshot, CloudCredential, GithubWorkflowRun } = require("./models");
+const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies, sha256 } = require("./utils/crypto");
+const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
+const {
+  activeNodes, sendToNode, broadcastToOwner, setNodeFailoverRoute, getNodeFailoverRoute,
+  registerLifecycleHooks, invalidateAuthCache, listLogicalNodesRoutedTo, getActiveNodeForOwner
+} = require("./relay");
+const {
+  captureNodeSnapshot, restoreSnapshotToTarget,
+  registerEmergencyBackupHandler, registerGithubRunnerOfflineHandler
+} = require("./failover");
 const { activateBridge, handleBridgeCommand, flushBridgeToTargetNode, testBridgeConnection, getBridgeStatus, isBridging } = require("./bridge-buffer");
 
 const OAUTH_STATE_COOKIE = "rr_gh_state";
 const pendingEmergencyBackups = new Map(); // ownerId -> { logicalNodeId, startedAt }
-const pendingBlueGreenRotations = new Map(); // ownerId -> { retiringNodeId, logicalNodeId, startedAt }
+const pendingBlueGreenRotations = new Map(); // ownerId -> { retiringNodeId, canonicalNodeId, startedAt }
+const consolidatedOwners = new Set();
+
+const CANONICAL_GH_DEVICE_ID = "gh_cloud_canonical";
+
+async function ensureCanonicalGithubNode(ownerId, opts) {
+  const o = opts || {};
+  let node = await Node.findOne({ ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false });
+  if (node) return node;
+  const mp = randomHex(24);
+  node = await Node.create({
+    nodeId: "nd_gh_" + randomHex(6),
+    ownerId,
+    deviceId: CANONICAL_GH_DEVICE_ID,
+    nodeName: o.nodeName || "GitHub Cloud",
+    nodeSecretHash: sha256("rrs_canon_" + randomHex(24)),
+    masterPasswordHash: hmacTokenHash(mp),
+    masterPasswordHint: maskSecretHint(mp),
+    runtimeType: "github",
+    isEphemeralSlot: false,
+    durabilityClass: "hub_mirrored",
+    cloudMeta: { provider: "github", isCanonical: true, activeWorkflowRunId: null, activeRunnerNodeId: null, repo: o.repo || "" },
+    profile: { platformType: "github", runtimeType: "github", provider: "github", deviceName: "GitHub Cloud Pool", osLabel: "GitHub Actions (Managed Pool)" },
+    status: "offline"
+  });
+  syncDatabaseRecord({ ownerId, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "GitHub Cloud Redis DB", color: "#a78bfa" });
+  return node;
+}
+
+async function consolidateLegacyGithubNodes(ownerId, force) {
+  const oId = String(ownerId);
+  if (!force && consolidatedOwners.has(oId)) return null;
+  consolidatedOwners.add(oId);
+  try {
+    const legacy = await Node.find({
+      ownerId,
+      runtimeType: "github",
+      deviceId: { $ne: CANONICAL_GH_DEVICE_ID },
+      isEphemeralSlot: { $ne: true }
+    }).sort({ createdAt: -1 }).lean();
+
+    if (!legacy.length) {
+      return await Node.findOne({ ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean();
+    }
+
+    const canon = await ensureCanonicalGithubNode(ownerId);
+    let mergedDbMeta = Object.assign({}, canon.dbMeta || {});
+    let liveRunnerDoc = null;
+
+    for (const lg of legacy) {
+      const isLive = Boolean(activeNodes.get(lg.nodeId) && activeNodes.get(lg.nodeId).ws.readyState === 1);
+      if (isLive && !liveRunnerDoc) liveRunnerDoc = lg;
+
+      if (lg.dbMeta && typeof lg.dbMeta === "object") {
+        for (const [k, v] of Object.entries(lg.dbMeta)) {
+          if (v && v.name && (!mergedDbMeta[k] || mergedDbMeta[k].name === ("Database #" + k))) {
+            mergedDbMeta[k] = v;
+          }
+        }
+      }
+
+      await ApiToken.updateMany({ ownerId, nodeId: lg.nodeId, revoked: false }, { $set: { nodeId: canon.nodeId } }).catch(() => {});
+
+      const snaps = await NodeSnapshot.find({ logicalNodeId: lg.nodeId, ownerId }).lean().catch(() => []);
+      for (const sn of snaps) {
+        const existing = await NodeSnapshot.findOne({ logicalNodeId: canon.nodeId, dbIndex: sn.dbIndex }).lean().catch(() => null);
+        if (!existing || new Date(sn.capturedAt) > new Date(existing.capturedAt)) {
+          await NodeSnapshot.findOneAndUpdate(
+            { logicalNodeId: canon.nodeId, dbIndex: sn.dbIndex },
+            { $set: { ownerId, sourceNodeId: sn.sourceNodeId, dbMeta: sn.dbMeta, keyCount: sn.keyCount, byteSize: sn.byteSize, encryptedRecords: sn.encryptedRecords, capturedAt: sn.capturedAt } },
+            { upsert: true }
+          ).catch(() => {});
+        }
+      }
+
+      const routedOthers = await Node.find({ ownerId, "failover.activeTargetNodeId": lg.nodeId, revoked: false }).lean().catch(() => []);
+      for (const other of routedOthers) {
+        setNodeFailoverRoute(other.nodeId, canon.nodeId, ownerId, "consolidated_github_cloud");
+        await Node.updateOne({ nodeId: other.nodeId, ownerId }, { $set: { "failover.activeTargetNodeId": canon.nodeId } }).catch(() => {});
+      }
+
+      const cm = lg.cloudMeta || {};
+      const wfId = cm.workflowRunId || ("wf_" + String(lg.nodeId).replace(/^nd_/, "").slice(0, 8));
+      const existsRun = await GithubWorkflowRun.findOne({ $or: [{ workflowRunId: wfId }, { runnerNodeId: lg.nodeId }] }).lean().catch(() => null);
+      if (!existsRun) {
+        await GithubWorkflowRun.create({
+          workflowRunId: wfId,
+          ownerId,
+          canonicalNodeId: canon.nodeId,
+          runnerNodeId: lg.nodeId,
+          githubRunId: String(cm.runId || ""),
+          runUrl: String(cm.runUrl || ""),
+          repo: String(cm.repo || ""),
+          workflow: String(cm.workflow || lg.nodeName || "GitHub Runner"),
+          profile: String(cm.profile || ""),
+          slotId: String(cm.slotId || (String(lg.nodeName).endsWith("-b") ? "b" : "a")),
+          reason: "migrated_run",
+          status: isLive ? "active" : "ended",
+          startedAt: lg.createdAt || lg.lastConnectedAt || new Date(),
+          connectedAt: lg.lastConnectedAt || lg.createdAt || null,
+          plannedEndsAt: cm.endsAt ? new Date(cm.endsAt) : null,
+          endedAt: isLive ? null : (lg.lastDisconnectedAt || lg.lastSeenAt || lg.updatedAt || new Date()),
+          lastKeysCount: Number((lg.lastRedisSummary && lg.lastRedisSummary.totalKeys) || 0),
+          ip: String(cm.ip || "")
+        }).catch(() => {});
+      }
+
+      await Node.updateOne(
+        { nodeId: lg.nodeId },
+        { $set: { isEphemeralSlot: true, revoked: !isLive } }
+      ).catch(() => {});
+    }
+
+    const canonPatch = { dbMeta: mergedDbMeta };
+    if (liveRunnerDoc) {
+      const lcm = liveRunnerDoc.cloudMeta || {};
+      const wfId = lcm.workflowRunId || ("wf_" + String(liveRunnerDoc.nodeId).replace(/^nd_/, "").slice(0, 8));
+      setNodeFailoverRoute(canon.nodeId, liveRunnerDoc.nodeId, ownerId, "github_active_workflow");
+      canonPatch["failover.activeTargetNodeId"] = liveRunnerDoc.nodeId;
+      canonPatch.status = "online";
+      canonPatch.cloudMeta = Object.assign({}, canon.cloudMeta || {}, lcm, {
+        provider: "github",
+        isCanonical: true,
+        activeWorkflowRunId: wfId,
+        activeRunnerNodeId: liveRunnerDoc.nodeId
+      });
+      if (liveRunnerDoc.lastTelemetry) canonPatch.lastTelemetry = liveRunnerDoc.lastTelemetry;
+      if (liveRunnerDoc.lastRedisSummary) canonPatch.lastRedisSummary = liveRunnerDoc.lastRedisSummary;
+    }
+
+    await Node.updateOne({ nodeId: canon.nodeId }, { $set: canonPatch }).catch(() => {});
+    invalidateAuthCache();
+    return await Node.findOne({ nodeId: canon.nodeId }).lean();
+  } catch (err) {
+    console.warn("[GitHubOrchestrator] Consolidate warning:", err.message);
+    return null;
+  }
+}
 
 const WORKFLOW_PROFILES = [
   { id: "cache-bench", label: "Cache Latency & Throughput Verification", checkScript: "const t0=Date.now(); const a=Array.from({length:2000},(_,i)=>i*2); console.log('Cache bench prep ok:', a.length, (Date.now()-t0)+'ms');" },
@@ -220,6 +363,22 @@ async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targe
     }
   });
 
+  const canonNode = await ensureCanonicalGithubNode(user._id, { repo: owner + "/" + repoName });
+  const workflowRunId = "wf_" + randomHex(4);
+  await GithubWorkflowRun.create({
+    workflowRunId,
+    ownerId: user._id,
+    canonicalNodeId: canonNode.nodeId,
+    repo: owner + "/" + repoName,
+    workflow: "RedRelay CI & Cache Runner (" + bundle.profile.id + ")",
+    profile: bundle.profile.id,
+    slotId: nextSlot,
+    reason: reason || "manual",
+    status: "dispatching",
+    startedAt: new Date(),
+    plannedEndsAt: new Date(Date.now() + runtimeMin * 60000)
+  }).catch(() => {});
+
   await User.updateOne(
     { _id: user._id },
     {
@@ -234,13 +393,15 @@ async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targe
   );
 
   recordAuditLog({
-    ownerId: user._id, category: "DEVICE", action: "github_workflow_dispatched",
+    ownerId: user._id, nodeId: canonNode.nodeId, category: "DEVICE", action: "github_workflow_dispatched",
     level: "info", actor: actor || user.username, ip: ip || "",
-    message: "Dispatched GitHub runner [" + owner + "/" + repoName + ", slot=" + nextSlot + ", " + runtimeMin + "m, " + bundle.profile.id + "] (" + (reason || "manual") + ")"
+    message: "Dispatched GitHub workflow " + workflowRunId + " [" + owner + "/" + repoName + ", slot=" + nextSlot + ", " + runtimeMin + "m, " + bundle.profile.id + "] (" + (reason || "manual") + ")"
   });
 
   return {
     ok: true,
+    workflowRunId,
+    canonicalNodeId: canonNode.nodeId,
     repo: owner + "/" + repoName,
     slotId: nextSlot,
     runtimeMin,
@@ -260,28 +421,35 @@ async function handleGithubRotationImminent(record) {
     const user = await User.findById(oId).lean();
     if (!user || !user.githubIntegration || !user.githubIntegration.connected || !user.githubIntegration.autoRotate) return;
 
-    // 1. Capture fresh encrypted snapshot before starting replacement
-    await captureNodeSnapshot(record.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+    const canon = await ensureCanonicalGithubNode(record.ownerId);
+    await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+    const routedLogical = listLogicalNodesRoutedTo(record.nodeId, oId).filter((id) => id !== canon.nodeId);
+    for (const lid of routedLogical) {
+      await captureNodeSnapshot(lid, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+    }
 
-    // 2. Track retiring node so as soon as replacement connects, we sync + flip + retire old!
+    await GithubWorkflowRun.updateMany(
+      { ownerId: record.ownerId, runnerNodeId: record.nodeId, status: "active" },
+      { $set: { status: "rotating" } }
+    ).catch(() => {});
+
     pendingBlueGreenRotations.set(oId, {
       retiringNodeId: record.nodeId,
-      logicalNodeId: record.nodeId,
+      canonicalNodeId: canon.nodeId,
       startedAt: Date.now()
     });
 
-    // 3. Dispatch replacement runner on opposite slot (Blue-Green Overlap: 0-second gap!)
     await dispatchGithubRunnerForUser({
       userId: oId,
-      targetLogicalNodeId: record.nodeId,
+      targetLogicalNodeId: canon.nodeId,
       reason: "blue_green_auto_rotation",
       actor: "hub_orchestrator"
     });
 
     broadcastToOwner(oId, "failover_event", {
       mode: "blue_green_starting",
-      logicalNodeId: record.nodeId,
-      message: "Launching Blue-Green replacement GitHub runner before current slot retires..."
+      logicalNodeId: canon.nodeId,
+      message: "Launching Blue-Green replacement GitHub workflow before current slot retires..."
     });
   } catch (err) {
     pendingBlueGreenRotations.delete(oId);
@@ -289,82 +457,245 @@ async function handleGithubRotationImminent(record) {
   }
 }
 
-// Called when a newly booted GitHub runner comes ONLINE
+// Called when a newly booted GitHub runner comes ONLINE — ALWAYS attaches to ONE permanent GitHub Cloud node!
 async function onGithubNodeOnline(record) {
   if (!record || !record.ownerId) return;
   const oId = String(record.ownerId);
   const nodeDoc = await Node.findOne({ nodeId: record.nodeId }).lean().catch(() => null);
   if (!nodeDoc || nodeDoc.runtimeType !== "github") return;
+  if (nodeDoc.deviceId === CANONICAL_GH_DEVICE_ID) return;
 
-  // Case A: Emergency Backup takeover for an offline Termux/Render node!
-  const emerg = pendingEmergencyBackups.get(oId);
-  if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== record.nodeId) {
+  try {
+    const canon = await ensureCanonicalGithubNode(record.ownerId);
+    const user = await User.findById(oId).lean().catch(() => null);
+    const gh = (user && user.githubIntegration) || {};
+    const cm = nodeDoc.cloudMeta || {};
+
+    const emerg = pendingEmergencyBackups.get(oId);
+    const rot = pendingBlueGreenRotations.get(oId);
     pendingEmergencyBackups.delete(oId);
-    try {
-      const rest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
-      const origDoc = await Node.findOne({ nodeId: emerg.logicalNodeId, ownerId: record.ownerId }).lean().catch(() => null);
-      const mergedMeta = Object.assign({}, nodeDoc.dbMeta || {}, (origDoc && origDoc.dbMeta) || {}, rest.restoredDbMeta || {});
-      await Node.updateOne({ nodeId: record.nodeId }, { $set: { dbMeta: mergedMeta } }).catch(() => {});
-      if (isBridging(emerg.logicalNodeId)) {
-        await flushBridgeToTargetNode(emerg.logicalNodeId, record.nodeId, record.ownerId);
-      }
-      setNodeFailoverRoute(emerg.logicalNodeId, record.nodeId, record.ownerId, "github_emergency_backup");
-      await Node.updateOne({ nodeId: emerg.logicalNodeId }, { $set: { "failover.activeTargetNodeId": record.nodeId, "failover.lastFailoverAt": new Date().toISOString(), "failover.lastFailoverReason": "github_emergency_backup" } }).catch(() => {});
-      broadcastToOwner(oId, "failover_event", {
-        mode: "github_backup_live",
-        logicalNodeId: emerg.logicalNodeId,
-        targetNodeId: record.nodeId,
-        targetNodeName: nodeDoc.nodeName,
-        message: "GitHub emergency backup runner is LIVE! Bridge keys flushed and connections switched seamlessly."
-      });
-    } catch (err) {
-      console.warn("[GitHubOrchestrator] Emergency backup hydration error:", err.message);
-    }
-    return;
-  }
-
-  // Case B: Blue-Green Rotation completion!
-  const rot = pendingBlueGreenRotations.get(oId);
-  if (rot && rot.retiringNodeId && rot.retiringNodeId !== record.nodeId) {
     pendingBlueGreenRotations.delete(oId);
-    try {
-      // Activate Bridge momentarily (1-2s) while syncing final keys from retiring -> replacement
-      const user = await User.findById(oId).lean();
-      const gh = (user && user.githubIntegration) || {};
-      if (gh.bridgeEnabled) {
-        await activateBridge({ logicalNodeId: rot.logicalNodeId, ownerId: oId, encryptedUri: gh.bridgeMongoUriEnc, reason: "blue_green_handover", seedFromSnapshot: false }).catch(() => {});
+
+    const currentRoute = getNodeFailoverRoute(canon.nodeId);
+    const prevRunnerId = (rot && rot.retiringNodeId && rot.retiringNodeId !== record.nodeId)
+      ? rot.retiringNodeId
+      : (currentRoute && currentRoute.targetNodeId && currentRoute.targetNodeId !== record.nodeId ? currentRoute.targetNodeId : null);
+
+    const routedSet = new Set();
+    if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) routedSet.add(emerg.logicalNodeId);
+    for (const lid of listLogicalNodesRoutedTo(canon.nodeId, oId)) {
+      if (lid !== canon.nodeId && lid !== record.nodeId && lid !== prevRunnerId) routedSet.add(lid);
+    }
+    if (prevRunnerId) {
+      for (const lid of listLogicalNodesRoutedTo(prevRunnerId, oId)) {
+        if (lid !== canon.nodeId && lid !== record.nodeId && lid !== prevRunnerId) routedSet.add(lid);
       }
-      if (activeNodes.has(rot.retiringNodeId)) {
-        await captureNodeSnapshot(rot.logicalNodeId, record.ownerId, { sourceNodeId: rot.retiringNodeId, silent: true }).catch(() => {});
+    }
+    const dbRouted = await Node.find({
+      ownerId: record.ownerId,
+      revoked: false,
+      isEphemeralSlot: { $ne: true },
+      nodeId: { $ne: canon.nodeId },
+      "failover.activeTargetNodeId": { $in: [canon.nodeId, prevRunnerId].filter(Boolean) }
+    }).lean().catch(() => []);
+    for (const d of dbRouted) routedSet.add(d.nodeId);
+    const routedLogicalIds = Array.from(routedSet);
+
+    // 1. Momentary Zero-Error Bridge during ~2s handover
+    const bridgeEncUri = gh.bridgeEnabled ? gh.bridgeMongoUriEnc : null;
+    if (!isBridging(canon.nodeId)) {
+      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, reason: "github_workflow_handover", seedFromSnapshot: false }).catch(() => {});
+    }
+    for (const lid of routedLogicalIds) {
+      if (!isBridging(lid)) {
+        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, reason: "github_workflow_handover", seedFromSnapshot: false }).catch(() => {});
       }
-      const rest = await restoreSnapshotToTarget(rot.logicalNodeId, record.nodeId, record.ownerId);
-      if (isBridging(rot.logicalNodeId)) {
-        await flushBridgeToTargetNode(rot.logicalNodeId, record.nodeId, record.ownerId).catch(() => {});
+    }
+
+    // 2. Capture FRESH LIVE snapshot from previous runner before shutting it down!
+    let syncedOutKeys = 0;
+    if (prevRunnerId && activeNodes.has(prevRunnerId)) {
+      const cap = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: prevRunnerId, silent: true }).catch(() => null);
+      syncedOutKeys = Number((cap && cap.totalKeys) || 0);
+      for (const lid of routedLogicalIds) {
+        await captureNodeSnapshot(lid, record.ownerId, { sourceNodeId: prevRunnerId, silent: true }).catch(() => {});
       }
-      // Route all existing REDRELAY_URI & WS connections cleanly to new runner
-      setNodeFailoverRoute(rot.logicalNodeId, record.nodeId, record.ownerId, "blue_green_rotated");
-      // Tell old runner to exit 0 cleanly
-      const oldRec = activeNodes.get(rot.retiringNodeId);
+    }
+
+    // 3. Hydrate new GitHub runner from latest encrypted Hub snapshots
+    let rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId);
+    if (rest.snapshotCount === 0 && routedLogicalIds.length) {
+      rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId);
+      if (rest.keysRestored > 0) {
+        await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+      }
+    } else if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) {
+      const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
+      rest.keysRestored = Math.max(rest.keysRestored, emergRest.keysRestored);
+      rest.dbsRestored = Math.max(rest.dbsRestored, emergRest.dbsRestored);
+      rest.restoredDbMeta = Object.assign({}, rest.restoredDbMeta, emergRest.restoredDbMeta);
+    }
+
+    // 4. Preserve ALL custom DB names/labels across canonical + routed devices
+    let mergedMeta = Object.assign({}, canon.dbMeta || {}, rest.restoredDbMeta || {});
+    for (const lid of routedLogicalIds) {
+      const lDoc = await Node.findOne({ nodeId: lid, ownerId: record.ownerId }).lean().catch(() => null);
+      if (lDoc && lDoc.dbMeta) {
+        for (const [k, v] of Object.entries(lDoc.dbMeta)) {
+          if (v && v.name) mergedMeta[k] = v;
+        }
+      }
+    }
+
+    // 5. Flush all Bridge writes/deletes accumulated during changeover onto the new runner
+    let flushedKeys = 0;
+    if (isBridging(canon.nodeId)) {
+      const fl = await flushBridgeToTargetNode(canon.nodeId, record.nodeId, record.ownerId).catch(() => ({ flushedKeys: 0 }));
+      flushedKeys += Number(fl.flushedKeys || 0);
+    }
+    for (const lid of routedLogicalIds) {
+      if (isBridging(lid)) {
+        const fl = await flushBridgeToTargetNode(lid, record.nodeId, record.ownerId).catch(() => ({ flushedKeys: 0 }));
+        flushedKeys += Number(fl.flushedKeys || 0);
+      }
+    }
+
+    // 6. Atomically flip canonical GitHub Cloud route -> new live runner + persist all routed nodes -> canonical GitHub Cloud!
+    const wfRunId = cm.workflowRunId || ("wf_" + randomHex(4));
+    setNodeFailoverRoute(canon.nodeId, record.nodeId, record.ownerId, "github_active_workflow");
+
+    for (const lid of routedLogicalIds) {
+      setNodeFailoverRoute(lid, canon.nodeId, record.ownerId, emerg ? "github_emergency_backup" : "github_cloud_failover");
+      await Node.updateOne(
+        { nodeId: lid, ownerId: record.ownerId },
+        { $set: { "failover.activeTargetNodeId": canon.nodeId, "failover.lastFailoverAt": new Date().toISOString(), "failover.lastFailoverReason": emerg ? "github_emergency_backup" : "github_cloud_failover" } }
+      ).catch(() => {});
+    }
+
+    const updatedCloudMeta = Object.assign({}, canon.cloudMeta || {}, cm, {
+      provider: "github",
+      isCanonical: true,
+      activeWorkflowRunId: wfRunId,
+      activeRunnerNodeId: record.nodeId,
+      startedAt: new Date().toISOString()
+    });
+    await Node.updateOne(
+      { nodeId: canon.nodeId },
+      {
+        $set: {
+          status: "online",
+          dbMeta: mergedMeta,
+          cloudMeta: updatedCloudMeta,
+          "failover.activeTargetNodeId": record.nodeId,
+          lastSeenAt: new Date(),
+          lastConnectedAt: new Date()
+        }
+      }
+    ).catch(() => {});
+
+    for (const [dbKey, metaObj] of Object.entries(mergedMeta)) {
+      syncDatabaseRecord({ ownerId: record.ownerId, nodeId: canon.nodeId, dbIndex: Number(dbKey), name: metaObj.name, desc: metaObj.desc, color: metaObj.color });
+    }
+
+    // 7. Update GithubWorkflowRun records
+    await GithubWorkflowRun.findOneAndUpdate(
+      { $or: [{ workflowRunId: wfRunId }, { runnerNodeId: record.nodeId }] },
+      {
+        $set: {
+          ownerId: record.ownerId,
+          canonicalNodeId: canon.nodeId,
+          runnerNodeId: record.nodeId,
+          githubRunId: String(cm.runId || ""),
+          runUrl: String(cm.runUrl || ""),
+          repo: String(cm.repo || ""),
+          workflow: String(cm.workflow || "GitHub Cloud Runner"),
+          slotId: String(cm.slotId || "a"),
+          status: "active",
+          connectedAt: new Date(),
+          plannedEndsAt: cm.endsAt ? new Date(cm.endsAt) : null,
+          keysSyncedIn: rest.keysRestored + flushedKeys,
+          lastKeysCount: rest.keysRestored + flushedKeys,
+          ip: String(cm.ip || "")
+        },
+        $setOnInsert: { workflowRunId: wfRunId, startedAt: new Date(), reason: emerg ? "emergency_backup" : (rot ? "blue_green_rotation" : "manual") }
+      },
+      { upsert: true }
+    ).catch(() => {});
+
+    // 8. Retire previous runner cleanly
+    if (prevRunnerId && prevRunnerId !== record.nodeId) {
+      await GithubWorkflowRun.updateMany(
+        { ownerId: record.ownerId, runnerNodeId: prevRunnerId, status: { $in: ["active", "rotating", "dispatching"] } },
+        { $set: { status: "retired", endedAt: new Date(), keysSyncedOut: syncedOutKeys } }
+      ).catch(() => {});
+
+      const oldRec = activeNodes.get(prevRunnerId);
       if (oldRec && oldRec.ws && oldRec.ws.readyState === 1) {
         oldRec.intentionalDisconnect = true;
         try { oldRec.ws.send(JSON.stringify({ type: "control", action: "github_retire" })); } catch {}
       }
-      broadcastToOwner(oId, "failover_event", {
-        mode: "blue_green_complete",
-        logicalNodeId: rot.logicalNodeId,
-        targetNodeId: record.nodeId,
-        targetNodeName: nodeDoc.nodeName,
-        keysRestored: rest.keysRestored,
-        message: "Blue-Green GitHub rotation finished seamlessly (" + rest.keysRestored + " keys migrated, zero dropped clients)!"
-      });
-    } catch (err) {
-      console.warn("[GitHubOrchestrator] Blue-Green handover error:", err.message);
+      setTimeout(() => {
+        Node.updateOne({ nodeId: prevRunnerId, isEphemeralSlot: true }, { $set: { revoked: true, status: "offline" } }).catch(() => {});
+      }, 3000).unref();
     }
-    return;
-  }
 
-  // Case C: Normal fresh GitHub boot — auto-hydrate latest encrypted snapshot if present
-  await restoreSnapshotToTarget(record.nodeId, record.nodeId, record.ownerId).catch(() => {});
+    broadcastToOwner(oId, "node_status", { nodeId: canon.nodeId, status: "online" });
+    broadcastToOwner(oId, "failover_event", {
+      mode: emerg ? "github_backup_live" : (prevRunnerId ? "blue_green_complete" : "github_workflow_live"),
+      logicalNodeId: canon.nodeId,
+      targetNodeId: canon.nodeId,
+      targetNodeName: canon.nodeName,
+      workflowRunId: wfRunId,
+      keysRestored: rest.keysRestored + flushedKeys,
+      message: "GitHub workflow " + wfRunId + " is LIVE (" + (rest.keysRestored + flushedKeys) + " keys synced, zero dropped connections)!"
+    });
+  } catch (err) {
+    console.warn("[GitHubOrchestrator] Handover error:", err.message);
+  }
+}
+
+// Called by failover.js when an ephemeral GitHub runner unexpectedly disconnects
+async function handleGithubRunnerOffline(record, runnerDoc, reason) {
+  if (!record || !record.ownerId) return;
+  const oId = String(record.ownerId);
+  const now = new Date();
+  const keysCount = Number((record.lastRedis && record.lastRedis.totalKeys) || 0);
+
+  await GithubWorkflowRun.updateMany(
+    { ownerId: record.ownerId, runnerNodeId: record.nodeId, status: { $in: ["active", "rotating", "dispatching"] } },
+    { $set: { status: "ended", endedAt: now, lastKeysCount: keysCount } }
+  ).catch(() => {});
+  await Node.updateOne({ nodeId: record.nodeId, isEphemeralSlot: true }, { $set: { revoked: true, status: "offline" } }).catch(() => {});
+
+  const canon = await Node.findOne({ ownerId: record.ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean().catch(() => null);
+  if (!canon) return;
+
+  const curRoute = getNodeFailoverRoute(canon.nodeId);
+  if (curRoute && curRoute.targetNodeId === record.nodeId) {
+    setNodeFailoverRoute(canon.nodeId, null, oId);
+    await Node.updateOne({ nodeId: canon.nodeId }, { $set: { status: "offline", "failover.activeTargetNodeId": null, "cloudMeta.activeRunnerNodeId": null } }).catch(() => {});
+    broadcastToOwner(oId, "node_status", { nodeId: canon.nodeId, status: "offline" });
+
+    const user = await User.findById(oId).lean().catch(() => null);
+    const gh = user && user.githubIntegration;
+    if (gh && gh.connected && (gh.autoRotate || gh.useAsBackup) && !pendingBlueGreenRotations.has(oId)) {
+      const bridgeUri = gh.bridgeEnabled ? gh.bridgeMongoUriEnc : null;
+      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeUri, reason: "github_unexpected_drop", seedFromSnapshot: true }).catch(() => {});
+      for (const lid of listLogicalNodesRoutedTo(canon.nodeId, oId)) {
+        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeUri, reason: "github_unexpected_drop", seedFromSnapshot: true }).catch(() => {});
+      }
+      pendingBlueGreenRotations.set(oId, { retiringNodeId: record.nodeId, canonicalNodeId: canon.nodeId, startedAt: Date.now() });
+      await dispatchGithubRunnerForUser({
+        userId: oId,
+        targetLogicalNodeId: canon.nodeId,
+        reason: "auto_recover_after_" + (reason || "drop"),
+        actor: "hub_auto_recover"
+      }).catch((e) => {
+        pendingBlueGreenRotations.delete(oId);
+        recordAuditLog({ ownerId: record.ownerId, nodeId: canon.nodeId, category: "DEVICE", action: "github_recover_failed", level: "error", actor: "hub_auto_recover", message: "Auto-recover GitHub workflow failed: " + e.message });
+      });
+    }
+  }
 }
 
 // Called by failover.js when Termux/Render dies and NO standby node is online!
@@ -374,18 +705,25 @@ async function triggerEmergencyGithubBackup(logicalNodeId, ownerId, reason) {
   const gh = user && user.githubIntegration;
   if (!gh || !gh.connected || !gh.useAsBackup) return false;
 
-  // 1. Turn on Separate MongoDB Bridge immediately so connected apps get ZERO errors during ~20s GitHub boot!
-  if (gh.bridgeEnabled) {
-    await activateBridge({
-      logicalNodeId,
-      ownerId: oId,
-      encryptedUri: gh.bridgeMongoUriEnc,
-      reason: "emergency_backup_boot (" + (reason || "offline") + ")",
-      seedFromSnapshot: true
-    }).catch(() => {});
+  const canon = await ensureCanonicalGithubNode(ownerId);
+  const liveGh = getActiveNodeForOwner(canon.nodeId, ownerId);
+  if (liveGh && liveGh.ws && liveGh.ws.readyState === 1) {
+    const rest = await restoreSnapshotToTarget(logicalNodeId, liveGh.nodeId, ownerId);
+    setNodeFailoverRoute(logicalNodeId, canon.nodeId, ownerId, "github_emergency_backup");
+    await Node.updateOne({ nodeId: logicalNodeId, ownerId }, { $set: { "failover.activeTargetNodeId": canon.nodeId, "failover.lastFailoverAt": new Date().toISOString(), "failover.lastFailoverReason": "github_emergency_backup" } }).catch(() => {});
+    broadcastToOwner(oId, "failover_event", { mode: "github_backup_live", logicalNodeId, targetNodeId: canon.nodeId, targetNodeName: canon.nodeName, keysRestored: rest.keysRestored, message: "Routed immediately to live GitHub Cloud (" + rest.keysRestored + " keys restored)!" });
+    return true;
   }
 
-  // 2. Dispatch a fresh GitHub runner on demand
+  const bridgeUri = gh.bridgeEnabled ? gh.bridgeMongoUriEnc : null;
+  await activateBridge({
+    logicalNodeId,
+    ownerId: oId,
+    encryptedUri: bridgeUri,
+    reason: "emergency_backup_boot (" + (reason || "offline") + ")",
+    seedFromSnapshot: true
+  }).catch(() => {});
+
   pendingEmergencyBackups.set(oId, { logicalNodeId, startedAt: Date.now() });
   await dispatchGithubRunnerForUser({
     userId: oId,
@@ -572,21 +910,106 @@ function attachGithubRoutes(app, deps) {
 
   app.post("/api/github/rotate", requireAuth, async (req, res) => {
     try {
-      const nodeId = String(req.body.nodeId || "").trim();
-      if (nodeId) {
-        await captureNodeSnapshot(nodeId, req.user._id, { sourceNodeId: nodeId, silent: true }).catch(() => {});
-        pendingBlueGreenRotations.set(String(req.user._id), { retiringNodeId: nodeId, logicalNodeId: nodeId, startedAt: Date.now() });
+      const canon = await ensureCanonicalGithubNode(req.user._id);
+      const liveRec = getActiveNodeForOwner(canon.nodeId, req.user._id);
+      if (liveRec) {
+        await captureNodeSnapshot(canon.nodeId, req.user._id, { sourceNodeId: liveRec.nodeId, silent: true }).catch(() => {});
+        await GithubWorkflowRun.updateMany(
+          { ownerId: req.user._id, runnerNodeId: liveRec.nodeId, status: "active" },
+          { $set: { status: "rotating" } }
+        ).catch(() => {});
+        pendingBlueGreenRotations.set(String(req.user._id), { retiringNodeId: liveRec.nodeId, canonicalNodeId: canon.nodeId, startedAt: Date.now() });
       }
       const out = await dispatchGithubRunnerForUser({
         userId: req.user._id,
         hubUrl: getBaseUrl(req),
-        targetLogicalNodeId: nodeId || null,
+        targetLogicalNodeId: canon.nodeId,
         reason: "manual_blue_green_rotation",
         actor: req.user.username,
         ip: extractClientIp(req)
       });
       res.json(out);
     } catch (err) { safeError(res, err, "Failed to trigger Blue-Green rotation"); }
+  });
+
+  // Dedicated GitHub Workflows Tab API: active run, closed/retired history, routed devices & canonical node summary
+  app.get("/api/github/workflows", requireAuth, async (req, res) => {
+    try {
+      await consolidateLegacyGithubNodes(req.user._id, Boolean(req.query.refresh === "1"));
+      const canon = await Node.findOne({ ownerId: req.user._id, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean();
+      const liveRec = canon ? getActiveNodeForOwner(canon.nodeId, req.user._id) : null;
+      const isOnline = Boolean(liveRec && liveRec.ws && liveRec.ws.readyState === 1);
+
+      if (canon) {
+        const activeDocs = await GithubWorkflowRun.find({ ownerId: req.user._id, status: { $in: ["active", "rotating"] } }).lean();
+        for (const doc of activeDocs) {
+          const stillLive = Boolean(doc.runnerNodeId && activeNodes.get(doc.runnerNodeId) && activeNodes.get(doc.runnerNodeId).ws.readyState === 1);
+          if (!stillLive) {
+            await GithubWorkflowRun.updateOne({ _id: doc._id }, { $set: { status: "ended", endedAt: doc.endedAt || new Date() } }).catch(() => {});
+          }
+        }
+      }
+
+      const rawRuns = await GithubWorkflowRun.find({ ownerId: req.user._id }).sort({ startedAt: -1 }).limit(50).lean();
+      const nowMs = Date.now();
+      const runs = rawRuns.map((rw) => {
+        const startMs = rw.startedAt ? new Date(rw.startedAt).getTime() : nowMs;
+        const endMs = rw.endedAt ? new Date(rw.endedAt).getTime() : (rw.status === "active" || rw.status === "rotating" ? nowMs : startMs);
+        const liveMatch = Boolean(liveRec && rw.runnerNodeId && rw.runnerNodeId === liveRec.nodeId);
+        return {
+          workflowRunId: rw.workflowRunId,
+          canonicalNodeId: rw.canonicalNodeId,
+          runnerNodeId: rw.runnerNodeId,
+          githubRunId: rw.githubRunId || "",
+          runUrl: rw.runUrl || "",
+          repo: rw.repo || "",
+          workflow: rw.workflow || "GitHub Cloud Runner",
+          profile: rw.profile || "",
+          slotId: rw.slotId || "a",
+          reason: rw.reason || "manual",
+          status: liveMatch ? (rw.status === "rotating" ? "rotating" : "active") : rw.status,
+          startedAt: rw.startedAt,
+          connectedAt: rw.connectedAt,
+          plannedEndsAt: rw.plannedEndsAt,
+          endedAt: rw.endedAt,
+          durationSec: Math.max(0, Math.round((endMs - startMs) / 1000)),
+          keysSyncedIn: rw.keysSyncedIn || 0,
+          keysSyncedOut: rw.keysSyncedOut || 0,
+          lastKeysCount: liveMatch && liveRec.lastRedis ? Number(liveRec.lastRedis.totalKeys || 0) : (rw.lastKeysCount || 0),
+          ip: rw.ip || ""
+        };
+      });
+
+      const activeRun = runs.find((x) => x.status === "active" || x.status === "rotating") || null;
+      const routedNodeDocs = canon
+        ? await Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true }, "failover.activeTargetNodeId": canon.nodeId }).select("nodeId nodeName runtimeType").lean()
+        : [];
+
+      res.json({
+        ok: true,
+        canonicalNode: canon ? {
+          nodeId: canon.nodeId,
+          nodeName: canon.nodeName,
+          online: isOnline,
+          activeWorkflowRunId: (activeRun && activeRun.workflowRunId) || (canon.cloudMeta && canon.cloudMeta.activeWorkflowRunId) || null,
+          totalKeys: isOnline && liveRec.lastRedis ? Number(liveRec.lastRedis.totalKeys || 0) : Number((canon.lastRedisSummary && canon.lastRedisSummary.totalKeys) || 0),
+          usedMemoryHuman: isOnline && liveRec.lastRedis ? (liveRec.lastRedis.usedMemoryHuman || "--") : ((canon.lastRedisSummary && canon.lastRedisSummary.usedMemoryHuman) || "--"),
+          dbMeta: canon.dbMeta || {},
+          cloudMeta: canon.cloudMeta || {},
+          telemetry: isOnline && liveRec.lastTelemetry ? liveRec.lastTelemetry : canon.lastTelemetry,
+          bridge: getBridgeStatus(canon.nodeId)
+        } : null,
+        activeRun,
+        runs,
+        routedNodes: routedNodeDocs,
+        stats: {
+          totalRuns: runs.length,
+          activeCount: runs.filter((x) => x.status === "active" || x.status === "rotating").length,
+          closedCount: runs.filter((x) => x.status === "retired" || x.status === "ended").length,
+          failedCount: runs.filter((x) => x.status === "failed").length
+        }
+      });
+    } catch (err) { safeError(res, err, "Failed to load GitHub workflows"); }
   });
 
   app.get("/api/nodes/:nodeId/bridge-status", requireAuth, deps.loadOwnedNode, (req, res) => {
@@ -601,12 +1024,21 @@ async function initGithubOrchestrator() {
     onGithubNodeOnline: onGithubNodeOnline
   });
   registerEmergencyBackupHandler(triggerEmergencyGithubBackup);
+  registerGithubRunnerOfflineHandler(handleGithubRunnerOffline);
+
+  const ghOwners = await Node.distinct("ownerId", { runtimeType: "github", deviceId: { $ne: CANONICAL_GH_DEVICE_ID }, isEphemeralSlot: { $ne: true } }).catch(() => []);
+  for (const oid of ghOwners) {
+    await consolidateLegacyGithubNodes(oid, true).catch(() => {});
+  }
 }
 
 module.exports = {
+  CANONICAL_GH_DEVICE_ID,
   WORKFLOW_PROFILES,
   pickRandomRuntime,
   buildDynamicWorkflowBundle,
+  ensureCanonicalGithubNode,
+  consolidateLegacyGithubNodes,
   dispatchGithubRunnerForUser,
   attachGithubRoutes,
   initGithubOrchestrator

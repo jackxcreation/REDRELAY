@@ -17,14 +17,14 @@ const {
 const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig } = require("./alerts");
 const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine } = require("./failover");
-const { attachGithubRoutes, initGithubOrchestrator } = require("./github-orchestrator");
+const { attachGithubRoutes, initGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
 const {
   activeNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -495,39 +495,96 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
 
     const rawNodeSecret = "rrs_" + randomHex(28);
     const nodeSecretHash = sha256(rawNodeSecret);
-    let node = await Node.findOne({ ownerId: user._id, deviceId });
+    let node = null;
+    let workflowRunId = null;
 
-    if (node) {
-      disconnectNode(node.nodeId, 1000, "Render container restarted");
-      node.nodeName = nodeName;
-      node.nodeSecretHash = nodeSecretHash;
-      node.runtimeType = provider;
-      node.revoked = false;
-      node.cloudMeta = Object.assign({}, node.cloudMeta || {}, cloudMeta);
-      node.profile = Object.assign({}, node.profile || {}, safeProfile, { platformType: "render" });
-      if (safeTel) node.lastTelemetry = safeTel;
-      if (!node.masterPasswordHash) {
-        const mp = randomHex(24);
-        node.masterPasswordHash = hmacTokenHash(mp);
-        node.masterPasswordHint = maskSecretHint(mp);
-      }
-      await node.save();
-    } else {
+    if (provider === "github") {
+      // Ephemeral GitHub workflow run -> unique workflowRunId + internal runner node under ONE permanent GitHub Cloud node!
+      const canon = await ensureCanonicalGithubNode(user._id, { repo: cloudMeta.repo });
+      const pendingWf = await GithubWorkflowRun.findOne({ ownerId: user._id, status: "dispatching", runnerNodeId: "" }).sort({ startedAt: -1 });
+      workflowRunId = pendingWf ? pendingWf.workflowRunId : ("wf_" + randomHex(4));
+      cloudMeta.workflowRunId = workflowRunId;
+      cloudMeta.canonicalNodeId = canon.nodeId;
+      const runDeviceId = "gh_run_" + workflowRunId;
       const mp = randomHex(24);
       node = await Node.create({
-        nodeId: "nd_" + randomHex(8),
+        nodeId: "nd_ghr_" + randomHex(6),
         ownerId: user._id,
-        deviceId,
-        nodeName,
+        deviceId: runDeviceId,
+        nodeName: "GH Run " + workflowRunId,
         nodeSecretHash,
         masterPasswordHash: hmacTokenHash(mp),
         masterPasswordHint: maskSecretHint(mp),
-        runtimeType: provider,
+        runtimeType: "github",
+        isEphemeralSlot: true,
+        durabilityClass: "hub_mirrored",
         cloudMeta,
-        profile: Object.assign({}, safeProfile, { platformType: provider }),
+        profile: Object.assign({}, safeProfile, { platformType: "github" }),
         lastTelemetry: safeTel,
         status: "offline"
       });
+      if (pendingWf) {
+        pendingWf.runnerNodeId = node.nodeId;
+        pendingWf.githubRunId = cloudMeta.runId || "";
+        pendingWf.runUrl = cloudMeta.runUrl || "";
+        pendingWf.repo = cloudMeta.repo || pendingWf.repo;
+        pendingWf.workflow = cloudMeta.workflow || pendingWf.workflow;
+        pendingWf.slotId = cloudMeta.slotId || pendingWf.slotId;
+        pendingWf.plannedEndsAt = cloudMeta.endsAt ? new Date(cloudMeta.endsAt) : pendingWf.plannedEndsAt;
+        pendingWf.ip = cloudMeta.ip || ip;
+        await pendingWf.save().catch(() => {});
+      } else {
+        await GithubWorkflowRun.create({
+          workflowRunId,
+          ownerId: user._id,
+          canonicalNodeId: canon.nodeId,
+          runnerNodeId: node.nodeId,
+          githubRunId: cloudMeta.runId || "",
+          runUrl: cloudMeta.runUrl || "",
+          repo: cloudMeta.repo || "",
+          workflow: cloudMeta.workflow || nodeName,
+          slotId: cloudMeta.slotId || "a",
+          reason: "self_bootstrap",
+          status: "dispatching",
+          startedAt: new Date(),
+          plannedEndsAt: cloudMeta.endsAt ? new Date(cloudMeta.endsAt) : null,
+          ip: cloudMeta.ip || ip
+        }).catch(() => {});
+      }
+    } else {
+      node = await Node.findOne({ ownerId: user._id, deviceId });
+      if (node) {
+        disconnectNode(node.nodeId, 1000, "Render container restarted");
+        node.nodeName = nodeName;
+        node.nodeSecretHash = nodeSecretHash;
+        node.runtimeType = provider;
+        node.revoked = false;
+        node.cloudMeta = Object.assign({}, node.cloudMeta || {}, cloudMeta);
+        node.profile = Object.assign({}, node.profile || {}, safeProfile, { platformType: provider });
+        if (safeTel) node.lastTelemetry = safeTel;
+        if (!node.masterPasswordHash) {
+          const mp = randomHex(24);
+          node.masterPasswordHash = hmacTokenHash(mp);
+          node.masterPasswordHint = maskSecretHint(mp);
+        }
+        await node.save();
+      } else {
+        const mp = randomHex(24);
+        node = await Node.create({
+          nodeId: "nd_" + randomHex(8),
+          ownerId: user._id,
+          deviceId,
+          nodeName,
+          nodeSecretHash,
+          masterPasswordHash: hmacTokenHash(mp),
+          masterPasswordHint: maskSecretHint(mp),
+          runtimeType: provider,
+          cloudMeta,
+          profile: Object.assign({}, safeProfile, { platformType: provider }),
+          lastTelemetry: safeTel,
+          status: "offline"
+        });
+      }
     }
 
     if (scopedCred && scopedCred.boundNodeId !== node.nodeId) {
@@ -576,17 +633,20 @@ app.post("/api/nodes/:nodeId/cloud-ping", requireAuth, loadOwnedNode, async (req
 
 app.get("/api/nodes", requireAuth, async (req, res) => {
   try {
-    const docs = await Node.find({ ownerId: req.user._id, revoked: false }).sort({ createdAt: -1 }).lean();
+    await consolidateLegacyGithubNodes(req.user._id).catch(() => {});
+    const docs = await Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true } }).sort({ createdAt: -1 }).lean();
     const base = getBaseUrl(req);
     const openAlertCounts = await Alert.aggregate([{ $match: { ownerId: req.user._id, status: "open" } }, { $group: { _id: "$nodeId", count: { $sum: 1 } } }]).catch(() => []);
     const alertMap = new Map(openAlertCounts.map((x) => [x._id, x.count]));
     const list = docs.map((n) => {
-      const live = activeNodes.get(n.nodeId);
+      const live = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, req.user._id) : activeNodes.get(n.nodeId);
       const isOnline = Boolean(live && String(live.ownerId) === String(req.user._id) && live.ws.readyState === 1);
       const livePing = getCloudPingState(n.nodeId);
+      const effNodeId = n.runtimeType === "github" ? resolveEffectiveNodeId(n.nodeId, req.user._id) : n.nodeId;
       return {
         nodeId: n.nodeId, nodeName: n.nodeName, deviceId: n.deviceId, online: isOnline,
         runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
+        activeWorkflowRunId: (n.cloudMeta && n.cloudMeta.activeWorkflowRunId) || null,
         cloudMeta: n.cloudMeta ? Object.assign({}, n.cloudMeta, livePing ? { livePing } : {}) : null,
         group: n.group || "default", tags: Array.isArray(n.tags) ? n.tags : [], maintenance: Boolean(n.maintenance),
         agentVersion: (isOnline && live.agentVersion) || n.agentVersion || "unknown",
@@ -597,7 +657,7 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
         dbMeta: n.dbMeta || { "0": { name: "Default Primary", desc: "Main Redis database", color: "#00e599" } },
         profile: n.profile || {}, telemetry: (isOnline && live.lastTelemetry) ? live.lastTelemetry : n.lastTelemetry,
         redis: (isOnline && live.lastRedis) ? live.lastRedis : n.lastRedisSummary,
-        latency: getLatencyStats(n.nodeId), lastSeenAt: n.lastSeenAt, createdAt: n.createdAt,
+        latency: getLatencyStats(effNodeId), lastSeenAt: n.lastSeenAt, createdAt: n.createdAt,
         durabilityClass: n.durabilityClass || (n.runtimeType === "render" ? "ephemeral" : "persistent_disk"),
         failover: Object.assign(mergeFailoverConfig(n.failover), { activeRoute: getNodeFailoverRoute(n.nodeId) }),
         httpBase: base, wsBase: base.replace(/^http/i, "ws")
@@ -608,7 +668,7 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
 });
 
 app.get("/api/nodes/:nodeId/performance", requireAuth, loadOwnedNode, (req, res) => {
-  const live = activeNodes.get(req.nodeDoc.nodeId);
+  const live = req.nodeDoc.runtimeType === "github" ? getActiveNodeForOwner(req.nodeDoc.nodeId, req.user._id) : activeNodes.get(req.nodeDoc.nodeId);
   res.json({ ok: true, nodeId: req.nodeDoc.nodeId, online: Boolean(live && live.ws && live.ws.readyState === 1), connectionState: live ? "warm_persistent_wss" : "offline", connectedAt: live ? live.connectedAt : null, latency: getLatencyStats(req.nodeDoc.nodeId) });
 });
 
@@ -1118,14 +1178,17 @@ app.get("/api/nodes/:nodeId/failover", requireAuth, loadOwnedNode, async (req, r
     const snaps = await NodeSnapshot.find({ logicalNodeId: req.nodeDoc.nodeId, ownerId: req.user._id })
       .select("dbIndex keyCount byteSize capturedAt sourceNodeId dbMeta")
       .sort({ dbIndex: 1 }).lean();
-    const otherNodes = await Node.find({ ownerId: req.user._id, revoked: false, nodeId: { $ne: req.nodeDoc.nodeId } }).lean();
-    const standbys = otherNodes.map((n) => ({
+    const otherNodes = await Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true }, nodeId: { $ne: req.nodeDoc.nodeId } }).lean();
+    const standbys = otherNodes.map((n) => {
+      const stLive = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, req.user._id) : activeNodes.get(n.nodeId);
+      return {
       nodeId: n.nodeId,
       nodeName: n.nodeName,
       runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
-      online: Boolean(activeNodes.get(n.nodeId) && activeNodes.get(n.nodeId).ws.readyState === 1),
+      online: Boolean(stLive && stLive.ws && stLive.ws.readyState === 1),
       maintenance: Boolean(n.maintenance)
-    }));
+      };
+    });
     const best = await selectBestStandbyNode(req.user._id, req.nodeDoc.nodeId, (req.nodeDoc.failover && req.nodeDoc.failover.preferredBackupNodeIds) || []);
     res.json({
       ok: true,
@@ -1194,7 +1257,7 @@ app.post("/api/nodes/:nodeId/failover/failback", requireAuth, loadOwnedNode, asy
 app.post("/api/nodes/:nodeId/doctor", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const n = req.nodeDoc;
-    const live = activeNodes.get(n.nodeId);
+    const live = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, req.user._id) : activeNodes.get(n.nodeId);
     const online = Boolean(live && live.ws && live.ws.readyState === 1);
     const checks = [];
     const fixes = [];

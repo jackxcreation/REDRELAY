@@ -496,6 +496,86 @@
       </div>
     </section>
 
+    <!-- ==================== TAB 2B: GITHUB WORKFLOWS & LIVE DATA WORKSPACE ==================== -->
+    <section id="tab-github" class="hidden">
+      <div class="kpi-strip mb-14" aria-label="GitHub Cloud Workflow Metrics">
+        <div class="kpi-cell">
+          <div class="card-title">Active Workflow ID <span id="ghWfStatusBadge" class="badge b-amber">STANDBY</span></div>
+          <div class="kpi mono" style="font-size:21px;" id="ghWfActiveId">--</div>
+          <div class="kpi-sub mono" id="ghWfSlotSub">Slot: -- | Profile: --</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="card-title">Workflow Timeline</div>
+          <div class="kpi" style="font-size:19px;" id="ghWfStartedVal">--</div>
+          <div class="kpi-sub mono" id="ghWfEndsSub">Planned End: --</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="card-title">Live Keys &amp; Memory</div>
+          <div class="kpi" id="ghWfKeysVal">0</div>
+          <div class="kpi-sub mono" id="ghWfMemSub">Memory: -- | Bridge: Idle</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="card-title">Workflow History &amp; Failover</div>
+          <div class="kpi" id="ghWfCountsVal">0 runs</div>
+          <div class="kpi-sub" id="ghWfRoutedSub">Routed Devices: None</div>
+        </div>
+      </div>
+
+      <div class="card mb-14" id="ghQuickActionsCard">
+        <div class="card-title">
+          <span>Active GitHub Cloud Pool &amp; Data Workspace</span>
+          <div class="flex gap-6 wrap">
+            <button type="button" class="btn btn-sm" id="ghTabLaunchBtn">Launch Workflow</button>
+            <button type="button" class="btn btn-cyan btn-sm" id="ghTabRotateBtn">Blue-Green Rotate</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="ghTabSyncKeysBtn">Sync Keys Snapshot</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="ghTabOpenBrowserBtn">Full Data Browser</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="ghTabOpenCliBtn">Web CLI</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="ghTabRefreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div class="flex gap-8 wrap items-center mb-10">
+          <select id="ghDataDbSel" style="width:170px;" aria-label="GitHub Quick Browser DB"></select>
+          <input id="ghDataPatternIn" value="*" placeholder="Browse GitHub keys (e.g. brain:* or *)" style="flex:1;min-width:180px;" />
+          <button type="button" class="btn btn-cyan btn-sm" id="ghDataScanBtn">Browse Data</button>
+        </div>
+        <div class="browser-split">
+          <div style="max-height:300px;overflow-y:auto;" class="table-scroll">
+            <table>
+              <thead><tr><th>Key</th><th>Type</th><th>TTL</th><th>Mem</th></tr></thead>
+              <tbody id="ghDataKeysBody"><tr><td colspan="4" class="muted">Click "Browse Data" to inspect live keys on the active GitHub Cloud workflow.</td></tr></tbody>
+            </table>
+          </div>
+          <div>
+            <div class="flex justify-between items-center mb-8 gap-6 wrap">
+              <strong class="mono" id="ghPreviewKeyName" style="color:var(--green);font-size:12.5px;">Select a key to preview</strong>
+              <button type="button" class="btn btn-ghost btn-xs hidden" id="ghEditInBrowserBtn">Open in Full Editor</button>
+            </div>
+            <div id="ghPreviewValBox" class="code-box" style="min-height:240px;max-height:280px;overflow-y:auto;">Click any key on the left to view its live value directly from the active GitHub workflow.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card mb-14">
+        <div class="card-title">
+          <span>GitHub Workflow Run History (Unique Workflow IDs)</span>
+          <div class="chips" id="ghWfFilterChips">
+            <button type="button" class="chip active" data-ghwf="all">All Runs</button>
+            <button type="button" class="chip" data-ghwf="active">Active</button>
+            <button type="button" class="chip" data-ghwf="closed">Closed / Retired</button>
+            <button type="button" class="chip" data-ghwf="failed">Failed</button>
+          </div>
+        </div>
+        <div class="table-scroll" style="max-height:400px;overflow-y:auto;">
+          <table>
+            <thead><tr><th>Workflow ID</th><th>Status</th><th>Slot / Profile</th><th>Started At</th><th>Ended At</th><th>Duration</th><th>Keys</th><th>Reason</th><th>Link</th></tr></thead>
+            <tbody id="ghWfHistoryBody"><tr><td colspan="9" class="muted">Loading GitHub workflow runs...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="ghSettingsMount"></div>
+    </section>
+
     <!-- ==================== TAB 3: DATABASES (0-31) & jrt_ TOKENS ==================== -->
     <section id="tab-dbs" class="hidden">
       <div class="flex justify-between items-center wrap gap-8 mb-14">
@@ -1117,6 +1197,7 @@ const TITLES = {
   alerts: "Alert Center & Thresholds",
   backups: "Backup & Restore Center (Local Device)",
   devices: "Fleet & Hardware Telemetry",
+  github: "GitHub Workflows & Live Data",
   dbs: "Databases (0–31) & Scoped jrt_ Tokens",
   browser: "Data Browser & Visual Key Editor",
   cli: "Interactive Web CLI & Batch",
@@ -1247,7 +1328,7 @@ function populateDbSelects(dbMeta) {
     const label = meta[String(i)] ? ("DB " + i + " — " + meta[String(i)].name) : ("DB " + i);
     return '<option value="' + i + '">' + esc(label) + "</option>";
   }).join("");
-  ["browserDb", "cliDb", "ndIndex", "benchDb", "kamToDb"].forEach((id) => {
+  ["browserDb", "cliDb", "ndIndex", "benchDb", "kamToDb", "ghDataDbSel"].forEach((id) => {
     if ($(id)) {
       const prev = $(id).value;
       $(id).innerHTML = opts;
@@ -1657,6 +1738,7 @@ function loadTab(tab) {
   else if (tab === "alerts") loadAlertsCenter();
   else if (tab === "backups") loadBackupsCenter();
   else if (tab === "devices") renderDevicesGrid();
+  else if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") window.loadGithubWorkflowsTab();
   else if (tab === "dbs") loadDbsAndTokens();
   else if (tab === "browser") loadKeys(false);
   else if (tab === "logs") loadLogs();
