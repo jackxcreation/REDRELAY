@@ -1026,10 +1026,14 @@ async function initGithubOrchestrator() {
   registerEmergencyBackupHandler(triggerEmergencyGithubBackup);
   registerGithubRunnerOfflineHandler(handleGithubRunnerOffline);
 
-  const ghOwners = await Node.distinct("ownerId", { runtimeType: "github", deviceId: { $ne: CANONICAL_GH_DEVICE_ID }, isEphemeralSlot: { $ne: true } }).catch(() => []);
-  for (const oid of ghOwners) {
-    await consolidateLegacyGithubNodes(oid, true).catch(() => {});
-  }
+  setImmediate(async () => {
+    try {
+      const ghOwners = await Node.distinct("ownerId", { runtimeType: "github", deviceId: { $ne: CANONICAL_GH_DEVICE_ID }, isEphemeralSlot: { $ne: true } }).catch(() => []);
+      for (const oid of ghOwners) {
+        await consolidateLegacyGithubNodes(oid, true).catch(() => {});
+      }
+    } catch {}
+  });
 }
 
 module.exports = {

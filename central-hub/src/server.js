@@ -6,7 +6,7 @@ const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot } = require("./models");
+const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun } = require("./models");
 const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
   sha256, hmacTokenHash, getCandidateTokenHashes, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
@@ -1475,11 +1475,23 @@ process.on("unhandledRejection", (reason) => {
 });
 
 async function start() {
+  console.log("[Hub] Booting RedRelay Central Cloud Hub v" + HUB_VERSION + " (Node " + process.version + ", PORT=" + PORT + ")...");
   assertEncryptionConfig();
   if (Number(process.env.WEB_CONCURRENCY || 1) > 1) console.warn("[WARN] Central Hub uses process-local WS routing; deploy 1 instance.");
   if (!MONGODB_URI) { console.error("[FATAL] MONGODB_URI required!"); process.exit(1); }
   mongoose.connection.on("disconnected", () => console.warn("[Hub] MongoDB disconnected — /health/ready returning 503."));
   mongoose.connection.on("reconnected", () => console.log("[Hub] MongoDB reconnected."));
+
+  // Bind HTTP port immediately so Render health check (/health/live) passes cleanly without stalling deploy!
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(PORT, "0.0.0.0", () => {
+      server.removeListener("error", reject);
+      console.log("[Hub] Listening on 0.0.0.0:" + PORT + " — connecting to MongoDB Atlas...");
+      resolve();
+    });
+  });
+
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   console.log("[Hub] MongoDB Atlas connected.");
   await Node.updateMany({ status: "online" }, { $set: { status: "offline" } }).catch(() => {});
@@ -1491,7 +1503,7 @@ async function start() {
   }
   await initFailoverEngine();
   await initGithubOrchestrator();
-  server.listen(PORT, "0.0.0.0", () => console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " live on port " + PORT));
+  console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " fully READY on port " + PORT);
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });
