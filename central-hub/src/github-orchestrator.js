@@ -123,9 +123,12 @@ async function consolidateLegacyGithubNodes(ownerId, force) {
         }).catch(() => {});
       }
 
+      const endsAtMs = cm.endsAt ? new Date(cm.endsAt).getTime() : 0;
+      const lastSeenMs = lg.lastSeenAt ? new Date(lg.lastSeenAt).getTime() : (lg.updatedAt ? new Date(lg.updatedAt).getTime() : 0);
+      const stillPotentiallyAlive = isLive || (endsAtMs > Date.now()) || (lastSeenMs && (Date.now() - lastSeenMs) < 6 * 60 * 60 * 1000);
       await Node.updateOne(
         { nodeId: lg.nodeId },
-        { $set: { isEphemeralSlot: true, revoked: !isLive } }
+        { $set: { isEphemeralSlot: true, revoked: !stillPotentiallyAlive } }
       ).catch(() => {});
     }
 
@@ -522,18 +525,31 @@ async function onGithubNodeOnline(record) {
       }
     }
 
-    // 3. Hydrate new GitHub runner from latest encrypted Hub snapshots
-    let rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId);
-    if (rest.snapshotCount === 0 && routedLogicalIds.length) {
-      rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId);
-      if (rest.keysRestored > 0) {
-        await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+    const isSameRunnerReconnect = Boolean(
+      !prevRunnerId && !emerg &&
+      ((canon.cloudMeta && canon.cloudMeta.activeRunnerNodeId === record.nodeId) ||
+       (currentRoute && currentRoute.targetNodeId === record.nodeId))
+    );
+
+    // 3. Hydrate new GitHub runner from latest encrypted Hub snapshots (skip overwriting fresher RAM on same-runner reconnect!)
+    let rest = { dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 };
+    if (isSameRunnerReconnect) {
+      const capFresh = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => null);
+      rest.keysRestored = Number((capFresh && capFresh.totalKeys) || 0);
+      rest.dbsRestored = Number((capFresh && capFresh.dbsCaptured) || 0);
+    } else {
+      rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId);
+      if (rest.snapshotCount === 0 && routedLogicalIds.length) {
+        rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId);
+        if (rest.keysRestored > 0) {
+          await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
+        }
+      } else if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) {
+        const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
+        rest.keysRestored = Math.max(rest.keysRestored, emergRest.keysRestored);
+        rest.dbsRestored = Math.max(rest.dbsRestored, emergRest.dbsRestored);
+        rest.restoredDbMeta = Object.assign({}, rest.restoredDbMeta, emergRest.restoredDbMeta);
       }
-    } else if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) {
-      const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId);
-      rest.keysRestored = Math.max(rest.keysRestored, emergRest.keysRestored);
-      rest.dbsRestored = Math.max(rest.dbsRestored, emergRest.dbsRestored);
-      rest.restoredDbMeta = Object.assign({}, rest.restoredDbMeta, emergRest.restoredDbMeta);
     }
 
     // 4. Preserve ALL custom DB names/labels across canonical + routed devices
@@ -665,7 +681,8 @@ async function handleGithubRunnerOffline(record, runnerDoc, reason) {
     { ownerId: record.ownerId, runnerNodeId: record.nodeId, status: { $in: ["active", "rotating", "dispatching"] } },
     { $set: { status: "ended", endedAt: now, lastKeysCount: keysCount } }
   ).catch(() => {});
-  await Node.updateOne({ nodeId: record.nodeId, isEphemeralSlot: true }, { $set: { revoked: true, status: "offline" } }).catch(() => {});
+  // Do NOT set revoked:true here — isEphemeralSlot already hides it from UI, and keeping revoked:false lets the runner reconnect cleanly after Hub restarts or network blips!
+  await Node.updateOne({ nodeId: record.nodeId, isEphemeralSlot: true }, { $set: { status: "offline" } }).catch(() => {});
 
   const canon = await Node.findOne({ ownerId: record.ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean().catch(() => null);
   if (!canon) return;
