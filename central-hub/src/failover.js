@@ -1,11 +1,13 @@
 "use strict";
 
-const { Node, DatabaseRecord, ApiToken, NodeSnapshot, NodeSnapshotChunk, DistributedLock } = require("./models");
+const { Node, DatabaseRecord, ApiToken, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest, DistributedLock } = require("./models");
+const { primaryHubLease } = require("./hub-lease");
 const { encryptSecret, decryptSecret, sha256, randomHex } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const {
   activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache, getActiveNodeForOwner,
-  hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId
+  hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId,
+  setAuthoritativeNodeEpoch
 } = require("./relay");
 
 const offlineFailoverTimers = new Map(); // logicalNodeId -> timer
@@ -41,6 +43,24 @@ async function acquireDistributedLock(lockKey, ownerId, ttlMs, reason) {
   return holderId;
 }
 
+async function renewDistributedLock(lockKey, holderId, ttlMs) {
+  const now = Date.now();
+  const expiresAt = new Date(now + Math.max(5000, Number(ttlMs || 60000)));
+  const loc = localLocks.get(lockKey);
+  if (loc && loc.holderId === holderId) loc.expiresAtMs = expiresAt.getTime();
+  if (DistributedLock.db && DistributedLock.db.readyState === 1) {
+    const res = await DistributedLock.updateOne({ lockKey, holderId }, { $set: { expiresAt } }).catch(() => null);
+    return Boolean(res && Number(res.matchedCount ?? res.modifiedCount ?? 0) === 1);
+  }
+  return true;
+}
+
+function startLockRenewer(lockKey, holderId, ttlMs) {
+  const timer = setInterval(() => { renewDistributedLock(lockKey, holderId, ttlMs).catch(() => {}); }, Math.max(5000, Math.floor((ttlMs || 90000) / 3)));
+  if (typeof timer.unref === "function") timer.unref();
+  return () => clearInterval(timer);
+}
+
 async function releaseDistributedLock(lockKey, holderId) {
   const loc = localLocks.get(lockKey);
   if (loc && (!holderId || loc.holderId === holderId)) localLocks.delete(lockKey);
@@ -63,8 +83,11 @@ function mergeFailoverConfig(raw) {
     lastFailoverReason: s.lastFailoverReason || "",
     lastSnapshotAt: s.lastSnapshotAt || null,
     lastCompleteGenerationId: s.lastCompleteGenerationId || null,
-    snapshotComplete: s.snapshotComplete !== false,
+    lastSnapshotState: s.lastSnapshotState || "missing_snapshot",
+    snapshotComplete: Boolean(s.snapshotComplete),
+    configuredDbCount: Math.max(1, Number(s.configuredDbCount || 32)),
     epoch: Math.max(1, Number(s.epoch || 1)),
+    writeFenced: Boolean(s.writeFenced),
     failbackPending: Boolean(s.failbackPending)
   };
 }
@@ -109,24 +132,70 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
       throw Object.assign(new Error("Source node is offline — cannot capture live snapshot"), { statusCode: 503 });
     }
 
-    // Discover ALL active DBs across 0..31 (no artificial 16-DB cap!)
-    const dbSet = new Set([0]);
-    if (nodeDoc.dbMeta && typeof nodeDoc.dbMeta === "object") {
-      for (const k of Object.keys(nodeDoc.dbMeta)) {
-        const idx = Number(k);
-        if (Number.isInteger(idx) && idx >= 0 && idx <= 31) dbSet.add(idx);
-      }
+    // P0-06: Query LIVE pre-snapshot overview directly from source node (NEVER fall back to stale telemetry silently!)
+    const preOverview = await sendToNode(sourceNodeId, ownerId, { type: "admin_op", _directNode: true, op: "overview", payload: {} }, 8000).catch(() => null);
+    const overviewPreOk = Boolean(preOverview);
+    const red = preOverview || live.lastRedis || nodeDoc.lastRedisSummary || {};
+    const isCluster = Boolean(red.isCluster);
+    const clusterMasterCount = Number(red.clusterMasterCount || (isCluster ? 1 : 1));
+    const configuredDbCount = isCluster ? 1 : Math.max(1, Math.min(128, Number(red.configuredDbCount || (nodeDoc.failover && nodeDoc.failover.configuredDbCount) || 32)));
+    const generationId = "gen_" + Date.now() + "_" + randomHex(4);
+    const curEpoch = mergeFailoverConfig(nodeDoc.failover).epoch;
+    const startedAt = new Date();
+
+    // P0-5: Multi-shard Redis Cluster cannot be safely captured by scanning a single shard — fail explicitly!
+    if (isCluster && clusterMasterCount > 1) {
+      await NodeSnapshotManifest.create({
+        generationId, ownerId, logicalNodeId, sourceNodeId, epoch: curEpoch,
+        startedAt, completedAt: new Date(), databaseCoverage: [0], configuredDbCount: 1,
+        isCluster: true, clusterMasterCount, consistencyMode: "cluster_partial_shard_unsupported",
+        state: "incomplete_snapshot"
+      }).catch(() => {});
+      await Node.updateOne({ nodeId: logicalNodeId, ownerId }, { $set: { "failover.snapshotComplete": false, "failover.lastSnapshotState": "incomplete_snapshot" } }).catch(() => {});
+      throw Object.assign(
+        new Error("CLUSTER_SHARD_COVERAGE_INCOMPLETE: multi-shard Redis Cluster (" + clusterMasterCount + " masters) cannot be snapshotted safely from a single node"),
+        { statusCode: 422, code: "CLUSTER_SHARD_COVERAGE_INCOMPLETE", snapshotState: "incomplete_snapshot" }
+      );
     }
-    const red = live.lastRedis || nodeDoc.lastRedisSummary;
-    if (red && Array.isArray(red.dbs)) {
-      for (const d of red.dbs) if (d.keys > 0 && d.db >= 0 && d.db <= 31) dbSet.add(d.db);
+
+    const dbSet = new Set([0]);
+    if (!isCluster) {
+      if (nodeDoc.dbMeta && typeof nodeDoc.dbMeta === "object") {
+        for (const k of Object.keys(nodeDoc.dbMeta)) {
+          const idx = Number(k);
+          if (Number.isInteger(idx) && idx >= 0 && idx < configuredDbCount) dbSet.add(idx);
+        }
+      }
+      if (Array.isArray(red.dbs)) {
+        for (const d of red.dbs) if (d.keys > 0 && d.db >= 0 && d.db < configuredDbCount) dbSet.add(d.db);
+      }
     }
 
     const dbList = Array.from(dbSet).sort((a, b) => a - b);
-    const generationId = "gen_" + Date.now() + "_" + randomHex(4);
+    const writesBefore = Number((red.stats && red.stats.writes) || 0) + Number((red.stats && red.stats.deletes) || 0);
+    const rdbChangesBefore = Number(red.rdbChangesSinceLastSave || 0);
+    const runIdBefore = String(red.runId || "");
     const maxPagesPerDb = Math.max(10, Number(o.maxPagesPerDb || 250));
     let totalKeys = 0, totalBytes = 0, totalSkipped = 0, dbsCaptured = 0;
+    let expectedChunkCount = 0, storedChunkCount = 0;
+    const chunkChecksums = [];
+    const stagedDbSnaps = [];
     let allComplete = true;
+
+    await NodeSnapshotManifest.create({
+      generationId,
+      ownerId,
+      logicalNodeId,
+      sourceNodeId,
+      epoch: curEpoch,
+      sourceRunId: runIdBefore,
+      startedAt,
+      databaseCoverage: dbList,
+      configuredDbCount,
+      isCluster,
+      consistencyMode: o.sourceFenced ? "fenced_scan" : "scan_non_atomic",
+      state: "in_progress"
+    });
 
     for (const dbIdx of dbList) {
       let cursor = "0";
@@ -179,6 +248,9 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
             singleChunkEnc = encryptedRecords;
             singleChunkSha = chunkSha;
           }
+          expectedChunkCount++;
+          storedChunkCount++;
+          chunkChecksums.push(dbIdx + ":" + chunkIndex + ":" + chunkSha);
           chunkIndex++;
           dbKeys += deduped.length;
           dbBytes += chunkBytes;
@@ -194,26 +266,23 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
       if (!dbComplete) allComplete = false;
       const meta = (nodeDoc.dbMeta && nodeDoc.dbMeta[String(dbIdx)]) || null;
 
-      await NodeSnapshot.findOneAndUpdate(
-        { logicalNodeId, dbIndex: dbIdx },
-        {
-          $set: {
-            ownerId,
-            sourceNodeId,
-            generationId,
-            dbMeta: meta,
-            keyCount: dbKeys,
-            byteSize: dbBytes,
-            chunkCount: chunkIndex,
-            complete: dbComplete,
-            skippedCount: dbSkipped,
-            sha256: chunkIndex === 1 ? singleChunkSha : "",
-            encryptedRecords: chunkIndex === 1 ? singleChunkEnc : "",
-            capturedAt: new Date()
-          }
-        },
-        { upsert: true }
-      );
+      stagedDbSnaps.push({
+        dbIdx,
+        doc: {
+          ownerId,
+          sourceNodeId,
+          generationId,
+          dbMeta: meta,
+          keyCount: dbKeys,
+          byteSize: dbBytes,
+          chunkCount: chunkIndex,
+          complete: dbComplete,
+          skippedCount: dbSkipped,
+          sha256: chunkIndex === 1 ? singleChunkSha : "",
+          encryptedRecords: chunkIndex === 1 ? singleChunkEnc : "",
+          capturedAt: new Date()
+        }
+      });
 
       totalKeys += dbKeys;
       totalBytes += dbBytes;
@@ -221,10 +290,53 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
       dbsCaptured++;
     }
 
-    const oldChunks = await NodeSnapshotChunk.distinct("generationId", { logicalNodeId, ownerId, generationId: { $ne: generationId } }).catch(() => []);
-    if (oldChunks.length > 1) {
-      const sortedOld = oldChunks.sort().slice(0, oldChunks.length - 1);
-      await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId: { $in: sortedOld } }).catch(() => {});
+    const postOverview = await sendToNode(sourceNodeId, ownerId, { type: "admin_op", _directNode: true, op: "overview", payload: {} }, 8000).catch(() => null);
+    const overviewPostOk = Boolean(postOverview);
+    const redAfter = postOverview || {};
+    const writesAfter = Number((redAfter.stats && redAfter.stats.writes) || 0) + Number((redAfter.stats && redAfter.stats.deletes) || 0);
+    const rdbChangesAfter = Number(redAfter.rdbChangesSinceLastSave || 0);
+    const runIdAfter = String(redAfter.runId || "");
+    const concurrentMutationsDetected = Boolean(
+      !overviewPreOk || !overviewPostOk ||
+      writesAfter > writesBefore ||
+      rdbChangesAfter !== rdbChangesBefore ||
+      (runIdBefore && runIdAfter && runIdBefore !== runIdAfter)
+    );
+    const aggregateSha256 = sha256(chunkChecksums.join("|"));
+    const snapshotState = !allComplete || storedChunkCount !== expectedChunkCount
+      ? "incomplete_snapshot"
+      : concurrentMutationsDetected
+        ? "inconsistent_concurrent_snapshot"
+        : (totalKeys === 0 ? "verified_empty_snapshot" : "complete_verified_snapshot");
+    const isConsistentComplete = snapshotState === "complete_verified_snapshot" || snapshotState === "verified_empty_snapshot";
+
+    await NodeSnapshotManifest.updateOne(
+      { generationId },
+      {
+        $set: {
+          completedAt: new Date(),
+          expectedChunkCount,
+          storedChunkCount,
+          chunkChecksums,
+          aggregateSha256,
+          totalRecordCount: totalKeys,
+          totalBytes,
+          skippedRecords: totalSkipped,
+          concurrentMutationsDetected,
+          state: snapshotState
+        }
+      }
+    );
+
+    if (isConsistentComplete) {
+      // Write immutable generation-scoped NodeSnapshot docs FIRST (never touches previous generation!)
+      for (const stg of stagedDbSnaps) {
+        await NodeSnapshot.findOneAndUpdate(
+          { logicalNodeId, generationId, dbIndex: stg.dbIdx },
+          { $set: stg.doc },
+          { upsert: true }
+        );
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -234,14 +346,29 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
 
     const nodePatch = {
       durabilityClass: nextDurability,
-      "failover.snapshotComplete": allComplete
+      "failover.snapshotComplete": isConsistentComplete,
+      "failover.lastSnapshotState": snapshotState,
+      "failover.configuredDbCount": configuredDbCount
     };
-    if (allComplete) {
+    if (isConsistentComplete) {
       nodePatch["failover.lastSnapshotAt"] = nowIso;
       nodePatch["failover.lastCompleteGenerationId"] = generationId;
     }
 
+    // Atomically switch active-generation pointer AFTER manifest + all immutable DB docs are verified & committed!
     await Node.updateOne({ nodeId: logicalNodeId, ownerId }, { $set: nodePatch });
+
+    // Prune only old generations beyond the last 2 complete verified generations (AFTER pointer commit!)
+    if (isConsistentComplete) {
+      const oldChunks = await NodeSnapshotChunk.distinct("generationId", { logicalNodeId, ownerId, generationId: { $ne: generationId } }).catch(() => []);
+      if (oldChunks.length > 2) {
+        const sortedOld = oldChunks.sort().slice(0, oldChunks.length - 2);
+        await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId: { $in: sortedOld } }).catch(() => {});
+        if (typeof NodeSnapshot.deleteMany === "function") {
+          await NodeSnapshot.deleteMany({ logicalNodeId, ownerId, generationId: { $in: sortedOld } }).catch(() => {});
+        }
+      }
+    }
 
     if (!o.silent || !allComplete) {
       recordAuditLog({
@@ -249,11 +376,16 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
         action: allComplete ? "hub_snapshot_captured" : "hub_snapshot_incomplete",
         level: allComplete ? "info" : "warn",
         actor: o.actor || "hub_mirror", ip: o.ip || "",
-        message: (allComplete ? "Mirrored " : "INCOMPLETE mirror: ") + totalKeys + " keys across " + dbsCaptured + " DB(s) (gen=" + generationId + (totalSkipped ? (", skipped=" + totalSkipped) : "") + ")"
+        message: snapshotState + ": " + totalKeys + " keys across " + dbsCaptured + " DB(s) (gen=" + generationId + ", consistency=scan_non_atomic" + (concurrentMutationsDetected ? ", concurrent_writes=true" : "") + (totalSkipped ? (", skipped=" + totalSkipped) : "") + ")"
       });
     }
 
-    return { ok: true, complete: allComplete, generationId, logicalNodeId, sourceNodeId, dbsCaptured, totalKeys, totalBytes, skippedKeys: totalSkipped, capturedAt: nowIso, durabilityClass: nextDurability };
+    return {
+      ok: true, complete: allComplete, state: snapshotState, generationId, aggregateSha256,
+      expectedChunkCount, storedChunkCount, consistencyMode: "scan_non_atomic", concurrentMutationsDetected,
+      logicalNodeId, sourceNodeId, dbsCaptured, databaseCoverage: dbList, configuredDbCount,
+      totalKeys, totalBytes, skippedKeys: totalSkipped, capturedAt: nowIso, durabilityClass: nextDurability
+    };
   } finally {
     snapshotInProgress.delete(logicalNodeId);
   }
@@ -263,11 +395,60 @@ async function restoreSnapshotToTarget(logicalNodeId, targetNodeId, ownerId, opt
   const o = opts || {};
   const strict = o.strict !== false;
   const cleanTargetDb = Boolean(o.cleanTargetDb);
-  const snaps = await NodeSnapshot.find({ logicalNodeId, ownerId }).sort({ dbIndex: 1 }).lean();
-  let dbsRestored = 0, keysRestored = 0, failedKeys = 0, incompleteDbs = 0;
+  let targetGenId = o.generationId || null;
+  if (!targetGenId && Node.db && Node.db.readyState === 1) {
+    const nDoc = await Node.findOne({ nodeId: logicalNodeId, ownerId }).select("failover.lastCompleteGenerationId").lean().catch(() => null);
+    if (nDoc && nDoc.failover && nDoc.failover.lastCompleteGenerationId) {
+      targetGenId = nDoc.failover.lastCompleteGenerationId;
+    }
+  }
+  const snapQuery = targetGenId ? { logicalNodeId, ownerId, generationId: targetGenId } : { logicalNodeId, ownerId };
+  const snaps = await NodeSnapshot.find(snapQuery).sort({ dbIndex: 1 }).lean();
+
+  if (!snaps.length) {
+    return {
+      snapshotState: "missing_snapshot",
+      dbsRestored: 0, keysRestored: 0, failedKeys: 0, incompleteDbs: 0,
+      restoredDbMeta: {}, snapshotCount: 0, clearedAbsentDbs: []
+    };
+  }
+
+  const genId = targetGenId || snaps[0].generationId;
+  const manifestDbConnected = Boolean(NodeSnapshotManifest.db && NodeSnapshotManifest.db.readyState === 1);
+  let manifest = null;
+  if (genId && genId !== "legacy" && manifestDbConnected) {
+    manifest = await NodeSnapshotManifest.findOne({ generationId: genId, ownerId, logicalNodeId }).lean();
+    if (!manifest && strict) {
+      throw Object.assign(new Error("Snapshot manifest missing for generation " + genId + " — refusing unverified restore"), { statusCode: 409, code: "SNAPSHOT_MANIFEST_MISSING", snapshotState: "incomplete_snapshot" });
+    }
+  }
+
+  if (manifest) {
+    if (manifest.state === "incomplete_snapshot" || manifest.state === "in_progress" || manifest.storedChunkCount !== manifest.expectedChunkCount || manifest.consistencyMode === "cluster_partial_shard_unsupported") {
+      if (strict) {
+        throw Object.assign(new Error("Snapshot generation " + genId + " is incomplete (" + manifest.storedChunkCount + "/" + manifest.expectedChunkCount + " chunks, mode=" + manifest.consistencyMode + ")"), { statusCode: 409, snapshotState: "incomplete_snapshot" });
+      }
+    }
+    if ((manifest.state === "inconsistent_concurrent_snapshot" || manifest.concurrentMutationsDetected) && strict && !o.allowConcurrentSnapshot) {
+      throw Object.assign(new Error("Snapshot generation " + genId + " had concurrent writes during non-atomic SCAN — blocked by strict consistency policy"), { statusCode: 409, snapshotState: "inconsistent_concurrent_snapshot" });
+    }
+    if (!["complete_verified_snapshot", "verified_empty_snapshot", "inconsistent_concurrent_snapshot"].includes(manifest.state) && strict) {
+      throw Object.assign(new Error("Snapshot generation " + genId + " has non-promotable state: " + manifest.state), { statusCode: 409, snapshotState: manifest.state || "corrupt_snapshot" });
+    }
+  }
+
+  const verifiedPlan = [];
   const restoredDbMeta = {};
+  const coveredDbSet = new Set();
+  const recomputedChunkHashes = [];
+  let incompleteDbs = 0;
+  let totalExpectedRecords = 0;
 
   for (const sn of snaps) {
+    if (strict && genId && genId !== "legacy" && sn.generationId && sn.generationId !== genId) {
+      throw Object.assign(new Error("Mixed snapshot generations detected (DB " + sn.dbIndex + " has " + sn.generationId + " != " + genId + ")"), { statusCode: 409, code: "SNAPSHOT_MIXED_GENERATION", snapshotState: "corrupt_snapshot" });
+    }
+    coveredDbSet.add(sn.dbIndex);
     if (sn.complete === false) incompleteDbs++;
     if (sn.dbMeta) restoredDbMeta[String(sn.dbIndex)] = sn.dbMeta;
 
@@ -275,30 +456,66 @@ async function restoreSnapshotToTarget(logicalNodeId, targetNodeId, ownerId, opt
     if (sn.generationId && sn.generationId !== "legacy") {
       chunks = await NodeSnapshotChunk.find({ logicalNodeId, ownerId, generationId: sn.generationId, dbIndex: sn.dbIndex }).sort({ chunkIndex: 1 }).lean();
     }
-
     if (!chunks.length && sn.encryptedRecords) {
       chunks = [{ chunkIndex: 0, encryptedRecords: sn.encryptedRecords, sha256: sn.sha256 || "" }];
     }
+    if (sn.chunkCount && chunks.length < sn.chunkCount) {
+      throw Object.assign(new Error("Missing snapshot chunks for DB " + sn.dbIndex + " (" + chunks.length + "/" + sn.chunkCount + ")"), { statusCode: 409, snapshotState: "incomplete_snapshot" });
+    }
 
-    let firstChunkForDb = true;
+    const decodedChunks = [];
     for (const ch of chunks) {
       const plain = decryptSecret(ch.encryptedRecords);
       if (!plain) {
-        throw Object.assign(new Error("Snapshot decryption failed for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500 });
+        throw Object.assign(new Error("Snapshot decryption failed for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500, snapshotState: "corrupt_snapshot" });
       }
-      if (ch.sha256 && sha256(plain) !== ch.sha256) {
-        throw Object.assign(new Error("Snapshot SHA-256 checksum mismatch for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 422 });
+      const actualHash = sha256(plain);
+      if (ch.sha256 && actualHash !== ch.sha256) {
+        throw Object.assign(new Error("Snapshot SHA-256 checksum mismatch for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 422, snapshotState: "corrupt_snapshot" });
       }
       let records = [];
       try { records = JSON.parse(plain); }
-      catch { throw Object.assign(new Error("Snapshot JSON corrupted for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500 }); }
+      catch { throw Object.assign(new Error("Snapshot JSON corrupted for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500, snapshotState: "corrupt_snapshot" }); }
+      if (sn.generationId && sn.generationId !== "legacy") {
+        recomputedChunkHashes.push(sn.dbIndex + ":" + ch.chunkIndex + ":" + actualHash);
+      }
+      totalExpectedRecords += records.length;
+      decodedChunks.push(records);
+    }
+    verifiedPlan.push({ dbIndex: sn.dbIndex, decodedChunks });
+  }
 
+  if (manifest && strict && Array.isArray(manifest.databaseCoverage) && manifest.databaseCoverage.length > 0) {
+    for (const covDb of manifest.databaseCoverage) {
+      if (!coveredDbSet.has(covDb)) {
+        throw Object.assign(new Error("Snapshot database coverage incomplete: missing DB " + covDb + " for generation " + genId), { statusCode: 409, code: "SNAPSHOT_DB_COVERAGE_INCOMPLETE", snapshotState: "incomplete_snapshot" });
+      }
+    }
+  }
+  if (manifest && manifest.aggregateSha256 && recomputedChunkHashes.length > 0) {
+    if (sha256(recomputedChunkHashes.join("|")) !== manifest.aggregateSha256) {
+      throw Object.assign(new Error("Snapshot manifest aggregate SHA-256 mismatch for generation " + genId), { statusCode: 422, snapshotState: "corrupt_snapshot" });
+    }
+  }
+  if (strict && incompleteDbs > 0) {
+    throw Object.assign(new Error("Refusing restore: " + incompleteDbs + " database snapshot(s) marked incomplete"), { statusCode: 409, snapshotState: "incomplete_snapshot" });
+  }
+
+  const snapshotState = totalExpectedRecords === 0 ? "verified_empty_snapshot" : "complete_verified_snapshot";
+
+  // Phase B: Verified import (never blind FLUSHALL; explicit per-DB reconciliation!)
+  let dbsRestored = 0, keysRestored = 0, failedKeys = 0;
+  for (const item of verifiedPlan) {
+    let firstChunkForDb = true;
+    for (const records of item.decodedChunks) {
       if (records.length > 0 || (cleanTargetDb && firstChunkForDb)) {
         const imp = await sendToNode(targetNodeId, ownerId, {
           type: "admin_op",
           _directNode: true,
+          epoch: o.epoch,
+          allowWhenFenced: Boolean(o.allowWhenFenced),
           op: "db_import",
-          payload: { db: sn.dbIndex, records, flushBeforeImport: Boolean(cleanTargetDb && firstChunkForDb) }
+          payload: { db: item.dbIndex, records, flushBeforeImport: Boolean(cleanTargetDb && firstChunkForDb) }
         }, 30000);
         keysRestored += Number(imp.imported || 0);
         failedKeys += Number(imp.failedCount || 0);
@@ -308,18 +525,46 @@ async function restoreSnapshotToTarget(logicalNodeId, targetNodeId, ownerId, opt
     dbsRestored++;
   }
 
-  if (strict && failedKeys > 0) {
-    throw Object.assign(new Error("Snapshot restore incomplete: " + failedKeys + " key(s) failed to import on target node"), { statusCode: 502 });
+  const clearedAbsentDbs = [];
+  if (cleanTargetDb && Array.isArray(o.reconcileDbScope)) {
+    for (const scopeDb of o.reconcileDbScope) {
+      if (coveredDbSet.has(scopeDb)) continue;
+      await sendToNode(targetNodeId, ownerId, {
+        type: "admin_op",
+        _directNode: true,
+        epoch: o.epoch,
+        allowWhenFenced: Boolean(o.allowWhenFenced),
+        op: "db_import",
+        payload: { db: scopeDb, records: [], flushBeforeImport: true }
+      }, 15000);
+      clearedAbsentDbs.push(scopeDb);
+    }
   }
-  return { dbsRestored, keysRestored, failedKeys, incompleteDbs, restoredDbMeta, snapshotCount: snaps.length };
+
+  if (strict && failedKeys > 0) {
+    throw Object.assign(new Error("Snapshot restore incomplete: " + failedKeys + " key(s) failed to import on target node"), { statusCode: 502, snapshotState: "restore_failed" });
+  }
+  return {
+    snapshotState,
+    generationId: genId || "legacy",
+    dbsRestored,
+    keysRestored,
+    failedKeys,
+    incompleteDbs,
+    restoredDbMeta,
+    snapshotCount: snaps.length,
+    clearedAbsentDbs
+  };
 }
 
-async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, reason, migrateTokensPermanently, allowEmptyRestore, actor, ip }) {
+async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, reason, migrateTokensPermanently, forceUnsafeOverride, confirmOverride, actor, ip }) {
+  primaryHubLease.assertValid("migrateOrFailoverNode");
   const lockKey = "failover:" + logicalNodeId;
   const holderId = await acquireDistributedLock(lockKey, ownerId, 90000, reason || "failover");
   if (!holderId) {
     throw Object.assign(new Error("Another failover/migration is already in progress for this node"), { statusCode: 409 });
   }
+  const stopLockRenew = startLockRenewer(lockKey, holderId, 90000);
 
   try {
     const primary = await Node.findOne({ nodeId: logicalNodeId, ownerId, revoked: false }).lean();
@@ -339,23 +584,109 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       if (!targetDoc) throw Object.assign(new Error("No healthy online standby node available for failover"), { statusCode: 503 });
     }
 
-    const currentSource = resolveEffectiveNodeId(logicalNodeId, ownerId) || logicalNodeId;
-    if (currentSource !== targetDoc.nodeId && activeNodes.has(currentSource)) {
-      const capRes = await captureNodeSnapshot(logicalNodeId, ownerId, { sourceNodeId: currentSource, silent: true });
-      if (capRes && capRes.complete === false && !allowEmptyRestore) {
-        throw Object.assign(new Error("Live snapshot before failover was incomplete (" + capRes.skippedKeys + " skipped keys); aborting unsafe switch"), { statusCode: 409 });
-      }
+    const unsafeOverride = Boolean(forceUnsafeOverride && confirmOverride === "UNSAFE_PROMOTE" && actor && actor !== "hub_auto_failover");
+    if (forceUnsafeOverride && !unsafeOverride) {
+      throw Object.assign(new Error("Manual unsafe override requires authenticated actor and confirmOverride='UNSAFE_PROMOTE'"), { statusCode: 400 });
     }
 
+    const currentSource = resolveEffectiveNodeId(logicalNodeId, ownerId) || logicalNodeId;
     const effectiveTargetId = resolveEffectiveNodeId(targetDoc.nodeId, ownerId);
     const pingCheck = await sendToNode(effectiveTargetId, ownerId, { type: "redis_cmd", _directNode: true, db: 0, cmd: ["PING"], role: "admin", sourceTag: "FAILOVER_VERIFY" }, 5000);
     if (!pingCheck || pingCheck.result !== "PONG") {
       throw Object.assign(new Error("Target standby Redis failed pre-cutover PING health verification"), { statusCode: 503 });
     }
 
-    const restoreRes = await restoreSnapshotToTarget(logicalNodeId, effectiveTargetId, ownerId, { strict: true, cleanTargetDb: false });
-    if (restoreRes.snapshotCount === 0 && !allowEmptyRestore && primary.lastRedisSummary && Number(primary.lastRedisSummary.totalKeys || 0) > 0) {
-      throw Object.assign(new Error("No verified Hub snapshot exists for non-empty primary node — refusing blind empty failover"), { statusCode: 409 });
+    // v3.8 P0: Inspect the ACTUAL physical currentSource's persisted fence proof — NEVER reuse logical primary's stale writeFenced flag!
+    const currentSourceDoc = currentSource === logicalNodeId
+      ? primary
+      : await Node.findOne({ nodeId: currentSource, ownerId, revoked: false }).lean();
+    const srcFo = (currentSourceDoc && currentSourceDoc.failover) || {};
+    const srcEpoch = Math.max(1, Number(srcFo.epoch || 1));
+    const physicalSourceFencedConfirmed = Boolean(
+      srcFo.writeFenced === true &&
+      srcFo.fencedServerConfirmed === true &&
+      Number(srcFo.fencedEpoch || 0) >= srcEpoch
+    );
+
+    const nextEpoch = Math.max(fCfg.epoch, srcEpoch) + 1;
+
+    // P0-02 Strict Fence-Before-Snapshot Ordering:
+    await Node.updateOne(
+      { nodeId: logicalNodeId, ownerId },
+      { $set: { "failover.epoch": nextEpoch, "failover.writeFenced": true } }
+    );
+    setAuthoritativeNodeEpoch(logicalNodeId, nextEpoch, true);
+    if (currentSource !== logicalNodeId && currentSource !== effectiveTargetId) {
+      setAuthoritativeNodeEpoch(currentSource, nextEpoch, true);
+    }
+
+    const sourceOnline = currentSource !== effectiveTargetId && activeNodes.has(currentSource);
+    if (!sourceOnline && !physicalSourceFencedConfirmed && !unsafeOverride) {
+      throw Object.assign(
+        new Error("SOURCE_UNREACHABLE_UNFENCED: physical active source " + currentSource + " is offline with no confirmed server-side fence proof (fencedEpoch=" + Number(srcFo.fencedEpoch || 0) + ", confirmed=" + Boolean(srcFo.fencedServerConfirmed) + "); refusing unsafe promotion"),
+        { statusCode: 409, code: "SOURCE_UNREACHABLE_UNFENCED" }
+      );
+    }
+    if (sourceOnline) {
+      const fenceAck = await sendToNode(currentSource, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: true }, 4000);
+      if (!fenceAck || Number(fenceAck.epoch || 0) < nextEpoch || fenceAck.writeFenced !== true || fenceAck.serverFenced !== true) {
+        throw Object.assign(
+          new Error("SOURCE_FENCE_UNCONFIRMED: active source " + currentSource + " did not confirm epoch=" + nextEpoch + " serverFenced=true"),
+          { statusCode: 503, code: "SOURCE_FENCE_UNCONFIRMED" }
+        );
+      }
+      await Node.updateOne(
+        { nodeId: currentSource, ownerId },
+        { $set: { "failover.epoch": nextEpoch, "failover.writeFenced": true, "failover.fencedEpoch": nextEpoch, "failover.fencedServerConfirmed": true, "failover.fencedAt": new Date().toISOString() } }
+      );
+    }
+    if (logicalNodeId !== currentSource && logicalNodeId !== effectiveTargetId && activeNodes.has(logicalNodeId)) {
+      const logAck = await sendToNode(logicalNodeId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: true }, 4000);
+      if (!logAck || Number(logAck.epoch || 0) < nextEpoch || logAck.writeFenced !== true || logAck.serverFenced !== true) {
+        throw Object.assign(
+          new Error("SOURCE_FENCE_UNCONFIRMED: logical primary " + logicalNodeId + " did not confirm serverFenced=true"),
+          { statusCode: 503, code: "SOURCE_FENCE_UNCONFIRMED" }
+        );
+      }
+      await Node.updateOne(
+        { nodeId: logicalNodeId, ownerId },
+        { $set: { "failover.epoch": nextEpoch, "failover.writeFenced": true, "failover.fencedEpoch": nextEpoch, "failover.fencedServerConfirmed": true, "failover.fencedAt": new Date().toISOString() } }
+      );
+    }
+
+    let snapshotGenId = fCfg.lastCompleteGenerationId || undefined;
+    if (sourceOnline) {
+      const capRes = await captureNodeSnapshot(logicalNodeId, ownerId, { sourceNodeId: currentSource, sourceFenced: true, silent: true });
+      if ((!capRes || capRes.skipped || capRes.complete !== true || (capRes.state !== "complete_verified_snapshot" && capRes.state !== "verified_empty_snapshot")) && !unsafeOverride) {
+        throw Object.assign(
+          new Error("Live snapshot before failover failed/skipped/inconsistent (state=" + (capRes && (capRes.state || capRes.reason)) + "); aborting unsafe switch"),
+          { statusCode: 409, snapshotState: (capRes && capRes.state) || "incomplete_snapshot" }
+        );
+      }
+      if (capRes && capRes.generationId) snapshotGenId = capRes.generationId;
+    }
+
+    const scopeSet = new Set([0]);
+    if (targetDoc.dbMeta && typeof targetDoc.dbMeta === "object") {
+      for (const k of Object.keys(targetDoc.dbMeta)) { const idx = Number(k); if (Number.isInteger(idx) && idx >= 0) scopeSet.add(idx); }
+    }
+    if (primary.dbMeta && typeof primary.dbMeta === "object") {
+      for (const k of Object.keys(primary.dbMeta)) { const idx = Number(k); if (Number.isInteger(idx) && idx >= 0) scopeSet.add(idx); }
+    }
+
+    const restoreRes = await restoreSnapshotToTarget(logicalNodeId, effectiveTargetId, ownerId, {
+      strict: !unsafeOverride,
+      generationId: snapshotGenId,
+      cleanTargetDb: true,
+      reconcileDbScope: Array.from(scopeSet).sort((a, b) => a - b),
+      epoch: nextEpoch,
+      allowWhenFenced: true
+    });
+    if (restoreRes.snapshotState === "missing_snapshot" && !unsafeOverride) {
+      throw Object.assign(
+        new Error("Missing verified Hub snapshot — refusing automatic/unsafe promotion (state=missing_snapshot)"),
+        { statusCode: 409, snapshotState: "missing_snapshot" }
+      );
     }
 
     const mergedTargetMeta = Object.assign({}, targetDoc.dbMeta || {}, primary.dbMeta || {}, restoreRes.restoredDbMeta || {});
@@ -366,28 +697,35 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
 
     let tokensMoved = 0;
     const nowIso = new Date().toISOString();
-    const nextEpoch = fCfg.epoch + 1;
 
+    await sendToNode(effectiveTargetId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    setAuthoritativeNodeEpoch(effectiveTargetId, nextEpoch, false);
+    await Node.updateOne(
+      { nodeId: effectiveTargetId, ownerId },
+      { $set: { "failover.epoch": nextEpoch, "failover.writeFenced": false, "failover.fencedServerConfirmed": false } }
+    );
+
+    // 4. Persist durable route transition in MongoDB BEFORE switching in-memory routing!
     if (migrateTokensPermanently) {
       const tokRes = await ApiToken.updateMany(
         { nodeId: logicalNodeId, ownerId, revoked: false },
         { $set: { nodeId: targetDoc.nodeId }, $addToSet: { migratedFromNodeIds: logicalNodeId } }
       );
       tokensMoved = tokRes.modifiedCount || 0;
+      await Node.updateOne(
+        { nodeId: logicalNodeId, ownerId },
+        { $set: { "failover.activeTargetNodeId": null, "failover.epoch": nextEpoch, "failover.writeFenced": true, "failover.lastFailoverAt": nowIso, "failover.lastFailoverReason": reason || "permanent_migration", "failover.failbackPending": false } }
+      );
       setNodeFailoverRoute(logicalNodeId, null, ownerId);
       invalidateAuthCache();
       hotCache.invalidateNode(logicalNodeId);
       hotCache.invalidateNode(targetDoc.nodeId);
-      await Node.updateOne(
-        { nodeId: logicalNodeId, ownerId },
-        { $set: { "failover.activeTargetNodeId": null, "failover.epoch": nextEpoch, "failover.lastFailoverAt": nowIso, "failover.lastFailoverReason": reason || "permanent_migration", "failover.failbackPending": false } }
-      );
     } else {
-      setNodeFailoverRoute(logicalNodeId, targetDoc.nodeId, ownerId, reason || "auto_failover");
       await Node.updateOne(
         { nodeId: logicalNodeId, ownerId },
-        { $set: { "failover.activeTargetNodeId": targetDoc.nodeId, "failover.epoch": nextEpoch, "failover.lastFailoverAt": nowIso, "failover.lastFailoverReason": reason || "auto_failover", "failover.failbackPending": false } }
+        { $set: { "failover.activeTargetNodeId": targetDoc.nodeId, "failover.epoch": nextEpoch, "failover.writeFenced": true, "failover.lastFailoverAt": nowIso, "failover.lastFailoverReason": reason || "auto_failover", "failover.failbackPending": false } }
       );
+      setNodeFailoverRoute(logicalNodeId, targetDoc.nodeId, ownerId, reason || "auto_failover");
     }
 
     const summary = {
@@ -396,6 +734,8 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       targetNodeId: targetDoc.nodeId,
       targetNodeName: targetDoc.nodeName,
       epoch: nextEpoch,
+      snapshotState: restoreRes.snapshotState,
+      unsafeOverride,
       mode: migrateTokensPermanently ? "permanent_migration" : "virtual_failover",
       reason: reason || "failover",
       dbsRestored: restoreRes.dbsRestored,
@@ -415,16 +755,19 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     broadcastToOwner(ownerId, "failover_event", summary);
     return summary;
   } finally {
+    stopLockRenew();
     await releaseDistributedLock(lockKey, holderId);
   }
 }
 
 async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip }) {
+  primaryHubLease.assertValid("failbackNode");
   const lockKey = "failover:" + logicalNodeId;
   const holderId = await acquireDistributedLock(lockKey, ownerId, 90000, "failback");
   if (!holderId) {
     throw Object.assign(new Error("Another failover/failback is already in progress for this node"), { statusCode: 409 });
   }
+  const stopLockRenew = startLockRenewer(lockKey, holderId, 90000);
 
   try {
     const primary = await Node.findOne({ nodeId: logicalNodeId, ownerId, revoked: false }).lean();
@@ -443,29 +786,69 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
     const standbyId = (activeRoute && activeRoute.targetNodeId) || (primary.failover && primary.failover.activeTargetNodeId);
     let syncedKeys = 0, syncedDbs = 0;
 
-    if (syncBackData !== false && standbyId && standbyId !== logicalNodeId) {
-      // CRITICAL FIX (BUG-002): Resolve multi-hop standby (e.g. canonical GitHub Cloud -> live runner)!
-      const effStandbyId = resolveEffectiveNodeId(standbyId, ownerId);
+    const nextEpoch = mergeFailoverConfig(primary.failover).epoch + 1;
+    const effStandbyId = (standbyId && standbyId !== logicalNodeId) ? resolveEffectiveNodeId(standbyId, ownerId) : null;
+
+    if (effStandbyId) {
+      setAuthoritativeNodeEpoch(effStandbyId, nextEpoch, true);
       if (activeNodes.has(effStandbyId)) {
-        const cap = await captureNodeSnapshot(logicalNodeId, ownerId, { sourceNodeId: effStandbyId, silent: true });
-        if (cap && cap.complete === false) {
-          throw Object.assign(new Error("Standby export was incomplete — refusing unsafe failback"), { statusCode: 409 });
+        const sbAck = await sendToNode(effStandbyId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: true }, 4000);
+        if (!sbAck || Number(sbAck.epoch || 0) < nextEpoch || sbAck.writeFenced !== true || sbAck.serverFenced !== true) {
+          throw Object.assign(new Error("STANDBY_FENCE_UNCONFIRMED: active standby " + effStandbyId + " did not confirm serverFenced=true before failback"), { statusCode: 503, code: "STANDBY_FENCE_UNCONFIRMED" });
         }
+        await Node.updateOne(
+          { nodeId: effStandbyId, ownerId },
+          { $set: { "failover.epoch": nextEpoch, "failover.writeFenced": true, "failover.fencedEpoch": nextEpoch, "failover.fencedServerConfirmed": true, "failover.fencedAt": new Date().toISOString() } }
+        );
       } else {
-        throw Object.assign(new Error("Active standby node is offline — cannot verify fresh data before failback (pass syncBackData:false to force)"), { statusCode: 503 });
+        const sbDoc = await Node.findOne({ nodeId: effStandbyId, ownerId }).lean().catch(() => null);
+        const sbFo = (sbDoc && sbDoc.failover) || {};
+        const sbFencedOk = Boolean(sbFo.writeFenced === true && sbFo.fencedServerConfirmed === true && Number(sbFo.fencedEpoch || 0) >= Math.max(1, Number(sbFo.epoch || 1)));
+        if (syncBackData !== false || !sbFencedOk) {
+          throw Object.assign(new Error("STANDBY_UNREACHABLE_UNFENCED: active standby " + effStandbyId + " is offline with no verified server-side fence proof — refusing unsafe failback"), { statusCode: 503, code: "STANDBY_UNREACHABLE_UNFENCED" });
+        }
       }
-      const res = await restoreSnapshotToTarget(logicalNodeId, logicalNodeId, ownerId, { strict: true, cleanTargetDb: true });
+    }
+
+    if (syncBackData !== false && effStandbyId) {
+      const cap = await captureNodeSnapshot(logicalNodeId, ownerId, { sourceNodeId: effStandbyId, sourceFenced: true, silent: true });
+      if (!cap || cap.skipped || cap.complete !== true || (cap.state !== "complete_verified_snapshot" && cap.state !== "verified_empty_snapshot")) {
+        throw Object.assign(new Error("Standby export was incomplete/skipped/inconsistent (state=" + (cap && (cap.state || cap.reason)) + ") — refusing unsafe failback"), { statusCode: 409, snapshotState: (cap && cap.state) || "incomplete_snapshot" });
+      }
+
+      const scopeSet = new Set([0]);
+      if (primary.dbMeta && typeof primary.dbMeta === "object") {
+        for (const k of Object.keys(primary.dbMeta)) { const idx = Number(k); if (Number.isInteger(idx) && idx >= 0) scopeSet.add(idx); }
+      }
+      const primRed = livePrimary.lastRedis || primary.lastRedisSummary || {};
+      if (Array.isArray(primRed.dbs)) {
+        for (const d of primRed.dbs) if (d.keys > 0 && d.db >= 0) scopeSet.add(d.db);
+      }
+
+      const res = await restoreSnapshotToTarget(logicalNodeId, logicalNodeId, ownerId, {
+        strict: true,
+        generationId: cap.generationId,
+        cleanTargetDb: true,
+        reconcileDbScope: Array.from(scopeSet).sort((a, b) => a - b),
+        epoch: nextEpoch,
+        allowWhenFenced: true
+      });
+      if (res.snapshotState === "missing_snapshot") {
+        throw Object.assign(new Error("No verified standby snapshot available for failback"), { statusCode: 409, snapshotState: "missing_snapshot" });
+      }
       syncedKeys = res.keysRestored;
       syncedDbs = res.dbsRestored;
     }
 
-    const nextEpoch = mergeFailoverConfig(primary.failover).epoch + 1;
-    setNodeFailoverRoute(logicalNodeId, null, ownerId);
-    hotCache.invalidateNode(logicalNodeId);
+    await sendToNode(logicalNodeId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    setAuthoritativeNodeEpoch(logicalNodeId, nextEpoch, false);
+
     await Node.updateOne(
       { nodeId: logicalNodeId, ownerId },
-      { $set: { "failover.activeTargetNodeId": null, "failover.epoch": nextEpoch, "failover.failbackPending": false, "failover.lastFailoverReason": "failback_completed" } }
+      { $set: { "failover.activeTargetNodeId": null, "failover.epoch": nextEpoch, "failover.writeFenced": false, "failover.fencedServerConfirmed": false, "failover.failbackPending": false, "failover.lastFailoverReason": "failback_completed" } }
     );
+    setNodeFailoverRoute(logicalNodeId, null, ownerId);
+    hotCache.invalidateNode(logicalNodeId);
 
     const out = { logicalNodeId, primaryNodeName: primary.nodeName, previousStandbyId: standbyId || null, epoch: nextEpoch, syncedDbs, syncedKeys, completedAt: new Date().toISOString() };
     recordAuditLog({
@@ -476,6 +859,7 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
     broadcastToOwner(ownerId, "failover_event", { ...out, mode: "failback" });
     return out;
   } finally {
+    stopLockRenew();
     await releaseDistributedLock(lockKey, holderId);
   }
 }
@@ -504,6 +888,7 @@ async function handleNodeOffline(record, reason) {
     const waitMs = fCfg.autoFailoverAfterSec * 1000;
     const timer = setTimeout(async () => {
       offlineFailoverTimers.delete(record.nodeId);
+      if (!primaryHubLease.isValid()) return;
       const liveNow = activeNodes.get(record.nodeId);
       if (liveNow && liveNow.healthy !== false && liveNow.redisHealthy !== false) return;
       try {
@@ -512,7 +897,7 @@ async function handleNodeOffline(record, reason) {
           ownerId: record.ownerId,
           reason: "auto_offline_failover (" + (reason || "disconnected") + ")",
           migrateTokensPermanently: false,
-          allowEmptyRestore: true,
+          forceUnsafeOverride: false,
           actor: "hub_auto_failover"
         });
       } catch (foErr) {
@@ -546,7 +931,11 @@ async function handleNodeOnline(record) {
   cancelOfflineFailover(record.nodeId);
   const route = getNodeFailoverRoute(record.nodeId);
   if (route && route.targetNodeId && route.targetNodeId !== record.nodeId) {
-    await Node.updateOne({ nodeId: record.nodeId }, { $set: { "failover.failbackPending": true } }).catch(() => {});
+    const docF = await Node.findOne({ nodeId: record.nodeId, ownerId: record.ownerId }).select("failover").lean().catch(() => null);
+    const curEp = mergeFailoverConfig(docF && docF.failover).epoch;
+    setAuthoritativeNodeEpoch(record.nodeId, curEp, true);
+    sendToNode(record.nodeId, record.ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: curEp, fenced: true }, 3000).catch(() => {});
+    await Node.updateOne({ nodeId: record.nodeId }, { $set: { "failover.failbackPending": true, "failover.writeFenced": true } }).catch(() => {});
     broadcastToOwner(record.ownerId, "failover_event", {
       mode: "failback_ready",
       logicalNodeId: record.nodeId,
@@ -610,15 +999,18 @@ async function initFailoverEngine() {
     onNodeTelemetry: handleNodeTelemetry
   });
 
-  const failedOver = await Node.find({ "failover.activeTargetNodeId": { $ne: null }, revoked: false }).lean().catch(() => []);
-  for (const n of failedOver) {
-    if (n.failover && n.failover.activeTargetNodeId) {
-      setNodeFailoverRoute(n.nodeId, n.failover.activeTargetNodeId, n.ownerId, n.failover.lastFailoverReason || "restored_route");
+  const allActive = await Node.find({ revoked: false }).select("nodeId ownerId failover").lean().catch(() => []);
+  for (const n of allActive) {
+    const fc = mergeFailoverConfig(n.failover);
+    setAuthoritativeNodeEpoch(n.nodeId, fc.epoch, fc.writeFenced || Boolean(fc.activeTargetNodeId));
+    if (fc.activeTargetNodeId) {
+      setNodeFailoverRoute(n.nodeId, fc.activeTargetNodeId, n.ownerId, fc.lastFailoverReason || "restored_route");
     }
   }
 
   if (!snapshotSchedulerTimer) {
     snapshotSchedulerTimer = setInterval(async () => {
+      if (!primaryHubLease.isValid()) return;
       const docsToMirror = await Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).lean().catch(() => []);
       for (const doc of docsToMirror) {
         try {
@@ -638,9 +1030,16 @@ async function initFailoverEngine() {
   }
 }
 
+function stopFailoverEngine() {
+  if (snapshotSchedulerTimer) { clearInterval(snapshotSchedulerTimer); snapshotSchedulerTimer = null; }
+  for (const [, t] of offlineFailoverTimers.entries()) clearTimeout(t);
+  offlineFailoverTimers.clear();
+}
+
 module.exports = {
   mergeFailoverConfig,
   acquireDistributedLock,
+  renewDistributedLock,
   releaseDistributedLock,
   selectBestStandbyNode,
   captureNodeSnapshot,
@@ -648,6 +1047,7 @@ module.exports = {
   migrateOrFailoverNode,
   failbackNode,
   initFailoverEngine,
+  stopFailoverEngine,
   registerEmergencyBackupHandler,
   registerGithubRunnerOfflineHandler
 };

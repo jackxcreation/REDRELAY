@@ -11,19 +11,22 @@ const { getThermalSnapshot, persistUsage, collectTelemetry } = require("./teleme
 const { RedisManager } = require("./redis-manager");
 const { HubUplink } = require("./uplink");
 
-ensureDirs();
 const IS_SUPERVISED = process.env.REDRELAY_SUPERVISED === "1";
-if (!IS_SUPERVISED) {
-  if (!acquireDaemonLock()) {
-    console.error("[Daemon] Another RedRelay daemon instance holds the lock. Exiting.");
-    process.exit(1);
+let cfg = null;
+let redisMgr = null;
+if (require.main === module) {
+  ensureDirs();
+  if (!IS_SUPERVISED) {
+    if (!acquireDaemonLock()) {
+      console.error("[Daemon] Another RedRelay daemon instance holds the lock. Exiting.");
+      process.exit(1);
+    }
+    fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 });
   }
-  fs.writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 });
+  try { execSync("termux-wake-lock", { stdio: "ignore", timeout: 2000 }); } catch {}
+  cfg = loadConfig();
+  redisMgr = new RedisManager(cfg);
 }
-try { execSync("termux-wake-lock", { stdio: "ignore", timeout: 2000 }); } catch {}
-
-let cfg = loadConfig();
-const redisMgr = new RedisManager(cfg);
 const startedAtIso = new Date().toISOString();
 let uplink = null, currentPowerMode = "performance", shuttingDown = false;
 let watchdogTimer = null, backupTimer = null;
@@ -117,9 +120,21 @@ process.on("uncaughtException", (err) => {
 });
 process.on("unhandledRejection", (err) => { console.error("[Daemon UnhandledRejection]", err); });
 
+async function verifyStartupRestoreRecovery(backupMgr) {
+  const rec = await backupMgr.recoverInterruptedRestore();
+  if (rec && rec.rollbackFailed === true) {
+    const msg = "RESTORE_RECOVERY_FAILED: interrupted backup restore rollback failed (" + (Array.isArray(rec.errors) ? rec.errors.join("; ") : "unknown") + ") — refusing to start Redis/Hub uplink until manual recovery";
+    writeAudit("[RESTORE_RECOVERY_FATAL] " + msg);
+    throw Object.assign(new Error(msg), { code: "RESTORE_RECOVERY_FAILED", rollbackFailed: true });
+  }
+  return rec;
+}
+
 async function main() {
   initAudit((line) => { if (uplink) uplink.pushAuditLine(line); });
   await initDeviceProfileAsync(false);
+  // v3.8 P1: Fail closed on interrupted restore rollback failure — NEVER start Redis/Hub uplink on corrupt recovery state!
+  await verifyStartupRestoreRecovery(redisMgr.backupMgr);
   await redisMgr.startServer();
   uplink = new HubUplink(cfg, redisMgr, () => saveRuntimeSnapshot());
   uplink.start();
@@ -151,4 +166,8 @@ async function main() {
   backupTimer.unref();
 }
 
-main().catch((err) => { console.error("[Daemon Boot Fatal]", err && err.message ? err.message : err); shutdown(1, "boot_fatal"); });
+if (require.main === module) {
+  main().catch((err) => { console.error("[Daemon Boot Fatal]", err && err.message ? err.message : err); shutdown(1, "boot_fatal"); });
+}
+
+module.exports = { verifyStartupRestoreRecovery };

@@ -13,6 +13,7 @@ export interface RedRelayClientOptions {
   consistency?: "strong" | "fast";
   retryReads?: boolean;
   autoPipeline?: boolean;
+  allowInsecure?: boolean;
   pingIntervalMs?: number;
 }
 export interface ParsedRedRelayUri {
@@ -23,6 +24,7 @@ export interface ParsedRedRelayUri {
   app?: string;
   consistency?: "strong" | "fast";
   autoPipeline?: boolean;
+  allowInsecure?: boolean;
   timeoutMs?: number;
 }
 export interface ExecOptions {
@@ -31,6 +33,7 @@ export interface ExecOptions {
   correlationId?: string;
   consistency?: "strong" | "fast";
   idempotencyKey?: string;
+  retryIdempotentWrites?: boolean;
 }
 export function parseRedRelayUri(rawUri: string): ParsedRedRelayUri;
 export function buildRedRelayUri(opts: { baseUrl?: string; token: string; db?: number; nodeId?: string; app?: string; consistency?: "strong" | "fast" }): string;
@@ -52,10 +55,10 @@ export class RedRelayClient {
   del(...keys: string[]): Promise<number>;
   mget(...keys: string[]): Promise<(string | null)[]>;
   mset(obj: Record<string, string | number>): Promise<string>;
-  expire(key: string, seconds: number): Promise<number>;
-  ttl(key: string): Promise<number>;
-  incr(key: string): Promise<number>;
-  decr(key: string): Promise<number>;
+  expire(key: string, seconds: number, opts?: ExecOptions): Promise<number>;
+  ttl(key: string, opts?: ExecOptions): Promise<number>;
+  incr(key: string, opts?: ExecOptions): Promise<number>;
+  decr(key: string, opts?: ExecOptions): Promise<number>;
   exists(...keys: string[]): Promise<number>;
 }
 export class RedRelayIORedis {

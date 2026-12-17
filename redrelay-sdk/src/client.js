@@ -84,7 +84,7 @@ class RedRelayClient {
     this.metrics = {
       connect_ms: null, cold_start_ms: null, totalRequests: 0, successCount: 0, errorCount: 0,
       timeoutCount: 0, disconnectedCount: 0, backpressureCount: 0, cancelledCount: 0,
-      retriedReads: 0, fastCacheHits: 0, reconnectCount: 0, samples: []
+      retriedReads: 0, retriedWrites: 0, fastCacheHits: 0, reconnectCount: 0, samples: []
     };
   }
 
@@ -172,23 +172,48 @@ class RedRelayClient {
             timings: fullTimings
           });
         } else {
+          const errStr = String(msg.error || "RedRelay error");
+          const isStaleEpoch = /STALE_EPOCH/i.test(errStr);
+          const isFenced = /NODE_FENCED/i.test(errStr);
           const failureKind = msg.code === 504 ? "timeout" : msg.code === 429 ? "backpressure" : "error";
           this._recordSample({ ok: false, failureKind, opType: req.opType, timings: failureKind === "timeout" ? fullTimings : null });
-          req.reject(Object.assign(new Error(msg.error || "RedRelay error"), { statusCode: msg.code || 500, correlationId: req.correlationId }));
+          req.reject(Object.assign(new Error(errStr), {
+            statusCode: msg.code || 500,
+            correlationId: req.correlationId,
+            staleEpoch: isStaleEpoch,
+            fenced: isFenced,
+            ambiguousOutcome: msg.code === 504
+          }));
         }
       });
 
       ws.on("unexpected-response", (req, res) => {
         const sc = res && res.statusCode ? res.statusCode : 0;
         this.connectPromise = null;
+        let retryAfterMs = null;
+        if (sc === 429 && res && res.headers && res.headers["retry-after"]) {
+          const rawRa = String(res.headers["retry-after"]).trim();
+          const sec = Number(rawRa);
+          if (Number.isFinite(sec) && sec > 0) retryAfterMs = Math.min(60000, Math.max(1000, sec * 1000));
+          else {
+            const parsedTs = Date.parse(rawRa);
+            if (Number.isFinite(parsedTs)) retryAfterMs = Math.min(60000, Math.max(1000, parsedTs - Date.now()));
+          }
+        }
         if (sc === 401 || sc === 403) {
           this._fatalAuthError = true;
           clearTimeout(this.reconnectTimer);
         } else {
-          if (sc === 429) this.reconnectDelayMs = Math.max(this.reconnectDelayMs, 15000);
-          if (!this.closed && !this._fatalAuthError) this._scheduleReconnect();
+          if (retryAfterMs !== null) this.reconnectDelayMs = retryAfterMs;
+          else if (sc === 429) this.reconnectDelayMs = Math.max(this.reconnectDelayMs, 15000);
+          if (!this.closed && !this._fatalAuthError) this._scheduleReconnect(retryAfterMs !== null ? retryAfterMs : (sc === 429 ? this.reconnectDelayMs : null));
         }
-        const err = Object.assign(new Error("RedRelay handshake rejected (HTTP " + sc + ")"), { statusCode: sc, transient: sc !== 401 && sc !== 403 });
+        try { if (res && typeof res.resume === "function") res.resume(); } catch {}
+        const err = Object.assign(new Error("RedRelay handshake rejected (HTTP " + sc + ")"), {
+          statusCode: sc,
+          retryAfterMs,
+          transient: sc !== 401 && sc !== 403
+        });
         if (!settled) { settled = true; reject(err); }
       });
 
@@ -203,10 +228,15 @@ class RedRelayClient {
     return this.connectPromise;
   }
 
-  _scheduleReconnect() {
+  _scheduleReconnect(explicitDelayMs) {
     clearTimeout(this.reconnectTimer);
-    const delay = this.reconnectDelayMs + Math.floor(Math.random() * 200);
-    this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10000);
+    const baseDelay = (typeof explicitDelayMs === "number" && explicitDelayMs > 0) ? explicitDelayMs : this.reconnectDelayMs;
+    const delay = baseDelay + Math.floor(Math.random() * 200);
+    if (typeof explicitDelayMs === "number" && explicitDelayMs > 0) {
+      this.reconnectDelayMs = explicitDelayMs;
+    } else {
+      this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 10000);
+    }
     this.reconnectTimer = setTimeout(() => { if (!this.closed) { this.metrics.reconnectCount++; this.connect().catch(() => {}); } }, delay);
     this.reconnectTimer.unref();
   }
@@ -273,14 +303,15 @@ class RedRelayClient {
   }
 
   _normalizeExecOpts(t, d) {
-    if (typeof t === "number") return { timeoutMs: t, signal: null, correlationId: null, consistency: this.consistency, idempotencyKey: null };
+    if (typeof t === "number") return { timeoutMs: t, signal: null, correlationId: null, consistency: this.consistency, idempotencyKey: null, retryIdempotentWrites: false };
     const o = t || {};
     return {
       timeoutMs: Number(o.timeoutMs || d || this.defaultTimeoutMs),
       signal: o.signal || null,
       correlationId: o.correlationId || null,
       consistency: o.consistency || this.consistency,
-      idempotencyKey: o.idempotencyKey || null
+      idempotencyKey: o.idempotencyKey || null,
+      retryIdempotentWrites: Boolean(o.retryIdempotentWrites)
     };
   }
 
@@ -319,9 +350,10 @@ class RedRelayClient {
         const p = this.pending.get(id); if (!p) return;
         this.pending.delete(id);
         if (p.signal && p.onAbort) try { p.signal.removeEventListener("abort", p.onAbort); } catch {}
+        // Best-effort cancel_req only (NOT transaction rollback — write may already have committed on Redis!)
         sendCancel();
         this._recordSample({ ok: false, failureKind: "timeout", opType, timings: { sdk_serialize_ms: serializeMs, e2e_rtt_ms: Number((performance.now() - t0).toFixed(2)), hub_processing_ms: null, hub_agent_rtt_ms: null, agent_queue_wait_ms: null, agent_processing_ms: null, redis_ms: null } });
-        reject(Object.assign(new Error("RedRelay request timed out after " + opts.timeoutMs + "ms"), { statusCode: 504, correlationId }));
+        reject(Object.assign(new Error("RedRelay request timed out after " + opts.timeoutMs + "ms"), { statusCode: 504, correlationId, ambiguousOutcome: true }));
       }, opts.timeoutMs);
 
       const entry = { resolve, reject, timer, t0, serializeMs, opType, correlationId, signal: opts.signal, onAbort: null };
@@ -399,9 +431,12 @@ class RedRelayClient {
     try {
       return await this._sendFrame({ cmd: cmdArray }, opts);
     } catch (err) {
-      // Safe 1-time automatic retry ONLY for strictly read-only commands on transient socket drop!
-      if (this.retryReads && err && err.transient && SAFE_RETRY_READ_CMDS.has(cmdUpper) && !this.closed) {
-        this.metrics.retriedReads++;
+      const isNonRetryableErr = Boolean(!err || err.staleEpoch || err.fenced || err.ambiguousOutcome || err.statusCode === 429 || err.statusCode === 409);
+      const canRetryRead = Boolean(this.retryReads && !isNonRetryableErr && err.transient && SAFE_RETRY_READ_CMDS.has(cmdUpper));
+      const canRetryIdempotentWrite = Boolean(opts.idempotencyKey && opts.retryIdempotentWrites && !isNonRetryableErr && err.transient);
+      if ((canRetryRead || canRetryIdempotentWrite) && !this.closed) {
+        if (canRetryRead) this.metrics.retriedReads++;
+        else this.metrics.retriedWrites++;
         await this.connect().catch(() => {});
         return this._sendFrame({ cmd: cmdArray }, opts);
       }
@@ -418,10 +453,10 @@ class RedRelayClient {
   async del(...keys) { return (await this.cmd(["DEL", ...keys.map(String)])).result; }
   async mget(...keys) { return (await this.cmd(["MGET", ...keys.map(String)])).result; }
   async mset(obj) { const flat = ["MSET"]; for (const [k, v] of Object.entries(obj)) flat.push(String(k), String(v)); return (await this.cmd(flat)).result; }
-  async expire(key, seconds) { return (await this.cmd(["EXPIRE", String(key), String(seconds)])).result; }
-  async ttl(key) { return (await this.cmd(["TTL", String(key)])).result; }
-  async incr(key) { return (await this.cmd(["INCR", String(key)])).result; }
-  async decr(key) { return (await this.cmd(["DECR", String(key)])).result; }
+  async expire(key, seconds, opts) { return (await this.cmd(["EXPIRE", String(key), String(seconds)], opts)).result; }
+  async ttl(key, opts) { return (await this.cmd(["TTL", String(key)], opts)).result; }
+  async incr(key, opts) { return (await this.cmd(["INCR", String(key)], opts)).result; }
+  async decr(key, opts) { return (await this.cmd(["DECR", String(key)], opts)).result; }
   async exists(...keys) { return (await this.cmd(["EXISTS", ...keys.map(String)])).result; }
 }
 

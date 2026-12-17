@@ -3,13 +3,18 @@ services:
     name: redrelay
     runtime: node
     region: singapore
-    plan: free
+    plan: starter
+    numInstances: 1
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /health/live
+    healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
         value: production
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
       - key: COOKIE_SECURE
         value: "true"
       - key: HUB_ENCRYPTION_KEY_ID
@@ -18,8 +23,12 @@ services:
         generateValue: true
       - key: HUB_TOKEN_PEPPER
         generateValue: true
+      - key: HUB_WEBHOOK_SIGNING_KEY
+        generateValue: true
       - key: METRICS_TOKEN
         generateValue: true
+      - key: REDRELAY_AGENT_NPM_VERSION
+        value: 3.2.1
       - key: PUBLIC_BASE_URL
         value: https://redrelay.onrender.com
       - key: ALLOWED_ORIGINS

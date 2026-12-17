@@ -52,15 +52,22 @@ test("BUG-003 & BUG-010: Bridge enforces ownerId index, atomic INCR/SET NX, WRON
   );
 
   const importedKeys = new Map();
+  const appliedOpIds = new Set();
   let phase1Started = false;
   const mockSender = async (_tid, _oid, msg) => {
-    if (msg.op === "db_import") {
+    if (msg.op === "bridge_replay_op") {
+      const { opId, cmd } = msg.payload || {};
       if (!phase1Started) {
         phase1Started = true;
         await handleBridgeCommand(nid, oid, { type: "redis_cmd", db: 0, cmd: ["SET", "mid_flush_key", "must_not_lose"], role: "readwrite" });
       }
-      for (const r of msg.payload.records) importedKeys.set(r.key, r.value);
-      return { imported: msg.payload.records.length, failedCount: 0 };
+      if (appliedOpIds.has(opId)) return { opId, applied: true, duplicateSkipped: true };
+      appliedOpIds.add(opId);
+      const cu = String((cmd && cmd[0]) || "").toUpperCase();
+      if (cu === "INCR") importedKeys.set(cmd[1], String(Number(importedKeys.get(cmd[1]) || 0) + 1));
+      else if (cu === "SET") importedKeys.set(cmd[1], String(cmd[2] ?? ""));
+      else if (cu === "HSET") importedKeys.set(cmd[1], String(cmd[3] ?? ""));
+      return { opId, applied: true, duplicateSkipped: false };
     }
     return { removed: 0 };
   };
