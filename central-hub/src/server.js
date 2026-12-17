@@ -6,7 +6,7 @@ const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun } = require("./models");
+const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun, HubInstanceLease, IdempotencyRecord } = require("./models");
 const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
   sha256, hmacTokenHash, getCandidateTokenHashes, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
@@ -16,15 +16,17 @@ const {
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig } = require("./alerts");
-const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine } = require("./failover");
-const { attachGithubRoutes, initGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
+const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
+const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
+const { rehydrateBridgesOnStartup, hasDegradedBridges } = require("./bridge-buffer");
+const { primaryHubLease } = require("./hub-lease");
 const {
   activeNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -35,6 +37,14 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const HUB_VERSION = "3.0.0";
 
 let isShuttingDown = false;
+let activationInProgress = false;
+const hubReadiness = {
+  primaryActivated: false,
+  bridgeRehydrated: false,
+  failoverInitialized: false,
+  githubInitialized: false,
+  lastActivationError: null
+};
 
 const app = express();
 app.set("trust proxy", 1);
@@ -45,7 +55,7 @@ app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'");
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'");
   if (req.secure || req.headers["x-forwarded-proto"] === "https") {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
@@ -72,7 +82,7 @@ function hitRateLimit(bucketKey, maxHits, windowMs) {
   e.count++; return e.count > maxHits;
 }
 
-const idempotencyMgr = new IdempotencyManager(30000);
+const idempotencyMgr = new IdempotencyManager(30000, 10000, { Model: IdempotencyRecord });
 setInterval(() => {
   idempotencyMgr.cleanup();
   const now = Date.now();
@@ -154,10 +164,24 @@ app.get("/health/live", (req, res) => {
 
 app.get("/health/ready", (req, res) => {
   const dbReady = mongoose.connection.readyState === 1;
-  const ready = dbReady && !isShuttingDown;
+  const leaseStatus = primaryHubLease.getStatus();
+  const bootReady = isRelayBootReady();
+  const bridgeDegraded = hasDegradedBridges();
+  const depsOk = Boolean(hubReadiness.primaryActivated && hubReadiness.bridgeRehydrated && hubReadiness.failoverInitialized && hubReadiness.githubInitialized);
+  const ready = dbReady && !isShuttingDown && leaseStatus.valid && bootReady && !bridgeDegraded && depsOk;
+  const status = ready
+    ? "ready"
+    : (isShuttingDown ? "shutting_down" : (!dbReady ? "degraded_db_unavailable" : (!leaseStatus.valid ? "degraded_lease_unavailable" : (bridgeDegraded ? "degraded_bridge_storage" : (!depsOk ? "degraded_activation_incomplete" : "booting")))));
   res.status(ready ? 200 : 503).json({
-    ok: ready, ready, status: ready ? "ready" : (isShuttingDown ? "shutting_down" : "degraded_db_unavailable"),
-    dependencies: { mongodb: dbReady ? "connected" : "disconnected" },
+    ok: ready, ready, status,
+    dependencies: {
+      mongodb: dbReady ? "connected" : "disconnected",
+      leaseHeld: leaseStatus.valid,
+      leaseEpoch: leaseStatus.leaseEpoch,
+      bootReady,
+      bridgeDegraded,
+      ...hubReadiness
+    },
     onlineNodes: activeNodes.size, deploymentModel: "single-instance-ws-router"
   });
 });
@@ -465,10 +489,21 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
         scopedCred.pendingSecretHash = null; scopedCred.pendingSecretHint = "";
         scopedCred.generation = (scopedCred.generation || 1) + 1; scopedCred.status = "active";
       }
-      if (!scopedCred.allowedServiceId) scopedCred.allowedServiceId = serviceId;
-      scopedCred.lastUsedAt = new Date();
-      if (provider === "github") scopedCred.status = "revoked";
-      await scopedCred.save();
+      if (provider === "github") {
+        const redeemed = await CloudCredential.findOneAndUpdate(
+          { _id: scopedCred._id, status: { $in: ["active", "rotating"] } },
+          { $set: { status: "revoked", allowedServiceId: scopedCred.allowedServiceId || serviceId, lastUsedAt: new Date() } },
+          { new: true }
+        );
+        if (!redeemed) {
+          return res.status(401).json({ ok: false, error: "Single-use GitHub bootstrap credential already redeemed" });
+        }
+        scopedCred = redeemed;
+      } else {
+        if (!scopedCred.allowedServiceId) scopedCred.allowedServiceId = serviceId;
+        scopedCred.lastUsedAt = new Date();
+        await scopedCred.save();
+      }
       user = await User.findById(scopedCred.ownerId).lean();
     } else {
       user = await User.findOne({ cloudBootstrapKeyHash: { $in: candidates } }).lean();
@@ -1243,6 +1278,8 @@ app.post("/api/nodes/:nodeId/failover/switch", requireAuth, loadOwnedNode, async
       ownerId: req.user._id,
       reason: String(req.body.reason || "manual_switch").slice(0, 80),
       migrateTokensPermanently: Boolean(req.body.migrateTokensPermanently),
+      forceUnsafeOverride: Boolean(req.body.forceUnsafeOverride),
+      confirmOverride: req.body.confirmOverride ? String(req.body.confirmOverride) : "",
       actor: req.user.username,
       ip: extractClientIp(req)
     });
@@ -1467,6 +1504,7 @@ async function gracefulShutdown(sig) {
   console.log("[Hub] Received " + sig + " — draining connections...");
   server.close(() => {});
   await gracefulShutdownRelay();
+  await primaryHubLease.release().catch(() => {});
   await mongoose.disconnect().catch(() => {});
   process.exit(0);
 }
@@ -1488,10 +1526,79 @@ async function start() {
   assertEncryptionConfig();
   if (Number(process.env.WEB_CONCURRENCY || 1) > 1) console.warn("[WARN] Central Hub uses process-local WS routing; deploy 1 instance.");
   if (!MONGODB_URI) { console.error("[FATAL] MONGODB_URI required!"); process.exit(1); }
-  mongoose.connection.on("disconnected", () => console.warn("[Hub] MongoDB disconnected — /health/ready returning 503."));
-  mongoose.connection.on("reconnected", () => console.log("[Hub] MongoDB reconnected."));
+  const resetReadiness = (errMsg) => {
+    hubReadiness.primaryActivated = false;
+    hubReadiness.bridgeRehydrated = false;
+    hubReadiness.failoverInitialized = false;
+    hubReadiness.githubInitialized = false;
+    hubReadiness.lastActivationError = errMsg || null;
+  };
 
-  // Bind HTTP port immediately so Render health check (/health/live) passes cleanly without stalling deploy!
+  const activateAsPrimaryHub = async () => {
+    if (activationInProgress) return;
+    activationInProgress = true;
+    resetReadiness(null);
+    setRelayBootReady(false);
+    try {
+      await Node.updateMany({ status: "online" }, { $set: { status: "offline" } }).catch(() => {});
+      const renderNodes = await Node.find({ runtimeType: "render", revoked: false }).lean().catch(() => []);
+      for (const rn of renderNodes) {
+        if (rn.cloudMeta && rn.cloudMeta.keepAliveUrl) {
+          validateRenderKeepAliveUrl(rn.cloudMeta.keepAliveUrl).then((u) => { if (u) registerCloudKeepAlive(rn.nodeId, rn.ownerId, u, "render"); }).catch(() => {});
+        }
+      }
+      // Fail-closed: NEVER swallow rehydrateBridgesOnStartup() errors and report ready!
+      await rehydrateBridgesOnStartup(async (ownerId) => {
+        const u = await User.findById(ownerId).select("githubIntegration.bridgeMongoUriEnc").lean().catch(() => null);
+        return (u && u.githubIntegration && u.githubIntegration.bridgeMongoUriEnc) || null;
+      });
+      hubReadiness.bridgeRehydrated = true;
+      await initFailoverEngine();
+      hubReadiness.failoverInitialized = true;
+      await initGithubOrchestrator();
+      hubReadiness.githubInitialized = true;
+      hubReadiness.primaryActivated = true;
+      setRelayBootReady(true);
+      console.log("[Hub] Activated as authoritative Primary Hub (leaseEpoch=" + primaryHubLease.leaseEpoch + ").");
+    } catch (actErr) {
+      resetReadiness(actErr && actErr.message ? actErr.message : String(actErr));
+      setRelayBootReady(false);
+      stopFailoverEngine();
+      stopGithubOrchestrator();
+      stopCloudPingLoop();
+      throw actErr;
+    } finally {
+      activationInProgress = false;
+    }
+  };
+
+  primaryHubLease.onLeaseLost = (reason) => {
+    console.error("[Hub FAIL-STOP] Lost primary_hub lease (" + reason + ") — stopping background loops & closing active uplinks!");
+    resetReadiness(reason);
+    setRelayBootReady(false);
+    stopFailoverEngine();
+    stopGithubOrchestrator();
+    stopCloudPingLoop();
+    for (const [nid] of activeNodes.entries()) {
+      disconnectNode(nid, 1001, "Hub lease lost");
+    }
+    if (!isShuttingDown && mongoose.connection.readyState === 1) {
+      primaryHubLease.startAcquireRetryLoop(activateAsPrimaryHub, 3000);
+    }
+  };
+
+  mongoose.connection.on("disconnected", () => {
+    console.warn("[Hub] MongoDB disconnected — revoking local lease & returning 503.");
+    primaryHubLease.handleMongoDisconnect();
+    setRelayBootReady(false);
+  });
+  mongoose.connection.on("reconnected", () => {
+    console.log("[Hub] MongoDB reconnected — scheduling primary_hub lease reacquisition...");
+    if (!isShuttingDown && !primaryHubLease.isValid()) {
+      primaryHubLease.startAcquireRetryLoop(activateAsPrimaryHub, 2000);
+    }
+  });
+
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(PORT, "0.0.0.0", () => {
@@ -1503,17 +1610,22 @@ async function start() {
 
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   console.log("[Hub] MongoDB Atlas connected.");
-  await Node.updateMany({ status: "online" }, { $set: { status: "offline" } }).catch(() => {});
-  const renderNodes = await Node.find({ runtimeType: "render", revoked: false }).lean().catch(() => []);
-  for (const rn of renderNodes) {
-    if (rn.cloudMeta && rn.cloudMeta.keepAliveUrl) {
-      validateRenderKeepAliveUrl(rn.cloudMeta.keepAliveUrl).then((u) => { if (u) registerCloudKeepAlive(rn.nodeId, rn.ownerId, u, "render"); }).catch(() => {});
+
+  const leaseRes = await primaryHubLease.acquire();
+  if (!leaseRes.acquired) {
+    console.warn("[WARN] Failed to acquire primary_hub lease (" + leaseRes.reason + ") — keeping 503 standby & retrying every 3s.");
+    primaryHubLease.startAcquireRetryLoop(activateAsPrimaryHub, 3000);
+  } else {
+    primaryHubLease.startRenewalLoop();
+    try {
+      await activateAsPrimaryHub();
+    } catch (bootActErr) {
+      console.error("[WARN] Primary activation failed (" + bootActErr.message + ") — releasing lease & retrying every 3s.");
+      await primaryHubLease.release().catch(() => {});
+      primaryHubLease.startAcquireRetryLoop(activateAsPrimaryHub, 3000);
     }
   }
-  await initFailoverEngine();
-  await initGithubOrchestrator();
-  setRelayBootReady(true);
-  console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " fully READY on port " + PORT);
+  console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " boot complete (leaseHeld=" + leaseRes.acquired + ", leaseEpoch=" + leaseRes.leaseEpoch + ") on port " + PORT);
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });

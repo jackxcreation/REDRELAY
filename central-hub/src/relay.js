@@ -8,6 +8,7 @@ const { IdempotencyManager } = require("./utils/idempotency");
 const { HubHotCache } = require("./utils/hot-cache");
 const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, mergeAlertConfig } = require("./alerts");
 const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
+const { primaryHubLease } = require("./hub-lease");
 
 const MAX_PENDING_PER_NODE = 256;
 const FAST_LANE_RESERVE = 32;
@@ -16,6 +17,17 @@ const MAX_PENDING_BYTES_PER_NODE = 8 * 1024 * 1024;
 const MAX_GLOBAL_PENDING_BYTES = 32 * 1024 * 1024;
 let globalPendingBytes = 0;
 const nodeFailoverRoutes = new Map();
+const nodeEpochMap = new Map();
+function setAuthoritativeNodeEpoch(nodeId, epoch, writeFenced) {
+  if (!nodeId) return;
+  const cur = nodeEpochMap.get(nodeId) || { epoch: 1, writeFenced: false };
+  const nextEp = Math.max(cur.epoch, Math.max(1, Number(epoch || cur.epoch)));
+  const nextFenced = typeof writeFenced === "boolean" ? writeFenced : cur.writeFenced;
+  nodeEpochMap.set(nodeId, { epoch: nextEp, writeFenced: nextFenced });
+}
+function getAuthoritativeNodeEpoch(nodeId) {
+  return nodeEpochMap.get(nodeId) || { epoch: 1, writeFenced: false };
+}
 const relayLifecycleHooks = { onNodeOnline: null, onNodeOffline: null, onNodeTelemetry: null, onRotationImminent: null, onBridgeCommand: null, onGithubNodeOnline: null };
 const AUTH_CACHE_TTL_MS = 60000;
 const AUTH_REFRESH_AHEAD_MS = 45000;
@@ -285,6 +297,12 @@ function checkCommandRangeSafety(cmdArr) {
   const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","PUBLISH","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER"]);
   if (GATEWAY_BLOCKED.has(cu)) {
     return { ok: false, error: "Command '" + cu + "' is blocked on gateway for multi-tenant & stability safety" };
+  }
+  const touchedKeys = extractCommandKeys(cmdArr);
+  for (const tk of touchedKeys) {
+    if (tk.startsWith("__rr_bop:") || tk.startsWith("__rr_internal:")) {
+      return { ok: false, error: "Key prefix '__rr_bop:' / '__rr_internal:' is reserved for RedRelay internal durability metadata" };
+    }
   }
   if (cu === "SORT" || cu === "SORT_RO") {
     for (let i = 2; i < cmdArr.length; i++) {
@@ -773,6 +791,7 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
 
   const directOnly = Boolean(messageObj && messageObj._directNode);
   return new Promise((resolve, reject) => {
+    try { primaryHubLease.assertValid("sendToNode"); } catch (leaseErr) { return reject(leaseErr); }
     const rec = getActiveNodeForOwner(nodeId, ownerId, directOnly);
     if (!rec) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
@@ -796,7 +815,9 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
     if (typeof onReqId === "function") onReqId(reqId);
     const effectiveTimeout = Number(timeoutMs || 5000);
     const cleanMsg = Object.assign({}, messageObj); delete cleanMsg._directNode;
-    const encodedFrame = JSON.stringify({ ...cleanMsg, reqId, correlationId, timeoutMs: effectiveTimeout });
+    const epInfo = getAuthoritativeNodeEpoch(directOnly ? nodeId : resolveEffectiveNodeId(nodeId, ownerId));
+    const attachedEpoch = cleanMsg.epoch !== undefined ? cleanMsg.epoch : epInfo.epoch;
+    const encodedFrame = JSON.stringify({ ...cleanMsg, epoch: attachedEpoch, reqId, correlationId, timeoutMs: effectiveTimeout });
     const payloadBytes = Buffer.byteLength(encodedFrame, "utf8");
     if ((rec.pendingBytes || 0) + payloadBytes > MAX_PENDING_BYTES_PER_NODE || globalPendingBytes + payloadBytes > MAX_GLOBAL_PENDING_BYTES) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "backpressure", opType });
@@ -969,10 +990,13 @@ async function pingRenderNodeNow(nodeId, expectedOwnerId) {
   return { ok, statusCode, latencyMs, pingCount: entry.state.pingCount, lastPingAt: nowIso, nextPingAt: entry.state.nextPingAt, pong, error: errMsg };
 }
 
+function stopCloudPingLoop() {
+  if (cloudPingLoopTimer) { clearInterval(cloudPingLoopTimer); cloudPingLoopTimer = null; }
+}
 function ensureCloudPingLoop() {
   if (cloudPingLoopTimer) return;
   cloudPingLoopTimer = setInterval(() => {
-    if (shutdownInProgress) return;
+    if (shutdownInProgress || !primaryHubLease.isValid()) return;
     for (const [nodeId] of cloudPingRegistry.entries()) {
       pingRenderNodeNow(nodeId).catch(() => {});
     }
@@ -1000,6 +1024,7 @@ function unregisterCloudKeepAlive(nodeId) {
 let shutdownInProgress = false;
 let relayBootReady = true;
 function setRelayBootReady(ready) { relayBootReady = Boolean(ready); }
+function isRelayBootReady() { return relayBootReady; }
 async function gracefulShutdownRelay() {
   if (cloudPingLoopTimer) { clearInterval(cloudPingLoopTimer); cloudPingLoopTimer = null; }
   shutdownInProgress = true;
@@ -1426,5 +1451,5 @@ module.exports = {
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch
 };

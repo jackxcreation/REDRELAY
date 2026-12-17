@@ -1,0 +1,75 @@
+name: RedRelay Live Integration Gate (Redis 7 + MongoDB 7)
+
+on:
+  push:
+    branches: ["main", "release/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' | grep 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Redis 7 and enforce major version 7
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server
+          REDIS_VER=$(redis-server --version)
+          echo "Installed: $REDIS_VER"
+          echo "$REDIS_VER" | grep -Eq "v=7\." || { echo "FATAL: Expected Redis major version 7, got: $REDIS_VER"; exit 1; }
+
+      - name: Install dependencies (central-hub, redrelay, redrelay-sdk)
+        run: |
+          npm --prefix central-hub ci || npm --prefix central-hub install
+          npm --prefix redrelay ci || npm --prefix redrelay install
+          npm --prefix redrelay-sdk ci || npm --prefix redrelay-sdk install
+
+      - name: Run Central Hub full + LIVE MongoDB 7 persistence & recovery integration tests
+        env:
+          RUN_LIVE_MONGO_TESTS: "1"
+          MONGODB_URI: "mongodb://127.0.0.1:27017/redrelay_ci_test"
+          HUB_ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          HUB_TOKEN_PEPPER: "ci_pepper_0123456789abcdef0123456789abcdef"
+        run: npm --prefix central-hub test
+
+      - name: Run RedRelay full + LIVE Redis 7 ACL fencing, restart & Lua dedup tests
+        env:
+          RUN_LIVE_REDIS_TESTS: "1"
+        run: npm --prefix redrelay test
+
+      - name: Run RedRelay SDK full test suite
+        run: npm --prefix redrelay-sdk test
+
+      - name: Real tarball packaging & isolated consumer smoke test
+        run: |
+          (cd redrelay && npm pack)
+          (cd redrelay-sdk && npm pack)
+          TMP_DIR=$(mktemp -d)
+          cd "$TMP_DIR"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/redrelay/redrelay-*.tgz "$GITHUB_WORKSPACE"/redrelay-sdk/redrelay-sdk-*.tgz
+          node -e "const r=require('redrelay'); const s=require('redrelay-sdk'); const c=new s.RedRelayClient({url:'https://redrelay.onrender.com',token:'jrt_ci_smoke_123456',db:0}); c.close(); console.log('CI SMOKE OK:', Object.keys(r).length, Object.keys(s).length);"
+          rm -rf "$TMP_DIR"

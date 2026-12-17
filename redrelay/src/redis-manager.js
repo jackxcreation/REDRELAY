@@ -24,11 +24,16 @@ const DEFAULT_EXPORT_MAX_KEY_BYTES = 256 * 1024;
 const DEFAULT_EXPORT_MAX_TOTAL_BYTES = 2 * 1024 * 1024;
 
 class RedisManager {
-  constructor(cfg, customClientFactory) {
+  constructor(cfg, customClientFactory, customAdminClientFactory) {
     this.cfg = cfg;
     this.proc = null;
     this.clients = new Map();
+    this.adminClients = new Map();
+    this.aclUserActive = false;
+    this.fencingDegraded = false;
+    this.activeSnapshotExports = 0;
     this.customClientFactory = typeof customClientFactory === "function" ? customClientFactory : null;
+    this.customAdminClientFactory = typeof customAdminClientFactory === "function" ? customAdminClientFactory : null;
     this.backupMgr = new BackupManager(cfg, this);
     this.commandFreq = new Map();
     this.stats = { totalCommands: 0, pipelines: 0, writes: 0, reads: 0, deletes: 0, errors: 0, totalRedisMs: 0 };
@@ -40,11 +45,316 @@ class RedisManager {
   }
 
   validateDb(db) {
+    const maxDb = Number(this.cfg && this.cfg.configuredDbCount ? this.cfg.configuredDbCount : 32) - 1;
     const dbNum = Number(db === undefined || db === null ? 0 : db);
-    if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > 31) {
-      throw Object.assign(new Error("DB must be an integer between 0 and 31"), { statusCode: 400 });
+    if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > Math.max(31, maxDb)) {
+      throw Object.assign(new Error("DB must be an integer between 0 and " + Math.max(31, maxDb)), { statusCode: 400 });
     }
     return dbNum;
+  }
+
+  getFencingState() {
+    const epoch = Number.isInteger(this.cfg && this.cfg.fencingEpoch) && this.cfg.fencingEpoch >= 1 ? this.cfg.fencingEpoch : 1;
+    const writeFenced = Boolean(this.cfg && this.cfg.writeFenced);
+    return { epoch, writeFenced };
+  }
+
+  persistFencingConfig() {
+    if (typeof this.cfg._saveConfigFn === "function") {
+      this.cfg._saveConfigFn(this.cfg);
+      return;
+    }
+    if (this.customClientFactory && !this.cfg._forceSaveConfig) return;
+    saveConfig(this.cfg);
+  }
+
+  _ensureAclPasswords() {
+    let dirty = false;
+    if (!this.cfg.agentAclPassword) { this.cfg.agentAclPassword = crypto.randomBytes(24).toString("hex"); dirty = true; }
+    if (!this.cfg.runtimeAclPassword) { this.cfg.runtimeAclPassword = crypto.randomBytes(24).toString("hex"); dirty = true; }
+    if (dirty) { try { this.persistFencingConfig(); } catch {} }
+  }
+
+  _extractAclCommandsStr(aclGetUserRes) {
+    if (!aclGetUserRes) return "";
+    if (Array.isArray(aclGetUserRes)) {
+      for (let i = 0; i < aclGetUserRes.length - 1; i += 2) {
+        if (String(aclGetUserRes[i]).toLowerCase() === "commands") return String(aclGetUserRes[i + 1] || "");
+      }
+    } else if (typeof aclGetUserRes === "object" && aclGetUserRes.commands !== undefined) {
+      return String(aclGetUserRes.commands);
+    }
+    return "";
+  }
+
+  _assertAclReadbackMatches(userLabel, aclGetUserRes, fenced) {
+    const cmds = this._extractAclCommandsStr(aclGetUserRes);
+    if (!cmds) {
+      throw Object.assign(new Error("REDIS_ACL_READBACK_FAILED: missing commands field for ACL user '" + userLabel + "'"), { statusCode: 500, code: "REDIS_ACL_READBACK_FAILED" });
+    }
+    if (fenced) {
+      const hasDenyWrite = /(^|\s)-@write(\s|$)/.test(cmds) || (!/(^|\s)\+@all(\s|$)/.test(cmds) && !/(^|\s)\+@write(\s|$)/.test(cmds));
+      if (!hasDenyWrite) {
+        throw Object.assign(new Error("REDIS_ACL_READBACK_FAILED: ACL user '" + userLabel + "' still allows writes when fenced (" + cmds + ")"), { statusCode: 500, code: "REDIS_ACL_READBACK_FAILED" });
+      }
+    } else {
+      const hasWrite = /(^|\s)(\+@all|\+@write)(\s|$)/.test(cmds) && !/(^|\s)-@write(\s|$)/.test(cmds);
+      if (!hasWrite) {
+        throw Object.assign(new Error("REDIS_ACL_READBACK_FAILED: ACL user '" + userLabel + "' write permission missing after unfence (" + cmds + ")"), { statusCode: 500, code: "REDIS_ACL_READBACK_FAILED" });
+      }
+    }
+  }
+
+  _resetPool(pool) {
+    for (const c of pool.values()) {
+      try { if (c && typeof c.disconnect === "function") c.disconnect(); } catch {}
+    }
+    pool.clear();
+  }
+
+  // v3.8 P0: Lockout-free Redis 6+ ACL provisioning:
+  // 1. If Redis is already running with `rr_admin` (agent restart), authenticate directly as `rr_admin` first.
+  // 2. Otherwise bootstrap `rr_admin` on the initial `default` connection, THEN switch to a fresh verified `rr_admin` connection (`ACL WHOAMI === "rr_admin"`).
+  // 3. ONLY via the verified `rr_admin` connection, restrict `rr_runtime` and `default` and read back `ACL GETUSER`!
+  async provisionAclUsers() {
+    this._ensureAclPasswords();
+    const fenced = Boolean(this.cfg && this.cfg.writeFenced);
+    const adminPw = String(this.cfg.agentAclPassword);
+    const runtimePw = String(this.cfg.runtimeAclPassword);
+    const defaultPw = String(this.cfg.redisPassword || "");
+    const isMock = Boolean(this.customClientFactory || this.customAdminClientFactory);
+
+    const prevAclActive = this.aclUserActive;
+    let adminConn = null;
+
+    try {
+      if (!isMock) {
+        // Attempt direct `rr_admin` auth first (covers agent restart while Redis remained running with restricted `default`!)
+        this.aclUserActive = true;
+        this._resetPool(this.adminClients);
+        const existingAdmin = this.getAdminClient(0);
+        let who = null;
+        try { who = await existingAdmin.call("ACL", "WHOAMI"); } catch {}
+        if (String(who || "") === "rr_admin") {
+          adminConn = existingAdmin;
+        } else {
+          // Fresh Redis instance: bootstrap `rr_admin` via initial `default` connection, then switch to fresh `rr_admin`!
+          this.aclUserActive = false;
+          this._resetPool(this.adminClients);
+          const bootConn = this.getAdminClient(0);
+          if (!bootConn || typeof bootConn.call !== "function") {
+            throw Object.assign(new Error("REDIS_ACL_PROVISION_FAILED: Redis bootstrap client unavailable"), { statusCode: 500, code: "REDIS_ACL_PROVISION_FAILED" });
+          }
+          await bootConn.call("ACL", "SETUSER", "rr_admin", "reset", "on", ">" + adminPw, "~*", "&*", "+@all");
+          this.aclUserActive = true;
+          this._resetPool(this.adminClients);
+          adminConn = this.getAdminClient(0);
+          const verifiedWho = await adminConn.call("ACL", "WHOAMI");
+          if (String(verifiedWho || "") !== "rr_admin") {
+            throw Object.assign(new Error("REDIS_ACL_PROVISION_FAILED: expected rr_admin identity, got " + String(verifiedWho)), { statusCode: 500, code: "REDIS_ACL_PROVISION_FAILED" });
+          }
+        }
+      } else {
+        // Injectable mock factories: create rr_admin on initial client, switch aclUserActive=true, then re-fetch fresh admin client!
+        const bootConn = this.getAdminClient(0);
+        if (!bootConn || typeof bootConn.call !== "function") {
+          throw Object.assign(new Error("REDIS_ACL_PROVISION_FAILED: Redis admin client unavailable"), { statusCode: 500, code: "REDIS_ACL_PROVISION_FAILED" });
+        }
+        await bootConn.call("ACL", "SETUSER", "rr_admin", "reset", "on", ">" + adminPw, "~*", "&*", "+@all");
+        this.aclUserActive = true;
+        this._resetPool(this.adminClients);
+        adminConn = this.getAdminClient(0);
+        if (!adminConn || typeof adminConn.call !== "function") {
+          throw Object.assign(new Error("REDIS_ACL_PROVISION_FAILED: Redis rr_admin client unavailable after switch"), { statusCode: 500, code: "REDIS_ACL_PROVISION_FAILED" });
+        }
+        if (typeof adminConn.call === "function" && this.customAdminClientFactory) {
+          const who = await adminConn.call("ACL", "WHOAMI").catch(() => null);
+          if (who && String(who) !== "OK" && String(who) !== "rr_admin") {
+            throw Object.assign(new Error("REDIS_ACL_PROVISION_FAILED: unexpected admin identity " + String(who)), { statusCode: 500, code: "REDIS_ACL_PROVISION_FAILED" });
+          }
+        }
+      }
+
+      // Now strictly on the verified `rr_admin` connection: configure `rr_runtime` & restrict `default`!
+      const rtArgs = ["SETUSER", "rr_runtime", "reset", "on", ">" + runtimePw, "~*", "&*", "+@all", "-@admin", "-@dangerous", "+info", "+scan", "+dbsize", "+memory", "+time"];
+      if (fenced) rtArgs.push("-@write");
+      await adminConn.call("ACL", ...rtArgs);
+
+      const defArgs = ["SETUSER", "default", "reset", "on"];
+      if (defaultPw) defArgs.push(">" + defaultPw);
+      else defArgs.push("nopass");
+      defArgs.push("~*", "&*", "+@read");
+      if (fenced) defArgs.push("-@write");
+      else defArgs.push("+@write");
+      await adminConn.call("ACL", ...defArgs);
+
+      // Verify actual Redis server-side ACL state via ACL GETUSER readback on `rr_admin`!
+      const rtRead = await adminConn.call("ACL", "GETUSER", "rr_runtime");
+      const defRead = await adminConn.call("ACL", "GETUSER", "default");
+      this._assertAclReadbackMatches("rr_runtime", rtRead, fenced);
+      this._assertAclReadbackMatches("default", defRead, fenced);
+
+      // Reset runtime client pool so all runtime traffic authenticates as `rr_runtime`
+      if (!this.customClientFactory) {
+        this._resetPool(this.clients);
+      }
+      return { provisioned: true, aclUserActive: true, fenced };
+    } catch (err) {
+      this.aclUserActive = prevAclActive;
+      throw err;
+    }
+  }
+
+  // v3.8 P0 Real Redis ACL Server-Side Fencing:
+  // Provisions & switches to fresh `rr_admin` FIRST (never reuses stale pre-provision client!),
+  // then enforces `-@write` / `+@write` on BOTH `rr_runtime` and `default` + `ACL GETUSER` readback + `CLIENT KILL` + config persist!
+  async applyServerSideFencing(fenced) {
+    this._ensureAclPasswords();
+    if (!this.aclUserActive) {
+      await this.provisionAclUsers();
+    }
+    const r = this.getAdminClient(0);
+    if (!r || typeof r.call !== "function") {
+      throw Object.assign(new Error("REDIS_SERVER_FENCE_FAILED: Redis admin client unavailable"), { statusCode: 500, code: "REDIS_SERVER_FENCE_FAILED" });
+    }
+    const permToken = fenced ? "-@write" : "+@write";
+    await r.call("ACL", "SETUSER", "rr_runtime", permToken);
+    await r.call("ACL", "SETUSER", "default", permToken);
+
+    // Verify actual server-side ACL state via readback BEFORE acknowledging!
+    const rtRead = await r.call("ACL", "GETUSER", "rr_runtime");
+    const defRead = await r.call("ACL", "GETUSER", "default");
+    this._assertAclReadbackMatches("rr_runtime", rtRead, fenced);
+    this._assertAclReadbackMatches("default", defRead, fenced);
+
+    if (fenced) {
+      // Sever existing normal runtime/default TCP connections so no cached connection bypasses fencing
+      await r.call("CLIENT", "KILL", "TYPE", "normal", "SKIPME", "yes");
+    }
+
+    // Persist fencing state into redis.conf (fail-closed!)
+    if (!this.customClientFactory || this.cfg._forceSaveConfig) {
+      try {
+        this.writeRedisConfigFile();
+      } catch (confErr) {
+        throw Object.assign(
+          new Error("REDIS_CONF_PERSIST_FAILED: " + (confErr && confErr.message ? confErr.message : String(confErr))),
+          { statusCode: 500, code: "REDIS_CONF_PERSIST_FAILED" }
+        );
+      }
+    }
+    this.fencingDegraded = false;
+    return { applied: true, aclApplied: true, serverFenced: Boolean(fenced) };
+  }
+
+  setFencingEpoch(nextEpochRaw, fenced) {
+    const nextEpoch = Number(nextEpochRaw);
+    if (!Number.isInteger(nextEpoch) || nextEpoch < 1) {
+      throw Object.assign(new Error("Invalid fencing epoch"), { statusCode: 400 });
+    }
+    const prevState = this.getFencingState();
+    if (nextEpoch < prevState.epoch) {
+      throw Object.assign(new Error("STALE_EPOCH: cannot downgrade epoch " + prevState.epoch + " -> " + nextEpoch), { statusCode: 409, code: "STALE_EPOCH" });
+    }
+    const nextFenced = typeof fenced === "boolean" ? fenced : prevState.writeFenced;
+    this.cfg.fencingEpoch = nextEpoch;
+    this.cfg.writeFenced = nextFenced;
+    try {
+      this.persistFencingConfig();
+    } catch (persistErr) {
+      this.cfg.fencingEpoch = prevState.epoch;
+      this.cfg.writeFenced = prevState.writeFenced;
+      throw Object.assign(new Error("EPOCH_PERSIST_FAILED: " + (persistErr && persistErr.message ? persistErr.message : String(persistErr))), { statusCode: 500, code: "EPOCH_PERSIST_FAILED" });
+    }
+    writeAudit("[EPOCH] epoch=" + this.cfg.fencingEpoch + " writeFenced=" + Boolean(this.cfg.writeFenced));
+    return this.getFencingState();
+  }
+
+  async setFencingEpochEnforced(nextEpochRaw, fenced) {
+    const st = this.setFencingEpoch(nextEpochRaw, fenced);
+    if (typeof fenced === "boolean") {
+      try {
+        const res = await this.applyServerSideFencing(st.writeFenced);
+        return { ...st, serverFenced: res.serverFenced, aclApplied: res.aclApplied };
+      } catch (fenceErr) {
+        // Fail-closed degraded state: NEVER revert to writable state if server fencing failed!
+        this.fencingDegraded = true;
+        this.cfg.writeFenced = true;
+        try { this.persistFencingConfig(); } catch {}
+        throw Object.assign(
+          new Error("REDIS_SERVER_FENCE_FAILED: " + (fenceErr && fenceErr.message ? fenceErr.message : String(fenceErr))),
+          { statusCode: 500, code: (fenceErr && fenceErr.code) || "REDIS_SERVER_FENCE_FAILED", fencingDegraded: true }
+        );
+      }
+    }
+    return { ...st, serverFenced: Boolean(st.writeFenced && this.aclUserActive), aclApplied: Boolean(this.aclUserActive) };
+  }
+
+  extractRedisKeyArgs(cmdUpper, args) {
+    if (!Array.isArray(args) || !args.length) return [];
+    const cu = String(cmdUpper || "").toUpperCase();
+    if (cu === "MSET" || cu === "MSETNX") {
+      const out = [];
+      for (let i = 0; i < args.length; i += 2) out.push(String(args[i] || ""));
+      return out;
+    }
+    if (cu === "DEL" || cu === "UNLINK" || cu === "EXISTS" || cu === "MGET" || cu === "TOUCH") {
+      return args.map((x) => String(x || ""));
+    }
+    if (cu === "RENAME" || cu === "RENAMENX" || cu === "COPY" || cu === "SMOVE") {
+      return args.slice(0, 2).map((x) => String(x || ""));
+    }
+    if (cu === "PING" || cu === "ECHO" || cu === "INFO" || cu === "TIME" || cu === "DBSIZE" || cu === "SCAN") {
+      return [];
+    }
+    return [String(args[0] || "")];
+  }
+
+  // P1-04: Validate ONLY actual Redis key positions so legitimate string values containing "__rr_bop:" are never falsely blocked!
+  assertNotReservedInternalKey(cmdUpper, args) {
+    const keyArgs = Array.isArray(cmdUpper) ? cmdUpper : this.extractRedisKeyArgs(cmdUpper, args);
+    for (const k of keyArgs) {
+      const s = String(k || "");
+      if (s.startsWith("__rr_bop:") || s.startsWith("__rr_internal:")) {
+        throw Object.assign(new Error("Key namespace '__rr_bop:' / '__rr_internal:' is reserved for RedRelay internal durability"), { statusCode: 403, code: "RESERVED_KEY_NAMESPACE" });
+      }
+    }
+  }
+
+  assertWriteEpochAllowed(opts, opLabel) {
+    const o = opts || {};
+    const cur = this.getFencingState();
+    const hasIncomingEpoch = o.epoch !== undefined && o.epoch !== null;
+    if (hasIncomingEpoch) {
+      const inc = Number(o.epoch);
+      if (!Number.isInteger(inc) || inc < cur.epoch) {
+        throw Object.assign(
+          new Error("STALE_EPOCH: rejected write '" + opLabel + "' (request epoch=" + o.epoch + " < node epoch=" + cur.epoch + ")"),
+          { statusCode: 409, code: "STALE_EPOCH" }
+        );
+      }
+      if (inc > cur.epoch) {
+        const prevEp = this.cfg.fencingEpoch;
+        this.cfg.fencingEpoch = inc;
+        try {
+          this.persistFencingConfig();
+        } catch (persistErr) {
+          this.cfg.fencingEpoch = prevEp;
+          throw Object.assign(new Error("EPOCH_PERSIST_FAILED: " + persistErr.message), { statusCode: 500, code: "EPOCH_PERSIST_FAILED" });
+        }
+      }
+    } else if (o.requireEpoch === true || this.cfg.requireWriteEpoch === true) {
+      throw Object.assign(
+        new Error("EPOCH_REQUIRED: missing authoritative epoch for write '" + opLabel + "'"),
+        { statusCode: 409, code: "EPOCH_REQUIRED" }
+      );
+    }
+    if ((this.cfg.writeFenced === true || this.fencingDegraded === true) && !o.allowWhenFenced) {
+      throw Object.assign(
+        new Error("NODE_FENCED: node is fenced as stale primary (epoch=" + this.cfg.fencingEpoch + ", degraded=" + Boolean(this.fencingDegraded) + "); write '" + opLabel + "' rejected"),
+        { statusCode: 409, code: "NODE_FENCED" }
+      );
+    }
   }
 
   async isLocalPingOk() {
@@ -99,6 +409,18 @@ class RedisManager {
       "loglevel warning",
       "daemonize no"
     ];
+    const escAclPw = (s) => String(s || "").replace(/\s+/g, "");
+    const fencedFlag = Boolean(this.cfg && this.cfg.writeFenced);
+    if (this.cfg && this.cfg.agentAclPassword) {
+      lines.push("user rr_admin on >" + escAclPw(this.cfg.agentAclPassword) + " ~* &* +@all");
+    }
+    if (this.cfg && this.cfg.runtimeAclPassword) {
+      lines.push("user rr_runtime on >" + escAclPw(this.cfg.runtimeAclPassword) + " ~* &* +@all -@admin -@dangerous +info +scan +dbsize +memory +time" + (fencedFlag ? " -@write" : ""));
+    }
+    if (this.cfg && (this.cfg.agentAclPassword || this.cfg.runtimeAclPassword)) {
+      const defPassPart = this.cfg.redisPassword ? (">" + escAclPw(this.cfg.redisPassword)) : "nopass";
+      lines.push("user default on " + defPassPart + " ~* &* +@read " + (fencedFlag ? "-@write" : "+@write"));
+    }
     if (useSock) {
       lines.push('unixsocket "' + REDIS_SOCK_FILE.replace(/\\/g, "/") + '"');
       lines.push("unixsocketperm 700");
@@ -128,7 +450,10 @@ class RedisManager {
 
   async startServer() {
     ensureDirs();
-    if (await this.isLocalPingOk()) return true;
+    if (await this.isLocalPingOk()) {
+      await this.provisionAclUsers();
+      return true;
+    }
     this.stopOwnedRedisByPidFile();
     await new Promise((r) => setTimeout(r, 250));
 
@@ -213,34 +538,53 @@ class RedisManager {
         for (const c of this.clients.values()) { try { c.disconnect(); } catch {} }
         this.clients.clear();
       }
-      if (await this.isLocalPingOk()) return true;
+      if (await this.isLocalPingOk()) {
+        await this.provisionAclUsers();
+        return true;
+      }
     }
     throw new Error("Local Redis (" + backend.type + ") failed to start. Check " + REDIS_LOG_FILE);
   }
 
   async stopServer() {
     try {
-      await Promise.race([this.getClient(0).call("SHUTDOWN", "SAVE"), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+      await Promise.race([this.getAdminClient(0).call("SHUTDOWN", "SAVE"), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
     } catch {}
     for (const c of this.clients.values()) { try { c.disconnect(); } catch {} }
     this.clients.clear();
+    for (const c of this.adminClients.values()) { try { c.disconnect(); } catch {} }
+    this.adminClients.clear();
     if (this.activeBackend === "docker") { try { spawnSync("docker", ["stop", "redrelay-redis"], { stdio: "ignore", timeout: 5000 }); } catch {} }
     if (this.proc) { try { this.proc.kill("SIGTERM"); } catch {} this.proc = null; }
     else this.stopOwnedRedisByPidFile();
     try { fs.unlinkSync(REDIS_PID_FILE); } catch {}
   }
 
+  _buildConnOpts(db, isAdmin) {
+    const useSock = Boolean(this.cfg.redisUseUnixSocket && process.platform !== "win32" && fs.existsSync(REDIS_SOCK_FILE));
+    const auth = {};
+    if (isAdmin && this.aclUserActive && this.cfg.agentAclPassword) {
+      auth.username = "rr_admin";
+      auth.password = this.cfg.agentAclPassword;
+    } else if (!isAdmin && this.aclUserActive && this.cfg.runtimeAclPassword) {
+      auth.username = "rr_runtime";
+      auth.password = this.cfg.runtimeAclPassword;
+    } else {
+      auth.password = this.cfg.redisPassword;
+    }
+    return useSock
+      ? Object.assign({ path: REDIS_SOCK_FILE, db, enableAutoPipelining: !isAdmin, enableReadyCheck: false, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } }, auth)
+      : Object.assign({ host: "127.0.0.1", port: this.cfg.redisPort || 6379, db, enableAutoPipelining: !isAdmin, enableReadyCheck: false, keepAlive: 15000, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } }, auth);
+  }
+
+  // Restricted runtime client (authenticates as `rr_runtime` once ACLs are provisioned)
   getClient(db) {
     const idx = this.validateDb(db);
     let c = this.clients.get(idx);
     if (!c) {
       if (this.customClientFactory) c = this.customClientFactory(idx);
       else {
-        const useSock = Boolean(this.cfg.redisUseUnixSocket && process.platform !== "win32" && fs.existsSync(REDIS_SOCK_FILE));
-        const connOpts = useSock
-          ? { path: REDIS_SOCK_FILE, password: this.cfg.redisPassword, db: idx, enableAutoPipelining: true, enableReadyCheck: false, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } }
-          : { host: "127.0.0.1", port: this.cfg.redisPort || 6379, password: this.cfg.redisPassword, db: idx, enableAutoPipelining: true, enableReadyCheck: false, keepAlive: 15000, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } };
-        c = new Redis(connOpts);
+        c = new Redis(this._buildConnOpts(idx, false));
         c.on("error", () => {});
       }
       this.clients.set(idx, c);
@@ -248,7 +592,23 @@ class RedisManager {
     return c;
   }
 
-  async setHz(hz) { try { await this.getClient(0).call("CONFIG", "SET", "hz", String(hz)); } catch {} }
+  // Privileged internal management client (authenticates as `rr_admin`; NEVER exposed to app traffic)
+  getAdminClient(db) {
+    const idx = this.validateDb(db);
+    let c = this.adminClients.get(idx);
+    if (!c) {
+      if (this.customAdminClientFactory) c = this.customAdminClientFactory(idx);
+      else if (this.customClientFactory) c = this.customClientFactory(idx);
+      else {
+        c = new Redis(this._buildConnOpts(idx, true));
+        c.on("error", () => {});
+      }
+      this.adminClients.set(idx, c);
+    }
+    return c;
+  }
+
+  async setHz(hz) { try { await this.getAdminClient(0).call("CONFIG", "SET", "hz", String(hz)); } catch {} }
 
   parseInfo(raw) {
     const out = {};
@@ -271,7 +631,9 @@ class RedisManager {
       throw Object.assign(new Error("Command '" + cmdUpper + "' is not allowed"), { statusCode: 403 });
     }
 
+    this.assertNotReservedInternalKey(cmdUpper, args);
     const isWrite = isWriteOrDelete(cmdUpper);
+    if (isWrite) this.assertWriteEpochAllowed(o, cmdUpper);
     this.stats.totalCommands++;
     this.recordCommandFreq(cmdUpper);
     let redisMs = null, queueWaitMs = 0;
@@ -279,6 +641,8 @@ class RedisManager {
 
     try {
       const res = await runWithGuard(async () => {
+        // Re-verify epoch/fence AFTER dequeuing to catch in-flight writes raced with set_epoch!
+        if (isWrite) this.assertWriteEpochAllowed(o, cmdUpper);
         const tRed0 = performance.now();
         queueWaitMs = Number((tRed0 - tAgent0).toFixed(2));
         const val = await this.getClient(dbNum).call(cmdUpper, ...args);
@@ -322,16 +686,19 @@ class RedisManager {
       if (!isCommandAllowed(cu, role || "readwrite", Boolean(isConsoleCli))) {
         throw Object.assign(new Error("Command '" + cu + "' is not allowed"), { statusCode: 403 });
       }
+      this.assertNotReservedInternalKey(cu, item.slice(1));
       if (isWriteOrDelete(cu)) hasWrite = true;
       normalized.push([cu, item.slice(1)]);
       this.recordCommandFreq(cu);
     }
 
+    if (hasWrite) this.assertWriteEpochAllowed(o, "PIPELINE");
     this.stats.pipelines++;
     this.stats.totalCommands += normalized.length;
     let redisMs = null, queueWaitMs = 0;
 
     const raw = await runWithGuard(async () => {
+      if (hasWrite) this.assertWriteEpochAllowed(o, "PIPELINE");
       const tRed0 = performance.now();
       queueWaitMs = Number((tRed0 - tAgent0).toFixed(2));
       const client = this.getClient(dbNum);
@@ -368,7 +735,7 @@ class RedisManager {
   }
 
   async getRedisSummary() {
-    const r = this.getClient(0);
+    const r = this.getAdminClient(0);
     const [infoRaw, slowRaw] = await Promise.all([
       r.info().catch(() => ""),
       r.call("SLOWLOG", "GET", "10").catch(() => [])
@@ -383,9 +750,28 @@ class RedisManager {
     if (info.rdb_last_bgsave_status && info.rdb_last_bgsave_status !== "ok") alerts.push({ level: "critical", code: "RDB_BGSAVE_FAIL", message: "Last RDB BGSAVE status: " + info.rdb_last_bgsave_status });
     if (info.aof_enabled === "1" && info.aof_last_write_status && info.aof_last_write_status !== "ok") alerts.push({ level: "critical", code: "AOF_WRITE_FAIL", message: "Last AOF write status: " + info.aof_last_write_status });
 
+    const isCluster = info.cluster_enabled === "1";
+    let clusterMasterCount = 1;
+    let configuredDbCount = isCluster ? 1 : 32;
+    if (isCluster) {
+      try {
+        const nodesRaw = await r.call("CLUSTER", "NODES");
+        const masters = String(nodesRaw || "").split(/\r?\n/).filter((l) => /\bmaster\b/.test(l) && !/\bfail\b/.test(l));
+        if (masters.length >= 1) clusterMasterCount = masters.length;
+      } catch {}
+    } else {
+      try {
+        const cfgDb = await r.call("CONFIG", "GET", "databases");
+        const parsedCount = Array.isArray(cfgDb) && cfgDb.length >= 2 ? Number(cfgDb[1]) : 32;
+        if (Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 128) configuredDbCount = parsedCount;
+      } catch {}
+    }
+    this.cfg.isCluster = isCluster;
+    this.cfg.configuredDbCount = configuredDbCount;
+
     const dbs = [];
     let totalKeys = 0, activeDbCount = 0;
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < configuredDbCount; i++) {
       const ks = info["db" + i] || "";
       const km = ks.match(/keys=(\d+)/), em = ks.match(/expires=(\d+)/);
       const keys = km ? Number(km[1]) : 0, expires = em ? Number(em[1]) : 0;
@@ -414,7 +800,11 @@ class RedisManager {
       memFragRatio: info.mem_fragmentation_ratio || "1.0", opsPerSec: Number(info.instantaneous_ops_per_sec || 0),
       connectedClients: Number(info.connected_clients || 0), evictedKeys: Number(info.evicted_keys || 0),
       expiredKeys: Number(info.expired_keys || 0), uptimeSec: Number(info.uptime_in_seconds || 0),
-      hitRate, hits, misses, totalKeys, activeDbCount, dbs, rdb, topCommands,
+      hitRate, hits, misses, totalKeys, activeDbCount, configuredDbCount, isCluster, clusterMasterCount,
+      rdbChangesSinceLastSave: Number(info.rdb_changes_since_last_save || 0),
+      totalCommandsProcessed: Number(info.total_commands_processed || 0),
+      runId: info.run_id || "",
+      epoch: this.getFencingState().epoch, writeFenced: this.getFencingState().writeFenced, dbs, rdb, topCommands,
       backupSummary: { count: bkpHist.backups.length, lastSuccessAt: bkpHist.lastSuccessAt, lastFailureAt: bkpHist.lastFailureAt },
       stats: { ...this.stats, avgExecMs: this.stats.totalCommands > 0 ? Number((this.stats.totalRedisMs / this.stats.totalCommands).toFixed(2)) : 0 },
       slowlog: Array.isArray(slowRaw) ? slowRaw.map((s) => ({ id: s[0], ts: s[1], durationUs: s[2], cmd: Array.isArray(s[3]) && s[3].length ? (String(s[3][0]).toUpperCase() + " <" + Math.max(0, s[3].length - 1) + " arg(s) redacted>") : "REDACTED" })) : []
@@ -435,10 +825,20 @@ class RedisManager {
     const p = payload || {};
     const o = opts || {};
     const db = this.validateDb(p.db || 0);
-    const writeOps = new Set(["key_set", "key_delete", "key_rename", "key_ttl", "db_flush", "bgsave", "config_set", "slowlog_reset", "db_import", "backup_create", "backup_restore"]);
+    const writeOps = new Set(["key_set", "key_delete", "key_rename", "key_ttl", "db_flush", "bgsave", "config_set", "slowlog_reset", "db_import", "bridge_replay_op", "backup_create", "backup_restore"]);
+    if (writeOps.has(op)) this.assertWriteEpochAllowed(o, "admin:" + op);
 
     return runWithGuard(async () => {
-      const r = this.getClient(db);
+      if (writeOps.has(op)) {
+        if (this.activeSnapshotExports > 0) {
+          throw Object.assign(new Error("SNAPSHOT_QUIESCE_ACTIVE: refusing admin mutation '" + op + "' while snapshot export is in progress"), { statusCode: 409, code: "SNAPSHOT_QUIESCE_ACTIVE" });
+        }
+        this.assertWriteEpochAllowed(o, "admin:" + op);
+      }
+      // v3.7 P0: Internal privileged ops (`db_import`, `bridge_replay_op`, `config_set`, `bgsave`, `slowlog_reset`, `overview`)
+      // execute via the dedicated `rr_admin` ACL connection — ZERO global temporary unfencing!
+      const privilegedOps = new Set(["overview", "db_import", "bridge_replay_op", "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"]);
+      const r = privilegedOps.has(op) ? this.getAdminClient(db) : this.getClient(db);
       if (op === "overview") return this.getRedisSummary();
       if (op === "backup_list") return this.backupMgr.getStatus();
       if (op === "backup_create") return this.backupMgr.createBackup({ trigger: p.trigger || "manual", encrypt: p.encrypt });
@@ -573,6 +973,8 @@ class RedisManager {
         };
       }
       if (op === "db_export") {
+        this.activeSnapshotExports++;
+        try {
         let cursor = String(p.cursor || "0");
         const maxKeys = Math.max(1, Math.min(1000, Number(p.maxKeys || DEFAULT_EXPORT_MAX_KEYS)));
         const maxKeyBytes = Math.max(1024, Math.min(2 * 1024 * 1024, Number(p.maxKeyBytes || DEFAULT_EXPORT_MAX_KEY_BYTES)));
@@ -621,6 +1023,9 @@ class RedisManager {
         }
         writeAudit("[ADMIN_EXPORT] DB:" + db + " | exported=" + records.length + " | skipped=" + skippedKeys.length);
         return { db, nextCursor: cursor, hasMore: cursor !== "0", stopReason, count: records.length, totalBytes, skippedCount: skippedKeys.length, skippedKeys: skippedKeys.slice(0, 100), records };
+        } finally {
+          this.activeSnapshotExports = Math.max(0, this.activeSnapshotExports - 1);
+        }
       }
       if (op === "db_import") {
         const operationId = String(p.operationId || ("imp_" + crypto.randomBytes(6).toString("hex")));
@@ -685,13 +1090,76 @@ class RedisManager {
         const pct = (q) => Number((lats[Math.min(lats.length - 1, Math.floor(lats.length * q))] || 0).toFixed(2));
         return { db, opType, ops, scope: "local_phone_redis_only", totalMs: Number(totalMs.toFixed(1)), opsPerSec: Math.round((ops * (opType === "SETGET" ? 2 : 1)) / (totalMs / 1000)), avgMs: Number((lats.reduce((a, b) => a + b, 0) / lats.length).toFixed(2)), p50Ms: pct(0.50), p95Ms: pct(0.95), p99Ms: pct(0.99) };
       }
-      if (op === "bgsave") { await this.getClient(0).bgsave(); writeAudit("[ADMIN_BGSAVE] Local RDB snapshot triggered"); return { saved: true, scope: "local_rdb_snapshot", message: "Local Redis RDB snapshot triggered (BGSAVE)" }; }
+      if (op === "bgsave") { await this.getAdminClient(0).bgsave(); writeAudit("[ADMIN_BGSAVE] Local RDB snapshot triggered"); return { saved: true, scope: "local_rdb_snapshot", message: "Local Redis RDB snapshot triggered (BGSAVE)" }; }
       if (op === "config_set") {
-        if (p.maxmemory) { const mm = String(p.maxmemory).trim().toLowerCase(); if (!/^\d+(mb|gb|m|g|kb|k)$/.test(mm)) throw Object.assign(new Error("Invalid maxmemory format"), { statusCode: 400 }); await this.getClient(0).call("CONFIG", "SET", "maxmemory", mm); this.cfg.redisMaxMemory = mm; }
-        if (p.policy) { const pol = String(p.policy).trim(); if (!VALID_EVICTION_POLICIES.has(pol)) throw Object.assign(new Error("Invalid eviction policy"), { statusCode: 400 }); await this.getClient(0).call("CONFIG", "SET", "maxmemory-policy", pol); this.cfg.redisEvictionPolicy = pol; }
+        if (p.maxmemory) { const mm = String(p.maxmemory).trim().toLowerCase(); if (!/^\d+(mb|gb|m|g|kb|k)$/.test(mm)) throw Object.assign(new Error("Invalid maxmemory format"), { statusCode: 400 }); await this.getAdminClient(0).call("CONFIG", "SET", "maxmemory", mm); this.cfg.redisMaxMemory = mm; }
+        if (p.policy) { const pol = String(p.policy).trim(); if (!VALID_EVICTION_POLICIES.has(pol)) throw Object.assign(new Error("Invalid eviction policy"), { statusCode: 400 }); await this.getAdminClient(0).call("CONFIG", "SET", "maxmemory-policy", pol); this.cfg.redisEvictionPolicy = pol; }
         saveConfig(this.cfg); writeAudit("[ADMIN_CFG] maxmemory=" + this.cfg.redisMaxMemory + " policy=" + this.cfg.redisEvictionPolicy); return { updated: true };
       }
-      if (op === "slowlog_reset") { await this.getClient(0).call("SLOWLOG", "RESET"); writeAudit("[ADMIN_SLOWLOG_RESET] Slowlog cleared"); return { reset: true }; }
+      if (op === "bridge_replay_op") {
+        // Atomic OOM-safe & error-safe Lua dedup replay (pre-reserves marker BEFORE mutation, cleans up on command error!)
+        const opId = String(p.opId || "").trim();
+        const cmdArr = Array.isArray(p.cmd) ? p.cmd : [];
+        if (!opId || !cmdArr.length) throw Object.assign(new Error("opId and cmd required for bridge_replay_op"), { statusCode: 400 });
+        if (!areAllArgsPrimitives(cmdArr)) throw Object.assign(new Error("Invalid bridge replay args"), { statusCode: 400 });
+        const cu = String(cmdArr[0]).toUpperCase();
+        const REPLAY_SAFE_CMDS = new Set(["SET", "SETEX", "PSETEX", "SETNX", "MSET", "DEL", "UNLINK", "INCR", "INCRBY", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "PERSIST", "HSET", "HMSET", "HDEL"]);
+        if (!REPLAY_SAFE_CMDS.has(cu)) {
+          throw Object.assign(new Error("Command '" + cu + "' is not eligible for automatic idempotent bridge replay"), { statusCode: 422, code: "NON_IDEMPOTENT_REPLAY_UNSUPPORTED" });
+        }
+        this.assertNotReservedInternalKey(cu, cmdArr.slice(1));
+
+        // Redis Cluster multi-key safety: reject multi-key cross-slot replay & hash-tag single-key marker to same slot!
+        const isCluster = Boolean(this.cfg && this.cfg.isCluster);
+        if (isCluster && (cu === "MSET" || ((cu === "DEL" || cu === "UNLINK") && cmdArr.length > 2))) {
+          throw Object.assign(new Error("Multi-key command '" + cu + "' cannot be atomically deduplicated across Redis Cluster slots"), { statusCode: 422, code: "CLUSTER_MULTIKEY_REPLAY_UNSUPPORTED" });
+        }
+        const primaryKey = String(cmdArr[1] || "");
+        const markerKey = isCluster && primaryKey ? ("__rr_bop:{" + primaryKey + "}:" + opId) : ("__rr_bop:" + opId);
+        const markerTtlSec = Math.max(60, Math.min(30 * 86400, Number(p.markerTtlSec || 7 * 86400)));
+        const nowMs = Date.now();
+        const expAtMs = p.expiresAt ? new Date(p.expiresAt).getTime() : null;
+        if (expAtMs !== null && Number.isFinite(expAtMs) && expAtMs <= nowMs && (cu === "SET" || cu === "SETEX" || cu === "PSETEX" || cu === "SETNX")) {
+          const already = await r.set(markerKey, "expired", "EX", markerTtlSec, "NX");
+          return { opId, applied: true, duplicateSkipped: already !== "OK", expiredSkipped: true, result: null };
+        }
+        if (typeof r.eval !== "function") {
+          throw Object.assign(new Error("Target Redis client does not support atomic Lua EVAL required for duplicate-safe bridge replay"), { statusCode: 503, code: "ATOMIC_DEDUP_UNAVAILABLE" });
+        }
+        let replayCmd = cu;
+        let args = cmdArr.slice(1).map(String);
+        if (expAtMs !== null && Number.isFinite(expAtMs) && expAtMs > nowMs) {
+          const remMs = Math.max(100, Math.round(expAtMs - nowMs));
+          if (cu === "SETEX" || cu === "PSETEX") {
+            replayCmd = "PSETEX";
+            args = [String(cmdArr[1]), String(remMs), String(cmdArr[3] ?? "")];
+          } else if (cu === "SET" && cmdArr.length >= 5) {
+            const cleaned = [String(cmdArr[1]), String(cmdArr[2] ?? "")];
+            for (let i = 3; i < cmdArr.length; i++) {
+              const opt = String(cmdArr[i]).toUpperCase();
+              if (opt === "EX" || opt === "PX") { i++; continue; }
+              cleaned.push(String(cmdArr[i]));
+            }
+            cleaned.push("PX", String(remMs));
+            args = cleaned;
+          }
+        }
+        const luaScript = [
+          "if redis.call('EXISTS', KEYS[1]) == 1 then return {1, 'DUPLICATE'} end",
+          "redis.call('SET', KEYS[1], 'pending', 'EX', ARGV[1])",
+          "local ok, res = pcall(redis.call, unpack(ARGV, 2))",
+          "if not ok then",
+          "  redis.call('DEL', KEYS[1])",
+          "  return redis.error_reply(type(res) == 'table' and res.err or tostring(res))",
+          "end",
+          "redis.call('SET', KEYS[1], '1', 'EX', ARGV[1])",
+          "return {0, res}"
+        ].join("\n");
+        const out = await r.eval(luaScript, 1, markerKey, String(markerTtlSec), replayCmd, ...args);
+        const isDup = Array.isArray(out) && Number(out[0]) === 1;
+        return { opId, applied: true, duplicateSkipped: isDup, result: isDup ? null : (Array.isArray(out) ? out[1] : out) };
+      }
+      if (op === "slowlog_reset") { await this.getAdminClient(0).call("SLOWLOG", "RESET"); writeAudit("[ADMIN_SLOWLOG_RESET] Slowlog cleared"); return { reset: true }; }
       throw Object.assign(new Error("Unknown admin op: " + op), { statusCode: 400 });
     }, { isWrite: writeOps.has(op), signal: o.signal, deadlineMs: o.deadlineMs, onState: o.onState });
   }

@@ -2,12 +2,18 @@
 
 const mongoose = require("mongoose");
 const { performance } = require("perf_hooks");
-const { decryptSecret, assertSafeMongoUri } = require("./utils/crypto");
-const { NodeSnapshot } = require("./models");
+const { decryptSecret, assertSafeMongoUri, randomHex } = require("./utils/crypto");
+const { Node, NodeSnapshot, BridgeState, BridgeOpLog, BridgeDeadLetter, BridgeAppliedOp, DistributedLock } = require("./models");
 const { sendToNode } = require("./relay");
 
 const MAX_BRIDGE_KEYS = Number(process.env.MAX_BRIDGE_KEYS || 10000);
+const MAX_BRIDGE_OPS = Number(process.env.MAX_BRIDGE_OPS || 20000);
+const MAX_BRIDGE_BYTES = Number(process.env.MAX_BRIDGE_BYTES || 25 * 1024 * 1024);
+const MAX_BRIDGE_QUEUE_AGE_MS = Number(process.env.MAX_BRIDGE_QUEUE_AGE_MS || 15 * 60 * 1000);
+const MAX_REPLAY_ATTEMPTS = 3;
+const BRIDGE_MARKER_TTL_SEC = Number(process.env.BRIDGE_MARKER_TTL_SEC || 7 * 86400);
 const BRIDGE_CONN_IDLE_MS = 10 * 60 * 1000;
+const NON_IDEMPOTENT_BRIDGE_CMDS = new Set(["INCR", "INCRBY", "DECR", "DECRBY"]);
 
 const BridgeKvSchema = new mongoose.Schema({
   ownerId: { type: String, required: true, index: true },
@@ -41,17 +47,22 @@ function isExpired(doc) {
   return Boolean(doc && doc.expiresAt && new Date(doc.expiresAt).getTime() <= Date.now());
 }
 
+function hasPrimaryMongo() {
+  return Boolean(BridgeState.db && BridgeState.db.readyState === 1);
+}
+
 async function withKeyLock(ctx, lockKey, fn) {
   const prev = ctx.keyLocks.get(lockKey) || Promise.resolve();
   let release;
   const next = new Promise((res) => { release = res; });
-  ctx.keyLocks.set(lockKey, prev.then(() => next));
+  const tail = prev.then(() => next);
+  ctx.keyLocks.set(lockKey, tail);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (ctx.keyLocks.get(lockKey) === next) ctx.keyLocks.delete(lockKey);
+    if (ctx.keyLocks.get(lockKey) === tail) ctx.keyLocks.delete(lockKey);
   }
 }
 
@@ -94,11 +105,182 @@ function isBridging(logicalNodeId) {
   return activeBridges.has(logicalNodeId);
 }
 
+function assertDbUpdateMatched(res, label) {
+  if (!res || typeof res !== "object") {
+    throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: missing MongoDB update response for " + label), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
+  }
+  if (res.acknowledged === false) {
+    throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: unacknowledged MongoDB write for " + label), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
+  }
+  const hasCountField =
+    res.matchedCount !== undefined ||
+    res.modifiedCount !== undefined ||
+    res.upsertedId !== undefined ||
+    res.upsertedCount !== undefined;
+  if (!hasCountField) {
+    throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: missing match/ack fields in MongoDB update response for " + label), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
+  }
+  const matched = res.matchedCount !== undefined ? Number(res.matchedCount) : (res.modifiedCount !== undefined ? Number(res.modifiedCount) : 0);
+  if (matched < 1 && !res.upsertedId && Number(res.upsertedCount || 0) < 1) {
+    throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: zero documents matched for " + label), { statusCode: 409, code: "BRIDGE_CHECKPOINT_FAILED" });
+  }
+}
+
+async function acquireBridgeFlushLock(logicalNodeId, ownerId) {
+  if (!DistributedLock || !DistributedLock.db || DistributedLock.db.readyState !== 1) return "local_" + randomHex(4);
+  const lockKey = "bridge_flush:" + logicalNodeId;
+  const holderId = "bf_" + process.pid + "_" + randomHex(6);
+  const now = new Date();
+  const expiresAt = new Date(Date.now() + 60000);
+  await DistributedLock.deleteMany({ lockKey, expiresAt: { $lte: now } }).catch(() => {});
+  try {
+    await DistributedLock.create({ lockKey, ownerId: String(ownerId || ""), holderId, reason: "bridge_flush", expiresAt });
+    return holderId;
+  } catch (err) {
+    if (err && err.code === 11000) {
+      throw Object.assign(new Error("BRIDGE_FLUSH_LOCKED: another Hub instance is concurrently flushing bridge for " + logicalNodeId), { statusCode: 409, code: "BRIDGE_FLUSH_LOCKED" });
+    }
+    throw err;
+  }
+}
+
+async function releaseBridgeFlushLock(logicalNodeId, holderId) {
+  if (!holderId || !DistributedLock || !DistributedLock.db || DistributedLock.db.readyState !== 1) return;
+  await DistributedLock.deleteOne({ lockKey: "bridge_flush:" + logicalNodeId, holderId }).catch(() => {});
+}
+
+function hasDegradedBridges() {
+  for (const b of activeBridges.values()) {
+    if (b && b.storageDegraded) return true;
+  }
+  return false;
+}
+
 function getBridgeStatus(logicalNodeId) {
   const b = activeBridges.get(logicalNodeId);
   return b
-    ? { active: true, startedAt: b.startedAt, reason: b.reason, opsServed: b.opsServed, mode: b.mode, durable: b.durable, seq: b.seq }
+    ? {
+        active: true, status: b.status || "active", startedAt: b.startedAt, reason: b.reason,
+        opsServed: b.opsServed, mode: b.mode, durable: b.durable, storageDegraded: Boolean(b.storageDegraded),
+        seq: b.seq, flushedSeq: b.flushedSeq,
+        pendingOps: b.memJournal ? b.memJournal.length : b.pendingCount, pendingBytes: b.pendingBytes,
+        dlqCount: b.dlqCount || 0
+      }
     : { active: false };
+}
+
+async function persistBridgeState(ctx, logicalNodeId, patch) {
+  if (!ctx.durable || !hasPrimaryMongo()) return;
+  await BridgeState.findOneAndUpdate(
+    { ownerId: ctx.ownerId, logicalNodeId },
+    { $set: { ...patch, updatedAt: new Date() } },
+    { upsert: true }
+  );
+}
+
+async function appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expiresAt) {
+  const cu = String(cmdArr[0] || "").toUpperCase();
+  const encodedBytes = Buffer.byteLength(JSON.stringify(cmdArr), "utf8");
+  const curPending = ctx.pendingCount || 0;
+  const curBytes = ctx.pendingBytes || 0;
+
+  if (curPending >= MAX_BRIDGE_OPS) {
+    throw Object.assign(new Error("Bridge operation queue full (" + MAX_BRIDGE_OPS + " ops)"), { statusCode: 429 });
+  }
+  if (curBytes + encodedBytes > MAX_BRIDGE_BYTES) {
+    throw Object.assign(new Error("Bridge byte quota exceeded (" + MAX_BRIDGE_BYTES + " B)"), { statusCode: 429 });
+  }
+  const oldestMs = ctx.startedAtMs || Date.now();
+  if (Date.now() - oldestMs > MAX_BRIDGE_QUEUE_AGE_MS && curPending > 0) {
+    throw Object.assign(new Error("Bridge queue exceeded max age — waiting for healthy target node"), { statusCode: 503 });
+  }
+
+  if (ctx.durable && !hasPrimaryMongo()) {
+    throw Object.assign(new Error("BRIDGE_STORAGE_UNAVAILABLE: persistent bridge journal database is disconnected; refusing non-durable write"), { statusCode: 503, code: "BRIDGE_STORAGE_UNAVAILABLE" });
+  }
+
+  const makeOpDoc = (seqNum) => ({
+    opId: "bop_" + logicalNodeId + "_" + seqNum + "_" + randomHex(6),
+    ownerId: ctx.ownerId,
+    logicalNodeId,
+    seq: seqNum,
+    db,
+    key: String(key || ""),
+    opType: cu,
+    cmd: cmdArr.map((x) => (typeof x === "number" ? x : String(x))),
+    payloadBytes: encodedBytes,
+    expiresAt: expiresAt || null,
+    state: "pending",
+    replayedAt: null,
+    attempts: 0,
+    lastError: ""
+  });
+
+  let opDoc = null;
+  if (ctx.durable) {
+    // Prefer atomic MongoDB transaction when replica set supports it; fallback to CAS seq rollback + NOOP tombstone!
+    let txCommitted = false;
+    let session = null;
+    if (typeof BridgeState.db.startSession === "function") {
+      try {
+        session = await BridgeState.db.startSession();
+        await session.withTransaction(async () => {
+          const st = await BridgeState.findOneAndUpdate(
+            { ownerId: ctx.ownerId, logicalNodeId },
+            { $inc: { nextSeq: 1, pendingCount: 1, pendingBytes: encodedBytes }, $set: { updatedAt: new Date() } },
+            { upsert: true, new: true, session }
+          );
+          opDoc = makeOpDoc(st.nextSeq);
+          await BridgeOpLog.create([opDoc], { session });
+          ctx.seq = st.nextSeq;
+        });
+        txCommitted = true;
+      } catch (txErr) {
+        // Only fall back when MongoDB topology does not support multi-document transactions (code 20 / standalone)
+        if (!/Transaction numbers are only allowed|replica set|not supported/i.test(String(txErr && txErr.message || ""))) {
+          throw txErr;
+        }
+      } finally {
+        if (session) await session.endSession().catch(() => {});
+      }
+    }
+
+    if (!txCommitted) {
+      const st = await BridgeState.findOneAndUpdate(
+        { ownerId: ctx.ownerId, logicalNodeId },
+        { $inc: { nextSeq: 1, pendingCount: 1, pendingBytes: encodedBytes }, $set: { updatedAt: new Date() } },
+        { upsert: true, new: true }
+      );
+      const allocatedSeq = st.nextSeq;
+      opDoc = makeOpDoc(allocatedSeq);
+      try {
+        await BridgeOpLog.create(opDoc);
+        ctx.seq = Math.max(ctx.seq || 0, allocatedSeq);
+      } catch (insErr) {
+        // Compensating rollback: decrement tail nextSeq if still at allocatedSeq, else record explicit aborted tombstone!
+        const rolled = await BridgeState.updateOne(
+          { ownerId: ctx.ownerId, logicalNodeId, nextSeq: allocatedSeq },
+          { $inc: { nextSeq: -1, pendingCount: -1, pendingBytes: -encodedBytes } }
+        ).catch(() => null);
+        if (!rolled || Number(rolled.modifiedCount || 0) !== 1) {
+          await BridgeOpLog.create({
+            opId: "bop_aborted_" + logicalNodeId + "_" + allocatedSeq + "_" + randomHex(4),
+            ownerId: ctx.ownerId, logicalNodeId, seq: allocatedSeq, db: 0, key: "",
+            opType: "NOOP", cmd: [], payloadBytes: 0, state: "aborted", lastError: insErr.message
+          }).catch(() => {});
+        }
+        throw Object.assign(new Error("BRIDGE_OPLOG_PERSIST_FAILED: " + insErr.message), { statusCode: 503, code: "BRIDGE_OPLOG_PERSIST_FAILED" });
+      }
+    }
+  } else {
+    const nextSeq = ++ctx.seq;
+    opDoc = makeOpDoc(nextSeq);
+    if (ctx.memJournal) ctx.memJournal.push(opDoc);
+  }
+
+  ctx.pendingCount = curPending + 1;
+  ctx.pendingBytes = curBytes + encodedBytes;
+  return opDoc;
 }
 
 async function activateBridge({ logicalNodeId, ownerId, encryptedUri, policy, reason, seedFromSnapshot }) {
@@ -122,20 +304,39 @@ async function activateBridge({ logicalNodeId, ownerId, encryptedUri, policy, re
   }
 
   const memStore = Model ? null : new Map();
+  const existingState = (durable && hasPrimaryMongo())
+    ? await BridgeState.findOne({ ownerId: oId, logicalNodeId }).lean().catch(() => null)
+    : null;
+  const startSeq = existingState ? Number(existingState.nextSeq || 0) : 0;
+  const flushedSeq = existingState ? Number(existingState.flushedSeq || 0) : 0;
+
   const ctx = {
     ownerId: oId,
     Model,
     memStore,
+    memJournal: durable ? null : [],
     mode,
+    policy: effectivePolicy,
     durable,
-    seq: 0,
+    status: "active",
+    seq: startSeq,
+    flushedSeq,
+    pendingCount: existingState ? Number(existingState.pendingCount || 0) : 0,
+    pendingBytes: existingState ? Number(existingState.pendingBytes || 0) : 0,
+    dlqCount: 0,
     keyLocks: new Map(),
     flushingBarrier: null,
     startedAt: new Date().toISOString(),
+    startedAtMs: Date.now(),
     reason: reason || "changeover",
     opsServed: 0
   };
   activeBridges.set(logicalNodeId, ctx);
+
+  await persistBridgeState(ctx, logicalNodeId, {
+    mode, policy: effectivePolicy, durable, status: "active",
+    nextSeq: startSeq, flushedSeq, reason: ctx.reason, hubHolderId: "pid_" + process.pid
+  });
 
   if (seedFromSnapshot !== false) {
     const snaps = await NodeSnapshot.find({ logicalNodeId, ownerId }).lean().catch(() => []);
@@ -162,6 +363,112 @@ async function activateBridge({ logicalNodeId, ownerId, encryptedUri, policy, re
   return getBridgeStatus(logicalNodeId);
 }
 
+async function rehydrateBridgesOnStartup(resolveBridgeUriFn, opts) {
+  const o = opts || {};
+  // v3.9 P1: Fail closed when primary MongoDB is unavailable during mandatory startup rehydration!
+  if (!hasPrimaryMongo()) {
+    if (o.allowWithoutMongo === true) return { rehydrated: 0, finalizedSwitching: 0 };
+    throw Object.assign(
+      new Error("BRIDGE_STORAGE_UNAVAILABLE: primary MongoDB is unavailable during mandatory bridge startup rehydration"),
+      { statusCode: 503, code: "BRIDGE_STORAGE_UNAVAILABLE" }
+    );
+  }
+  // Fail-closed: NEVER swallow BridgeState.find() DB errors into [] and report Hub ready!
+  const states = await BridgeState.find({
+    status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] }
+  }).lean();
+
+  let rehydrated = 0, finalizedSwitching = 0;
+  for (const st of states) {
+    if (st.status === "switching") {
+      // Fail-closed: NEVER swallow BridgeOpLog recovery query errors!
+      const unapplied = await BridgeOpLog.countDocuments({
+        ownerId: st.ownerId, logicalNodeId: st.logicalNodeId, state: { $in: ["pending", "replaying", "failed"] }
+      });
+      if (unapplied === 0) {
+        let routeVerifiedAndCommitted = false;
+        try {
+          if (st.targetNodeId) {
+            if (Node.db && Node.db.readyState === 1) {
+              const targetExists = await Node.findOne({ nodeId: st.targetNodeId, ownerId: st.ownerId, revoked: false }).select("_id").lean();
+              if (!targetExists) throw new Error("Target node " + st.targetNodeId + " missing or revoked during switching recovery");
+            }
+            const updRes = await Node.updateOne(
+              { nodeId: st.logicalNodeId, ownerId: st.ownerId },
+              { $set: { "failover.activeTargetNodeId": st.targetNodeId } }
+            );
+            assertDbUpdateMatched(updRes, "Node:switching_recovery:" + st.logicalNodeId);
+          }
+          routeVerifiedAndCommitted = true;
+        } catch (swErr) {
+          console.warn("[BridgeBuffer] Switching recovery deferred (preserving OpLog):", swErr.message);
+        }
+        if (routeVerifiedAndCommitted) {
+          await BridgeOpLog.deleteMany({
+            ownerId: st.ownerId, logicalNodeId: st.logicalNodeId,
+            seq: { $lte: Number(st.checkpointSeq || st.nextSeq || 0) },
+            state: { $in: ["applied", "aborted"] }
+          });
+          const finStateRes = await BridgeState.updateOne(
+            { _id: st._id },
+            { $set: { status: "completed", pendingCount: 0, pendingBytes: 0, updatedAt: new Date() } }
+          );
+          assertDbUpdateMatched(finStateRes, "BridgeState:switching_completed:" + st.logicalNodeId);
+          finalizedSwitching++;
+          continue;
+        }
+      }
+    }
+
+    let Model = null;
+    let storageDegraded = false;
+    if (st.durable && (st.policy || "persistent_mongodb") === "persistent_mongodb") {
+      if (typeof resolveBridgeUriFn === "function") {
+        try {
+          const encUri = await resolveBridgeUriFn(st.ownerId);
+          if (encUri) Model = await getBridgeModelForUser(st.ownerId, encUri);
+          else storageDegraded = true;
+        } catch {
+          storageDegraded = true;
+        }
+      } else {
+        storageDegraded = true;
+      }
+    }
+    const pendingOps = await BridgeOpLog.countDocuments({
+      ownerId: st.ownerId, logicalNodeId: st.logicalNodeId, state: { $in: ["pending", "replaying", "failed"] }
+    });
+
+    const ctx = {
+      ownerId: String(st.ownerId),
+      Model,
+      memStore: (st.durable || storageDegraded) ? null : new Map(),
+      memJournal: st.durable ? null : [],
+      mode: st.mode || "separate_mongodb",
+      policy: st.policy || "persistent_mongodb",
+      durable: Boolean(st.durable),
+      storageDegraded,
+      resolveBridgeUriFn: typeof resolveBridgeUriFn === "function" ? resolveBridgeUriFn : null,
+      status: st.status,
+      seq: Number(st.nextSeq || 0),
+      flushedSeq: Number(st.flushedSeq || 0),
+      pendingCount: pendingOps,
+      pendingBytes: Number(st.pendingBytes || 0),
+      dlqCount: 0,
+      keyLocks: new Map(),
+      flushingBarrier: null,
+      flushingPromise: null,
+      startedAt: st.startedAt ? new Date(st.startedAt).toISOString() : new Date().toISOString(),
+      startedAtMs: st.startedAt ? new Date(st.startedAt).getTime() : Date.now(),
+      reason: st.reason || "rehydrated_after_restart",
+      opsServed: Number(st.opsServed || 0)
+    };
+    activeBridges.set(st.logicalNodeId, ctx);
+    rehydrated++;
+  }
+  return { rehydrated, finalizedSwitching };
+}
+
 async function getBridgeKey(ctx, logicalNodeId, db, key) {
   const k = String(key);
   if (ctx.Model) {
@@ -177,7 +484,7 @@ async function getBridgeKey(ctx, logicalNodeId, db, key) {
 
 async function putBridgeKey(ctx, logicalNodeId, db, key, patch) {
   const k = String(key);
-  const nextSeq = ++ctx.seq;
+  const nextSeq = ctx.seq;
   if (ctx.Model) {
     await ctx.Model.findOneAndUpdate(
       { ownerId: ctx.ownerId, logicalNodeId, db, key: k },
@@ -215,6 +522,15 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
   if (isReadOnly && writeCmds.has(cu)) {
     throw Object.assign(new Error("Command '" + cu + "' blocked for readonly token"), { statusCode: 403 });
   }
+  const keyArgs = [];
+  if (cu === "MSET") { for (let i = 1; i < cmdArr.length; i += 2) keyArgs.push(String(cmdArr[i] || "")); }
+  else if (cu === "MGET" || cu === "DEL" || cu === "UNLINK" || cu === "EXISTS") { for (let i = 1; i < cmdArr.length; i++) keyArgs.push(String(cmdArr[i] || "")); }
+  else if (cu !== "PING" && cu !== "ECHO" && cmdArr.length >= 2) { keyArgs.push(String(cmdArr[1] || "")); }
+  for (const kArg of keyArgs) {
+    if (kArg.startsWith("__rr_bop:") || kArg.startsWith("__rr_internal:")) {
+      throw Object.assign(new Error("Key namespace '__rr_bop:' / '__rr_internal:' is reserved for RedRelay internal durability"), { statusCode: 403 });
+    }
+  }
 
   if (cu === "PING") return cmdArr[1] ? String(cmdArr[1]) : "PONG";
   if (cu === "ECHO") return String(cmdArr[1] || "");
@@ -251,6 +567,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
       const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
       if (nx && existing) return cu === "SETNX" ? 0 : null;
       if (xx && !existing) return null;
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expiresAt);
       await putBridgeKey(ctx, logicalNodeId, db, key, { type: "string", value: val, deleted: false, expiresAt });
       return cu === "SETNX" ? 1 : "OK";
     });
@@ -258,7 +575,10 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
   if (cu === "MSET") {
     for (let i = 1; i < cmdArr.length - 1; i += 2) {
       const k = String(cmdArr[i]), v = String(cmdArr[i + 1] ?? "");
-      await withKeyLock(ctx, db + ":" + k, () => putBridgeKey(ctx, logicalNodeId, db, k, { type: "string", value: v, deleted: false, expiresAt: null }));
+      await withKeyLock(ctx, db + ":" + k, async () => {
+        await appendBridgeOp(ctx, logicalNodeId, db, ["SET", k, v], k, null);
+        await putBridgeKey(ctx, logicalNodeId, db, k, { type: "string", value: v, deleted: false, expiresAt: null });
+      });
     }
     return "OK";
   }
@@ -269,6 +589,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
       await withKeyLock(ctx, db + ":" + k, async () => {
         const existing = await getBridgeKey(ctx, logicalNodeId, db, k);
         if (existing) removed++;
+        await appendBridgeOp(ctx, logicalNodeId, db, [cu, k], k, null);
         await putBridgeKey(ctx, logicalNodeId, db, k, { type: "string", value: null, deleted: true, expiresAt: null });
       });
     }
@@ -290,6 +611,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
       const cur = existing ? Number(existing.value) : 0;
       if (!Number.isInteger(cur)) throw Object.assign(new Error("ERR value is not an integer or out of range"), { statusCode: 400 });
       const nextVal = cur + delta;
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, existing ? existing.expiresAt : null);
       await putBridgeKey(ctx, logicalNodeId, db, key, { type: "string", value: String(nextVal), deleted: false, expiresAt: existing ? existing.expiresAt : null });
       return nextVal;
     });
@@ -300,7 +622,9 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
     return withKeyLock(ctx, db + ":" + key, async () => {
       const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
       if (!existing) return 0;
-      await putBridgeKey(ctx, logicalNodeId, db, key, { type: existing.type, value: existing.value, deleted: false, expiresAt: new Date(Date.now() + ms) });
+      const expAt = new Date(Date.now() + ms);
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expAt);
+      await putBridgeKey(ctx, logicalNodeId, db, key, { type: existing.type, value: existing.value, deleted: false, expiresAt: expAt });
       return 1;
     });
   }
@@ -309,6 +633,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
     return withKeyLock(ctx, db + ":" + key, async () => {
       const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
       if (!existing || !existing.expiresAt) return 0;
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, null);
       await putBridgeKey(ctx, logicalNodeId, db, key, { type: existing.type, value: existing.value, deleted: false, expiresAt: null });
       return 1;
     });
@@ -336,6 +661,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
         if (!Object.prototype.hasOwnProperty.call(obj, f)) added++;
         obj[f] = String(cmdArr[i + 1] ?? "");
       }
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, existing ? existing.expiresAt : null);
       await putBridgeKey(ctx, logicalNodeId, db, key, { type: "hash", value: obj, deleted: false, expiresAt: existing ? existing.expiresAt : null });
       return cu === "HMSET" ? "OK" : added;
     });
@@ -364,6 +690,7 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
         const f = String(cmdArr[i]);
         if (Object.prototype.hasOwnProperty.call(obj, f)) { delete obj[f]; rem++; }
       }
+      await appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, existing.expiresAt);
       if (Object.keys(obj).length === 0) {
         await putBridgeKey(ctx, logicalNodeId, db, key, { type: "hash", value: null, deleted: true, expiresAt: null });
       } else {
@@ -384,6 +711,21 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
 async function handleBridgeCommand(logicalNodeId, ownerId, messageObj) {
   let ctx = activeBridges.get(logicalNodeId);
   if (!ctx || String(ctx.ownerId) !== String(ownerId)) return null;
+
+  if (ctx.storageDegraded && ctx.durable) {
+    if (typeof ctx.resolveBridgeUriFn === "function") {
+      try {
+        const encUri = await ctx.resolveBridgeUriFn(ctx.ownerId);
+        if (encUri) {
+          ctx.Model = await getBridgeModelForUser(ctx.ownerId, encUri);
+          ctx.storageDegraded = false;
+        }
+      } catch {}
+    }
+    if (ctx.storageDegraded || !ctx.Model) {
+      throw Object.assign(new Error("BRIDGE_STORAGE_UNAVAILABLE: persistent bridge external MongoDB could not be rehydrated"), { statusCode: 503, code: "BRIDGE_STORAGE_UNAVAILABLE" });
+    }
+  }
 
   if (ctx.flushingBarrier) {
     await ctx.flushingBarrier.promise;
@@ -436,101 +778,256 @@ async function handleBridgeCommand(logicalNodeId, ownerId, messageObj) {
   return null;
 }
 
-async function replayDocsToNode(docs, targetNodeId, ownerId, customSender) {
+async function replayJournalOps(ctx, ops, logicalNodeId, targetNodeId, ownerId, customSender, expectedEpoch, opts) {
+  const o = opts || {};
   const sender = customSender || sendToNode;
-  const byDbSet = new Map();
-  const byDbDel = new Map();
+  const markerTtlSec = Math.max(60, Number(o.markerTtlSec || BRIDGE_MARKER_TTL_SEC));
+  const nowMs = typeof o.nowFn === "function" ? o.nowFn() : Date.now();
+  let replayed = 0, duplicatesSkipped = 0;
 
-  for (const d of docs) {
-    if (d.deleted || isExpired(d)) {
-      if (!byDbDel.has(d.db)) byDbDel.set(d.db, []);
-      byDbDel.get(d.db).push(d.key);
-    } else {
-      if (!byDbSet.has(d.db)) byDbSet.set(d.db, []);
-      const pttl = d.expiresAt ? Math.max(100, new Date(d.expiresAt).getTime() - Date.now()) : -1;
-      const ttl = pttl > 0 ? Math.max(1, Math.ceil(pttl / 1000)) : -1;
-      byDbSet.get(d.db).push({ key: d.key, type: d.type || "string", ttl, pttl, value: d.value });
+  let prevSeq = ctx.flushedSeq || 0;
+  for (const op of ops) {
+    if (op.seq > prevSeq + 1) {
+      throw Object.assign(
+        new Error("BRIDGE_SEQUENCE_GAP: expected seq " + (prevSeq + 1) + " but found " + op.seq + " — refusing unsafe cutover"),
+        { statusCode: 409, code: "BRIDGE_SEQUENCE_GAP" }
+      );
     }
+    prevSeq = op.seq;
   }
 
-  let flushedKeys = 0, deletedKeys = 0;
-  for (const [db, records] of byDbSet.entries()) {
-    for (let off = 0; off < records.length; off += 500) {
-      const chunk = records.slice(off, off + 500);
-      const res = await sender(targetNodeId, ownerId, {
-        type: "admin_op", _directNode: true, op: "db_import", payload: { db, records: chunk }
-      }, 30000);
-      if (Number(res.failedCount || 0) > 0) {
-        throw Object.assign(new Error("Bridge flush partial import failure: " + res.failedCount + " key(s) failed in DB " + db), { statusCode: 502 });
+  for (const op of ops) {
+    // Explicitly recorded aborted NOOP tombstones advance checkpoint safely without mutating Redis
+    if (op.state === "aborted" && op.opType === "NOOP") {
+      ctx.flushedSeq = Math.max(ctx.flushedSeq || 0, op.seq);
+      continue;
+    }
+
+    if (ctx.durable) {
+      if (!hasPrimaryMongo()) {
+        throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: primary MongoDB disconnected before dedup check"), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
       }
-      flushedKeys += Number(res.imported || 0);
+      const alreadyDurable = await BridgeAppliedOp.findOne({ opId: op.opId, ownerId: ctx.ownerId }).lean();
+      if (alreadyDurable) {
+        duplicatesSkipped++;
+        await BridgeOpLog.updateOne({ opId: op.opId, ownerId: ctx.ownerId }, { $set: { state: "applied" } });
+        await BridgeState.updateOne(
+          { ownerId: ctx.ownerId, logicalNodeId },
+          { $set: { flushedSeq: op.seq, checkpointSeq: op.seq, updatedAt: new Date() } }
+        );
+        ctx.flushedSeq = Math.max(ctx.flushedSeq || 0, op.seq);
+        continue;
+      }
+    }
+
+    // 2. P0-3 Fail-closed check: if op was previously in-flight (`state: "replaying"`) and Redis dedup marker TTL has expired,
+    // NEVER blindly replay a non-idempotent counter op (INCR/DECR) — route to Dead-Letter Queue & abort cutover!
+    const replayedAtMs = op.replayedAt ? new Date(op.replayedAt).getTime() : null;
+    const markerExpired = Boolean(op.state === "replaying" && replayedAtMs && (nowMs - replayedAtMs) >= markerTtlSec * 1000);
+    if (markerExpired && NON_IDEMPOTENT_BRIDGE_CMDS.has(String(op.opType || "").toUpperCase())) {
+      ctx.dlqCount = (ctx.dlqCount || 0) + 1;
+      if (ctx.durable && hasPrimaryMongo()) {
+        await BridgeOpLog.updateOne({ opId: op.opId, ownerId: ctx.ownerId }, { $set: { state: "dlq", lastError: "DEDUP_MARKER_EXPIRED_UNCERTAIN" } });
+        await BridgeDeadLetter.create({
+          opId: op.opId, ownerId: ctx.ownerId, logicalNodeId, seq: op.seq, db: op.db,
+          key: op.key, cmd: op.cmd, reason: "DEDUP_MARKER_EXPIRED_UNCERTAIN", attempts: op.attempts || 1
+        });
+      } else {
+        op.state = "dlq";
+      }
+      throw Object.assign(
+        new Error("DEDUP_MARKER_EXPIRED_UNCERTAIN: refusing unsafe duplicate replay of non-idempotent " + op.opType + " opId=" + op.opId),
+        { statusCode: 409, code: "DEDUP_MARKER_EXPIRED_UNCERTAIN", dlqOpId: op.opId }
+      );
+    }
+
+    if (ctx.durable) {
+      if (!hasPrimaryMongo()) {
+        throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: primary MongoDB disconnected before marking op replaying"), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
+      }
+      const repRes = await BridgeOpLog.updateOne({ opId: op.opId, ownerId: ctx.ownerId }, { $set: { state: "replaying", replayedAt: new Date(nowMs) } });
+      assertDbUpdateMatched(repRes, "BridgeOpLog:replaying:" + op.opId);
+    } else {
+      op.state = "replaying";
+      op.replayedAt = new Date(nowMs);
+    }
+
+    let applied = false;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= MAX_REPLAY_ATTEMPTS; attempt++) {
+      try {
+        const res = await sender(targetNodeId, ownerId, {
+          type: "admin_op",
+          _directNode: true,
+          epoch: expectedEpoch,
+          allowWhenFenced: true,
+          op: "bridge_replay_op",
+          payload: {
+            opId: op.opId,
+            db: op.db,
+            cmd: op.cmd,
+            expiresAt: op.expiresAt || null,
+            markerTtlSec
+          }
+        }, 15000);
+        if (!res || res.applied !== true) {
+          throw new Error("Target node did not confirm atomic opId application");
+        }
+        if (res.duplicateSkipped) duplicatesSkipped++;
+        else replayed++;
+        applied = true;
+
+        if (ctx.durable) {
+          try {
+            await BridgeAppliedOp.updateOne(
+              { opId: op.opId },
+              {
+                $setOnInsert: {
+                  opId: op.opId, ownerId: ctx.ownerId, logicalNodeId, targetNodeId,
+                  seq: op.seq, opType: op.opType, appliedAt: new Date(nowMs),
+                  markerExpiresAt: new Date(nowMs + markerTtlSec * 1000)
+                }
+              },
+              { upsert: true }
+            );
+            const appRes = await BridgeOpLog.updateOne({ opId: op.opId, ownerId: ctx.ownerId }, { $set: { state: "applied", attempts: attempt } });
+            assertDbUpdateMatched(appRes, "BridgeOpLog:applied:" + op.opId);
+            const stRes = await BridgeState.updateOne(
+              { ownerId: ctx.ownerId, logicalNodeId },
+              { $set: { flushedSeq: op.seq, checkpointSeq: op.seq, updatedAt: new Date() } }
+            );
+            assertDbUpdateMatched(stRes, "BridgeState:flushedSeq:" + logicalNodeId);
+          } catch (chkErr) {
+            throw Object.assign(new Error("BRIDGE_CHECKPOINT_FAILED: target applied opId=" + op.opId + " but durable checkpoint failed: " + chkErr.message), { statusCode: 503, code: "BRIDGE_CHECKPOINT_FAILED" });
+          }
+        } else {
+          op.state = "applied";
+        }
+        ctx.flushedSeq = Math.max(ctx.flushedSeq || 0, op.seq);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (err && (err.code === "STALE_EPOCH" || err.code === "NON_IDEMPOTENT_REPLAY_UNSUPPORTED" || err.code === "CLUSTER_MULTIKEY_REPLAY_UNSUPPORTED" || err.code === "BRIDGE_CHECKPOINT_FAILED")) break;
+      }
+    }
+
+    if (!applied) {
+      ctx.dlqCount = (ctx.dlqCount || 0) + 1;
+      if (ctx.durable && hasPrimaryMongo()) {
+        await BridgeOpLog.updateOne({ opId: op.opId, ownerId: ctx.ownerId }, { $set: { state: "dlq", lastError: lastErr ? lastErr.message : "unknown" } });
+        await BridgeDeadLetter.create({
+          opId: op.opId, ownerId: ctx.ownerId, logicalNodeId, seq: op.seq, db: op.db,
+          key: op.key, cmd: op.cmd, reason: lastErr ? lastErr.message : "replay_failed", attempts: MAX_REPLAY_ATTEMPTS
+        });
+      }
+      throw Object.assign(
+        new Error("Bridge replay failed for opId=" + op.opId + " seq=" + op.seq + ": " + (lastErr ? lastErr.message : "unknown")),
+        { statusCode: 502, code: "BRIDGE_REPLAY_FAILED", dlqOpId: op.opId }
+      );
     }
   }
-  for (const [db, keys] of byDbDel.entries()) {
-    for (let off = 0; off < keys.length; off += 500) {
-      const chunk = keys.slice(off, off + 500);
-      await sender(targetNodeId, ownerId, {
-        type: "admin_op", _directNode: true, op: "key_delete", payload: { db, keys: chunk }
-      }, 15000);
-      deletedKeys += chunk.length;
-    }
-  }
-  return { flushedKeys, deletedKeys };
+
+  return { flushedKeys: replayed, duplicatesSkipped, deletedKeys: 0 };
 }
 
 async function flushBridgeToTargetNode(logicalNodeId, targetNodeId, ownerId, opts) {
   const o = opts || {};
   const ctx = activeBridges.get(logicalNodeId);
-  if (!ctx || String(ctx.ownerId) !== String(ownerId)) return { flushedKeys: 0, deletedKeys: 0 };
+  if (!ctx || String(ctx.ownerId) !== String(ownerId)) return { flushedKeys: 0, deletedKeys: 0, duplicatesSkipped: 0 };
+  if (ctx.flushingPromise) return ctx.flushingPromise;
 
-  const readUpTo = async (minExclusiveSeq, maxInclusiveSeq) => {
-    if (ctx.Model) {
-      return ctx.Model.find({
+  const distLockHolder = await acquireBridgeFlushLock(logicalNodeId, ownerId);
+  ctx.flushingPromise = _flushBridgeLocked(ctx, logicalNodeId, targetNodeId, ownerId, o);
+  try {
+    return await ctx.flushingPromise;
+  } finally {
+    ctx.flushingPromise = null;
+    await releaseBridgeFlushLock(logicalNodeId, distLockHolder);
+  }
+}
+
+async function _flushBridgeLocked(ctx, logicalNodeId, targetNodeId, ownerId, o) {
+
+  const readOps = async (minExclusiveSeq, maxInclusiveSeq) => {
+    // v3.8 P0: NEVER fall back to empty memJournal [] when a durable bridge loses MongoDB!
+    if (ctx.durable) {
+      if (!hasPrimaryMongo()) {
+        throw Object.assign(
+          new Error("BRIDGE_STORAGE_UNAVAILABLE: primary MongoDB disconnected during durable bridge flush — aborting cutover to preserve pending OpLog"),
+          { statusCode: 503, code: "BRIDGE_STORAGE_UNAVAILABLE" }
+        );
+      }
+      return BridgeOpLog.find({
         ownerId: ctx.ownerId,
         logicalNodeId,
-        seq: { $gt: minExclusiveSeq, $lte: maxInclusiveSeq }
-      }).lean();
+        seq: { $gt: minExclusiveSeq, $lte: maxInclusiveSeq },
+        state: { $in: ["pending", "replaying", "failed", "aborted"] }
+      }).sort({ seq: 1 }).lean();
     }
-    return Array.from(ctx.memStore.values()).filter((d) => (d.seq || 0) > minExclusiveSeq && (d.seq || 0) <= maxInclusiveSeq);
+    return (ctx.memJournal || [])
+      .filter((d) => d.seq > minExclusiveSeq && d.seq <= maxInclusiveSeq && d.state !== "applied")
+      .sort((a, b) => a.seq - b.seq);
   };
 
-  // Phase 1: Bulk replay everything written up to highWater1 while traffic continues
   const highWater1 = ctx.seq;
-  const phase1Docs = await readUpTo(-1, highWater1);
-  const p1 = await replayDocsToNode(phase1Docs, targetNodeId, ownerId, o.sender);
+  await persistBridgeState(ctx, logicalNodeId, { status: "flushing_p1", highWater1 });
+  const phase1Ops = await readOps(ctx.flushedSeq || 0, highWater1);
+  const p1 = await replayJournalOps(ctx, phase1Ops, logicalNodeId, targetNodeId, ownerId, o.sender, o.epoch, o);
 
-  // Phase 2: Barrier holds new incoming ops while draining exact delta (highWater1 < seq <= highWater2)
   let releaseBarrier;
   const barrierPromise = new Promise((res) => { releaseBarrier = res; });
   ctx.flushingBarrier = { promise: barrierPromise, resolve: releaseBarrier };
 
   try {
-    if (ctx.keyLocks.size > 0) {
+    while (ctx.keyLocks.size > 0) {
       await Promise.allSettled(Array.from(ctx.keyLocks.values()));
     }
     const highWater2 = ctx.seq;
-    let p2 = { flushedKeys: 0, deletedKeys: 0 };
+    await persistBridgeState(ctx, logicalNodeId, { status: "flushing_p2", highWater2 });
+    let p2 = { flushedKeys: 0, duplicatesSkipped: 0, deletedKeys: 0 };
     if (highWater2 > highWater1) {
-      const deltaDocs = await readUpTo(highWater1, highWater2);
-      p2 = await replayDocsToNode(deltaDocs, targetNodeId, ownerId, o.sender);
+      const deltaOps = await readOps(Math.max(highWater1, ctx.flushedSeq || 0), highWater2);
+      p2 = await replayJournalOps(ctx, deltaOps, logicalNodeId, targetNodeId, ownerId, o.sender, o.epoch, o);
     }
 
+    const remaining = await readOps(ctx.flushedSeq || 0, highWater2);
+    if (remaining.length > 0) {
+      throw Object.assign(new Error("Bridge flush verification failed: " + remaining.length + " unacknowledged ops remain"), { statusCode: 409 });
+    }
+
+    await persistBridgeState(ctx, logicalNodeId, { status: "switching", targetNodeId, checkpointSeq: highWater2 });
     if (typeof o.onBeforeDeactivate === "function") {
       await o.onBeforeDeactivate();
     }
 
+    if (ctx.durable) {
+      if (!hasPrimaryMongo()) {
+        throw Object.assign(
+          new Error("BRIDGE_STORAGE_UNAVAILABLE: primary MongoDB disconnected before finalizing durable bridge cutover"),
+          { statusCode: 503, code: "BRIDGE_STORAGE_UNAVAILABLE" }
+        );
+      }
+      await BridgeOpLog.deleteMany({ ownerId: ctx.ownerId, logicalNodeId, seq: { $lte: highWater2 }, state: { $in: ["applied", "aborted"] } });
+      const finRes = await BridgeState.updateOne(
+        { ownerId: ctx.ownerId, logicalNodeId },
+        { $set: { status: "completed", pendingCount: 0, pendingBytes: 0, flushedSeq: highWater2, checkpointSeq: highWater2, updatedAt: new Date() } }
+      );
+      assertDbUpdateMatched(finRes, "BridgeState:completed:" + logicalNodeId);
+    }
     if (ctx.Model) {
-      await ctx.Model.deleteMany({ ownerId: ctx.ownerId, logicalNodeId, seq: { $lte: highWater2 } });
+      await ctx.Model.deleteMany({ ownerId: ctx.ownerId, logicalNodeId, seq: { $lte: highWater2 } }).catch(() => {});
     } else if (ctx.memStore) {
       for (const [mk, d] of ctx.memStore.entries()) {
         if ((d.seq || 0) <= highWater2) ctx.memStore.delete(mk);
       }
+      if (ctx.memJournal) ctx.memJournal = ctx.memJournal.filter((d) => d.seq > highWater2);
     }
 
     activeBridges.delete(logicalNodeId);
     return {
       flushedKeys: p1.flushedKeys + p2.flushedKeys,
-      deletedKeys: p1.deletedKeys + p2.deletedKeys,
+      duplicatesSkipped: p1.duplicatesSkipped + p2.duplicatesSkipped,
+      deletedKeys: 0,
       flushedSeq: highWater2,
       opsServedDuringGap: ctx.opsServed
     };
@@ -550,8 +1047,11 @@ module.exports = {
   BridgeKvSchema,
   testBridgeConnection,
   isBridging,
+  assertDbUpdateMatched,
+  hasDegradedBridges,
   getBridgeStatus,
   activateBridge,
+  rehydrateBridgesOnStartup,
   handleBridgeCommand,
   flushBridgeToTargetNode,
   deactivateBridge

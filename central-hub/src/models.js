@@ -36,6 +36,7 @@ const UserSchema = new Schema({
       activeSlot: "a",
       activeNodeId: null,
       activeRunId: null,
+      workflowTemplateVersion: 0,
       rotationCount: 0,
       lastLaunchedAt: null
     })
@@ -97,8 +98,14 @@ const NodeSchema = new Schema({
       lastFailoverReason: "",
       lastSnapshotAt: null,
       lastCompleteGenerationId: null,
-      snapshotComplete: true,
+      lastSnapshotState: "missing_snapshot",
+      snapshotComplete: false,
+      configuredDbCount: 32,
       epoch: 1,
+      writeFenced: false,
+      fencedEpoch: 0,
+      fencedServerConfirmed: false,
+      fencedAt: null,
       failbackPending: false
     })
   },
@@ -258,7 +265,9 @@ const NodeSnapshotSchema = new Schema({
   encryptedRecords: { type: String, default: "" },
   capturedAt: { type: Date, default: Date.now }
 }, { timestamps: true });
-NodeSnapshotSchema.index({ logicalNodeId: 1, dbIndex: 1 }, { unique: true });
+// v3.7 P0: Generation-scoped immutable snapshots so a new capture NEVER overwrites the last-known-good generation!
+NodeSnapshotSchema.index({ logicalNodeId: 1, generationId: 1, dbIndex: 1 }, { unique: true });
+NodeSnapshotSchema.index({ ownerId: 1, logicalNodeId: 1, generationId: 1 });
 
 const NodeSnapshotChunkSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -273,6 +282,123 @@ const NodeSnapshotChunkSchema = new Schema({
   capturedAt: { type: Date, default: Date.now }
 }, { timestamps: true });
 NodeSnapshotChunkSchema.index({ logicalNodeId: 1, generationId: 1, dbIndex: 1, chunkIndex: 1 }, { unique: true });
+
+const NodeSnapshotManifestSchema = new Schema({
+  generationId: { type: String, required: true, unique: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  sourceNodeId: { type: String, required: true },
+  epoch: { type: Number, default: 1 },
+  sourceRunId: { type: String, default: "" },
+  startedAt: { type: Date, required: true },
+  completedAt: { type: Date, default: null },
+  databaseCoverage: { type: [Number], default: [] },
+  configuredDbCount: { type: Number, default: 32 },
+  isCluster: { type: Boolean, default: false },
+  consistencyMode: { type: String, enum: ["scan_non_atomic", "fenced_scan", "rdb_snapshot", "cluster_partial_shard_unsupported"], default: "scan_non_atomic" },
+  clusterMasterCount: { type: Number, default: 1 },
+  concurrentMutationsDetected: { type: Boolean, default: false },
+  expectedChunkCount: { type: Number, default: 0 },
+  storedChunkCount: { type: Number, default: 0 },
+  chunkChecksums: { type: [String], default: [] },
+  aggregateSha256: { type: String, default: "" },
+  totalRecordCount: { type: Number, default: 0 },
+  totalBytes: { type: Number, default: 0 },
+  skippedRecords: { type: Number, default: 0 },
+  state: {
+    type: String,
+    enum: ["in_progress", "complete_verified_snapshot", "verified_empty_snapshot", "inconsistent_concurrent_snapshot", "incomplete_snapshot", "corrupt_snapshot", "restore_failed"],
+    default: "in_progress",
+    index: true
+  }
+}, { timestamps: true });
+NodeSnapshotManifestSchema.index({ ownerId: 1, logicalNodeId: 1, createdAt: -1 });
+
+const BridgeStateSchema = new Schema({
+  ownerId: { type: String, required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  mode: { type: String, enum: ["separate_mongodb", "memory_only", "disabled"], default: "separate_mongodb" },
+  policy: { type: String, enum: ["persistent_mongodb", "memory_only", "disabled"], default: "persistent_mongodb" },
+  durable: { type: Boolean, default: true },
+  status: { type: String, enum: ["active", "flushing_p1", "flushing_p2", "switching", "completed", "aborted"], default: "active", index: true },
+  nextSeq: { type: Number, default: 0 },
+  highWater1: { type: Number, default: 0 },
+  highWater2: { type: Number, default: 0 },
+  flushedSeq: { type: Number, default: 0 },
+  checkpointSeq: { type: Number, default: 0 },
+  pendingCount: { type: Number, default: 0 },
+  pendingBytes: { type: Number, default: 0 },
+  opsServed: { type: Number, default: 0 },
+  reason: { type: String, default: "changeover" },
+  targetNodeId: { type: String, default: "" },
+  hubHolderId: { type: String, default: "" },
+  startedAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+BridgeStateSchema.index({ ownerId: 1, logicalNodeId: 1 }, { unique: true });
+
+const BridgeOpLogSchema = new Schema({
+  opId: { type: String, required: true, unique: true },
+  ownerId: { type: String, required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  seq: { type: Number, required: true },
+  db: { type: Number, required: true, min: 0, max: 127 },
+  key: { type: String, default: "" },
+  opType: { type: String, required: true },
+  cmd: { type: [Schema.Types.Mixed], default: [] },
+  payloadBytes: { type: Number, default: 0 },
+  expiresAt: { type: Date, default: null },
+  state: { type: String, enum: ["pending", "replaying", "applied", "aborted", "failed", "dlq"], default: "pending", index: true },
+  replayedAt: { type: Date, default: null },
+  attempts: { type: Number, default: 0 },
+  lastError: { type: String, default: "" }
+}, { timestamps: true });
+BridgeOpLogSchema.index({ ownerId: 1, logicalNodeId: 1, seq: 1 }, { unique: true });
+
+const BridgeDeadLetterSchema = new Schema({
+  opId: { type: String, required: true, index: true },
+  ownerId: { type: String, required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  seq: { type: Number, default: 0 },
+  db: { type: Number, default: 0 },
+  key: { type: String, default: "" },
+  cmd: { type: [Schema.Types.Mixed], default: [] },
+  reason: { type: String, required: true },
+  attempts: { type: Number, default: 0 },
+  failedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+
+const BridgeAppliedOpSchema = new Schema({
+  opId: { type: String, required: true, unique: true },
+  ownerId: { type: String, required: true, index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  targetNodeId: { type: String, default: "" },
+  seq: { type: Number, default: 0 },
+  opType: { type: String, default: "" },
+  appliedAt: { type: Date, default: Date.now },
+  markerExpiresAt: { type: Date, default: null },
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
+BridgeAppliedOpSchema.index({ ownerId: 1, logicalNodeId: 1, seq: 1 });
+
+const HubInstanceLeaseSchema = new Schema({
+  leaseKey: { type: String, required: true, unique: true },
+  holderId: { type: String, required: true },
+  leaseEpoch: { type: Number, default: 1 },
+  pid: { type: Number, default: 0 },
+  hostname: { type: String, default: "" },
+  startedAt: { type: Date, default: Date.now },
+  renewedAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true }
+});
+
+const IdempotencyRecordSchema = new Schema({
+  scopeKey: { type: String, required: true, unique: true },
+  payloadHash: { type: String, required: true },
+  status: { type: String, enum: ["in_flight", "done", "ambiguous"], default: "in_flight" },
+  body: { type: Schema.Types.Mixed, default: null },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
 
 const DistributedLockSchema = new Schema({
   lockKey: { type: String, required: true, unique: true },
@@ -294,9 +420,13 @@ const GithubWorkflowRunSchema = new Schema({
   profile: { type: String, default: "" },
   slotId: { type: String, default: "a" },
   reason: { type: String, default: "manual" },
-  status: { type: String, enum: ["created", "dispatching", "dispatched", "queued", "running", "connected", "hydrating", "verified", "active", "rotating", "retired", "ended", "failed", "cancelled", "timed_out", "expired"], default: "dispatching", index: true },
+  status: { type: String, enum: ["created", "dispatching", "dispatched", "queued", "running", "connected", "hydrating", "verified", "active", "rotating", "disconnected", "termination_pending", "termination_confirmed", "fenced", "retired", "ended", "failed", "cancelled", "timed_out", "expired"], default: "dispatching", index: true },
   startedAt: { type: Date, default: Date.now, index: true },
   connectedAt: { type: Date, default: null },
+  disconnectedAt: { type: Date, default: null },
+  terminationConfirmed: { type: Boolean, default: false },
+  terminationConfirmedAt: { type: Date, default: null },
+  terminationSource: { type: String, default: "" },
   plannedEndsAt: { type: Date, default: null },
   endedAt: { type: Date, default: null },
   keysSyncedIn: { type: Number, default: 0 },
@@ -321,6 +451,13 @@ module.exports = {
   CloudCredential: mongoose.model("CloudCredential", CloudCredentialSchema),
   NodeSnapshot: mongoose.model("NodeSnapshot", NodeSnapshotSchema),
   NodeSnapshotChunk: mongoose.model("NodeSnapshotChunk", NodeSnapshotChunkSchema),
+  NodeSnapshotManifest: mongoose.model("NodeSnapshotManifest", NodeSnapshotManifestSchema),
+  BridgeState: mongoose.model("BridgeState", BridgeStateSchema),
+  BridgeOpLog: mongoose.model("BridgeOpLog", BridgeOpLogSchema),
+  BridgeDeadLetter: mongoose.model("BridgeDeadLetter", BridgeDeadLetterSchema),
+  BridgeAppliedOp: mongoose.model("BridgeAppliedOp", BridgeAppliedOpSchema),
+  HubInstanceLease: mongoose.model("HubInstanceLease", HubInstanceLeaseSchema),
+  IdempotencyRecord: mongoose.model("IdempotencyRecord", IdempotencyRecordSchema),
   DistributedLock: mongoose.model("DistributedLock", DistributedLockSchema),
   GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema)
 };

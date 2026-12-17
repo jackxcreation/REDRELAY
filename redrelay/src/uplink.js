@@ -77,7 +77,8 @@ class HubUplink {
         : ((this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
           ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
           : await initDeviceProfileAsync(false));
-      this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile });
+      const fState = this.redisMgr && typeof this.redisMgr.getFencingState === "function" ? this.redisMgr.getFencingState() : { epoch: Number(this.cfg.fencingEpoch || 1), writeFenced: Boolean(this.cfg.writeFenced) };
+      this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
       this.startLoops();
       await this.pushTelemetry(false);
       this.onStateChange(this.getStatus());
@@ -180,6 +181,9 @@ class HubUplink {
       signal: ctrl.signal, correlationId,
       deadlineMs: msg.timeoutMs ? (Date.now() + Number(msg.timeoutMs)) : null,
       atomic: Boolean(msg.atomic),
+      epoch: msg.epoch !== undefined ? Number(msg.epoch) : undefined,
+      requireEpoch: Boolean(msg.requireEpoch),
+      allowWhenFenced: Boolean(msg.allowWhenFenced),
       onState: (s) => { reqRecord.state = s; }
     };
 
@@ -229,6 +233,10 @@ class HubUplink {
         return replyOk(await this.redisMgr.handleAdminOp(msg.op, msg.payload, execOpts));
       }
       if (msg.type === "control") {
+        if (msg.action === "set_epoch") {
+          const updated = await this.redisMgr.setFencingEpochEnforced(msg.epoch, typeof msg.fenced === "boolean" ? msg.fenced : undefined);
+          return replyOk(updated);
+        }
         if (msg.action === "restart_redis") { writeAudit("[CONTROL] Restarting local redis-server"); await this.redisMgr.stopServer(); await this.redisMgr.startServer(); return replyOk({ restarted: true }); }
         if (msg.action === "graceful_disconnect") { writeAudit("[CONTROL] Graceful disconnect requested"); replyOk({ disconnecting: true }); setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Requested by dashboard"); } catch {} }, 200); return; }
       }

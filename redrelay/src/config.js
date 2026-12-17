@@ -273,6 +273,10 @@ function migrateConfig(cfg) {
   if (!cfg.backupIntervalMin) { cfg.backupIntervalMin = 60; dirty = true; }
   if (!cfg.backupRetentionCount) { cfg.backupRetentionCount = 10; dirty = true; }
   if (cfg.backupEncrypt === undefined) { cfg.backupEncrypt = true; dirty = true; }
+  if (!Number.isInteger(cfg.fencingEpoch) || cfg.fencingEpoch < 1) { cfg.fencingEpoch = 1; dirty = true; }
+  if (typeof cfg.writeFenced !== "boolean") { cfg.writeFenced = false; dirty = true; }
+  if (!cfg.agentAclPassword) { cfg.agentAclPassword = crypto.randomBytes(24).toString("hex"); dirty = true; }
+  if (!cfg.runtimeAclPassword) { cfg.runtimeAclPassword = crypto.randomBytes(24).toString("hex"); dirty = true; }
   if (!cfg.backupKey) {
     cfg.backupKey = crypto.randomBytes(32).toString("hex");
     cfg.backupKeyId = cfg.backupKeyId || "bk_v1";
@@ -318,6 +322,9 @@ function loadConfig() {
     telemetryIntervalMs: 15000, gpsIntervalMs: 60000,
     backupIntervalMin: 60, backupRetentionCount: 10, backupEncrypt: true,
     backupKeyId: "bk_v1", backupKey: crypto.randomBytes(32).toString("hex"),
+    fencingEpoch: 1, writeFenced: false,
+    agentAclPassword: crypto.randomBytes(24).toString("hex"),
+    runtimeAclPassword: crypto.randomBytes(24).toString("hex"),
     redisBackend: "auto", redisUseUnixSocket: isTermuxEnv(), maxResponseBytes: 4 * 1024 * 1024,
     telemetry: { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
     auditLogWrites: true, auditLogReads: false, createdAt: new Date().toISOString()
