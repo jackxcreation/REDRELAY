@@ -37,6 +37,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq redis-server
+          sudo systemctl stop redis-server || true
+          sudo systemctl disable redis-server || true
           REDIS_VER=$(redis-server --version)
           echo "Installed: $REDIS_VER"
           echo "$REDIS_VER" | grep -Eq "v=7\." || { echo "FATAL: Expected Redis major version 7, got: $REDIS_VER"; exit 1; }
