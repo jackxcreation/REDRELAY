@@ -29,7 +29,7 @@ test("LIVE MONGODB 7: Durable BridgeState/BridgeOpLog persistence, startup switc
       opType: "SET", key: "k1", cmd: ["SET", "k1", "v1"], state: "applied", byteSize: 16
     });
     await BridgeState.create({
-      ownerId, logicalNodeId: nid, targetNodeId: tgtId, mode: "primary_durable", policy: "memory_only",
+      ownerId, logicalNodeId: nid, targetNodeId: tgtId, mode: "separate_mongodb", policy: "memory_only",
       durable: true, status: "switching", nextSeq: 1, flushedSeq: 1, checkpointSeq: 1
     });
 
@@ -50,7 +50,7 @@ test("LIVE MONGODB 7: Durable BridgeState/BridgeOpLog persistence, startup switc
       opType: "INCR", key: "ctr", cmd: ["INCR", "ctr"], state: "pending", byteSize: 12
     });
     await BridgeState.create({
-      ownerId, logicalNodeId: nid2, mode: "primary_durable", policy: "memory_only",
+      ownerId, logicalNodeId: nid2, mode: "separate_mongodb", policy: "memory_only",
       durable: true, status: "active", nextSeq: 1, flushedSeq: 0, checkpointSeq: 0
     });
     const rec2 = await rehydrateBridgesOnStartup();
