@@ -651,7 +651,7 @@ async function onGithubNodeOnline(record) {
         try { oldRec.ws.send(JSON.stringify({ type: "control", action: "github_retire" })); } catch {}
       }
       setTimeout(() => {
-        Node.updateOne({ nodeId: prevRunnerId, isEphemeralSlot: true }, { $set: { revoked: true, status: "offline" } }).catch(() => {});
+        Node.updateOne({ nodeId: prevRunnerId, isEphemeralSlot: true }, { $set: { revoked: true, status: "offline", "cloudMeta.retiredByBlueGreen": true } }).catch(() => {});
       }, 3000).unref();
     }
 

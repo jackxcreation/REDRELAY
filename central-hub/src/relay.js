@@ -987,6 +987,8 @@ function unregisterCloudKeepAlive(nodeId) {
 }
 
 let shutdownInProgress = false;
+let relayBootReady = true;
+function setRelayBootReady(ready) { relayBootReady = Boolean(ready); }
 async function gracefulShutdownRelay() {
   if (cloudPingLoopTimer) { clearInterval(cloudPingLoopTimer); cloudPingLoopTimer = null; }
   shutdownInProgress = true;
@@ -1030,6 +1032,9 @@ function attachWebSockets(httpServer) {
     let urlObj; try { urlObj = new URL(req.url, "http://127.0.0.1"); } catch { return safeFail("400 Bad Request"); }
 
     if (urlObj.pathname === "/_agent/uplink") {
+      if (!relayBootReady || (Node.db && Node.db.readyState !== 1)) {
+        return safeFail("503 Service Unavailable");
+      }
       const ip = extractClientIp(req);
       if (isAgentIpThrottled(ip)) return safeFail("429 Too Many Requests");
       const nodeId = String(req.headers["x-node-id"] || "").trim(), nodeSecret = String(req.headers["x-node-secret"] || "").trim(), deviceId = String(req.headers["x-device-id"] || "").trim();
@@ -1037,12 +1042,20 @@ function attachWebSockets(httpServer) {
       try {
         const nodeDoc = await Node.findOne({ nodeId }).lean();
         if (socketClosed || socket.destroyed) return;
-        if (!nodeDoc || nodeDoc.revoked || nodeDoc.deviceId !== deviceId || !safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash)) {
+        const secretOk = Boolean(nodeDoc && safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash));
+        const isGithubRunner = Boolean(nodeDoc && nodeDoc.runtimeType === "github");
+        const deviceOk = Boolean(nodeDoc && (nodeDoc.deviceId === deviceId || isGithubRunner));
+        const retiredByRotation = Boolean(nodeDoc && nodeDoc.cloudMeta && nodeDoc.cloudMeta.retiredByBlueGreen);
+        const blockedByRevoke = Boolean(nodeDoc && nodeDoc.revoked && (!isGithubRunner || retiredByRotation));
+        if (!nodeDoc || !secretOk || !deviceOk || blockedByRevoke) {
           agentWss.handleUpgrade(req, socket, head, (ws) => {
             ws.on("error", () => {});
-            ws.close(nodeDoc && nodeDoc.revoked ? 4410 : 4401, nodeDoc && nodeDoc.revoked ? "Revoked by owner" : "Invalid node credentials");
+            ws.close(blockedByRevoke ? 4410 : 4401, blockedByRevoke ? "Revoked by owner" : "Invalid node credentials");
           });
           return;
+        }
+        if (isGithubRunner && (nodeDoc.revoked || nodeDoc.deviceId !== deviceId)) {
+          Node.updateOne({ nodeId: nodeDoc.nodeId }, { $set: { revoked: false, deviceId } }).catch(() => {});
         }
         agentWss.handleUpgrade(req, socket, head, (ws) => {
           ws.on("error", () => {});
@@ -1388,5 +1401,5 @@ module.exports = {
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady
 };

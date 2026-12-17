@@ -24,7 +24,7 @@ const {
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -505,12 +505,11 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
       workflowRunId = pendingWf ? pendingWf.workflowRunId : ("wf_" + randomHex(4));
       cloudMeta.workflowRunId = workflowRunId;
       cloudMeta.canonicalNodeId = canon.nodeId;
-      const runDeviceId = "gh_run_" + workflowRunId;
       const mp = randomHex(24);
       node = await Node.create({
         nodeId: "nd_ghr_" + randomHex(6),
         ownerId: user._id,
-        deviceId: runDeviceId,
+        deviceId,
         nodeName: "GH Run " + workflowRunId,
         nodeSecretHash,
         masterPasswordHash: hmacTokenHash(mp),
@@ -1475,6 +1474,7 @@ process.on("unhandledRejection", (reason) => {
 });
 
 async function start() {
+  setRelayBootReady(false);
   console.log("[Hub] Booting RedRelay Central Cloud Hub v" + HUB_VERSION + " (Node " + process.version + ", PORT=" + PORT + ")...");
   assertEncryptionConfig();
   if (Number(process.env.WEB_CONCURRENCY || 1) > 1) console.warn("[WARN] Central Hub uses process-local WS routing; deploy 1 instance.");
@@ -1503,6 +1503,7 @@ async function start() {
   }
   await initFailoverEngine();
   await initGithubOrchestrator();
+  setRelayBootReady(true);
   console.log("[Hub] RedRelay Central Cloud Hub v" + HUB_VERSION + " fully READY on port " + PORT);
 }
 
