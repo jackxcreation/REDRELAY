@@ -1,0 +1,17 @@
+{
+  "name": "RedRelay - Edge Redis Cloud Platform",
+  "short_name": "RedRelay",
+  "description": "Turn any Android Phone (Termux), PC, Render container, or GitHub Actions runner into a hardened 24x7 managed Redis Cloud database with zero open ports.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#05070e",
+  "theme_color": "#ff405e",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

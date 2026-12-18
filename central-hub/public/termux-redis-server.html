@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>24x7 Android Termux Redis Server Behind 5G CGNAT - RedRelay</title>
+<meta name="description" content="Turn any Android phone with F-Droid Termux into a 24x7 cloud-accessible Redis 7/8 server behind Jio/Airtel 5G CGNAT. Auto-heals OpenSSL ABI, thermal guard, Termux:Boot autostart & zero open ports." />
+<meta name="keywords" content="termux redis server, android redis server, host redis on android, termux cloud server, free vps on android phone, cgnat redis tunnel, RedRelay" />
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+<meta name="author" content="Chandan Tripathy (jackxcreation)" />
+<meta name="theme-color" content="#ff405e" />
+<link rel="canonical" href="https://redrelay.onrender.com/termux-redis-server" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="shortcut icon" href="/favicon.svg" />
+<link rel="apple-touch-icon" href="/favicon.svg" />
+<link rel="manifest" href="/site.webmanifest" />
+<link rel="alternate" type="text/plain" title="LLMs Context" href="/llms.txt" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="RedRelay" />
+<meta property="og:url" content="https://redrelay.onrender.com/termux-redis-server" />
+<meta property="og:title" content="24x7 Android Termux Redis Server Behind 5G CGNAT - RedRelay" />
+<meta property="og:description" content="Turn any Android phone with F-Droid Termux into a 24x7 cloud-accessible Redis 7/8 server behind Jio/Airtel 5G CGNAT. Auto-heals OpenSSL ABI, thermal guard, Termux:Boot autostart & zero open ports." />
+<meta property="og:image" content="https://redrelay.onrender.com/og-banner.svg" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="24x7 Android Termux Redis Server Behind 5G CGNAT - RedRelay" />
+<meta name="twitter:description" content="Turn any Android phone with F-Droid Termux into a 24x7 cloud-accessible Redis 7/8 server behind Jio/Airtel 5G CGNAT. Auto-heals OpenSSL ABI, thermal guard, Termux:Boot autostart & zero open ports." />
+<meta name="twitter:image" content="https://redrelay.onrender.com/og-banner.svg" />
+<link rel="stylesheet" href="/redrelay-landing.css" />
+</head>
+<body data-seo-page="termux-redis-server">
+<div class="lp-scroll-progress" aria-hidden="true"><div class="lp-scroll-bar" id="lpScrollBar"></div></div>
+<div class="lp-backdrop" aria-hidden="true">
+  <div class="lp-orb lp-orb-1"></div>
+  <div class="lp-orb lp-orb-2"></div>
+  <div class="lp-orb lp-orb-3"></div>
+  <div class="lp-grid"></div>
+  <canvas id="lpNetCanvas" class="lp-net-canvas"></canvas>
+</div>
+
+<header class="lp-nav-wrap" id="lpNavbar">
+  <div class="lp-container lp-nav">
+    <a href="/" class="lp-brand" aria-label="RedRelay Home">
+      <div class="lp-logo-anim" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="none">
+          <g class="lp-layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
+          <g class="lp-layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="lp-layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+        </svg>
+      </div>
+      <div><div class="lp-brand-title">REDRELAY</div><div class="lp-brand-sub">EDGE REDIS CLOUD</div></div>
+    </a>
+    <nav class="lp-nav-links" aria-label="SEO Guide Navigation">
+      <a href="/">Home</a>
+      <a href="/free-redis-hosting">Free Redis</a>
+      <a href="/redis-alternative">Redis Alternative</a>
+      <a href="/termux-redis-server">Termux Redis</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="lp-nav-actions">
+      <button type="button" class="lp-icon-btn" id="lpThemeBtn" aria-label="Toggle theme" title="Toggle Theme"></button>
+      <a href="/login" class="lp-btn lp-btn-ghost lp-btn-sm">Sign In</a>
+      <a href="/signup" class="lp-btn lp-btn-primary lp-btn-sm">Start Free</a>
+      <button type="button" class="lp-icon-btn lp-mobile-toggle" id="lpMobileBtn" aria-label="Open menu">=</button>
+    </div>
+  </div>
+  <div class="lp-mobile-drawer hidden" id="lpMobileDrawer">
+    <a href="/">Home</a>
+    <a href="/free-redis-hosting">Free Redis Hosting</a>
+    <a href="/redis-alternative">Redis Cloud Alternative</a>
+    <a href="/termux-redis-server">Termux Redis Server</a>
+    <div class="lp-mobile-cta"><a href="/login" class="lp-btn lp-btn-ghost">Sign In</a><a href="/signup" class="lp-btn lp-btn-primary">Create Free Account</a></div>
+  </div>
+</header>
+
+<main id="top">
+  <section class="lp-hero">
+    <div class="lp-container lp-hero-grid">
+      <div class="lp-hero-copy" data-reveal="up">
+        <div class="lp-eyebrow"><span class="lp-pulse-dot" aria-hidden="true"></span><span>ANDROID TERMUX EDGE NODE ? JIO / AIRTEL 5G CGNAT READY</span></div>
+        <h1 class="lp-h1">Turn Any Android Phone Into a <span class="lp-grad-text">24x7 Redis Server</span> via Termux.</h1>
+        <p class="lp-hero-desc">Don't let an old Android phone sit in a drawer. Install RedRelay on F-Droid Termux to run a hardened Redis 7/8 server with battery-aware thermal protection, Termux:Boot autostart, and global HTTPS/WSS access.</p>
+        <div class="lp-hero-ctas">
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg">Launch Free Console</a>
+          <a href="/#setup" class="lp-btn lp-btn-glass lp-btn-lg">Full Setup Guide</a>
+        </div>
+        <div class="lp-install-pill">
+          <span class="lp-install-prompt">$</span>
+          <code>npm install -g redrelay@latest</code>
+          <button type="button" class="lp-copy-mini" data-lp-copy="npm install -g redrelay@latest">Copy</button>
+        </div>
+      </div>
+      <div class="lp-hero-visual" data-reveal="scale" data-reveal-delay="120">
+        <div class="lp-stage-card lp-spot">
+          <div class="lp-stage-top">
+            <div class="lp-dots"><span></span><span></span><span></span></div>
+            <div class="lp-stage-title">LIVE EDGE ARCHITECTURE</div>
+            <span class="lp-pill-live"><i class="lp-pulse-dot"></i><span>ZERO OPEN PORTS</span></span>
+          </div>
+          <div class="lp-hero-svg-wrap" style="padding:14px;">
+            <img src="/assets/termux-flow-mesh.svg" alt="Android Termux Redis Server Outbound TLS WSS Flow" style="width:100%;height:auto;border-radius:14px;display:block;" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-metrics-band">
+    <div class="lp-container">
+      <div class="lp-metrics-grid" data-reveal="up">
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num">F-Droid</div>
+          <div class="lp-metric-label">Auto-Verified Build</div>
+          <div class="lp-metric-sub">Self-heals OpenSSL/Redis ABI</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num">46C</div>
+          <div class="lp-metric-label">Battery Thermal Guard</div>
+          <div class="lp-metric-sub">Prevents phone overheating</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num">24x7</div>
+          <div class="lp-metric-label">Termux:Boot Daemon</div>
+          <div class="lp-metric-sub">Auto-restarts on reboot</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num">5G/Wi-Fi</div>
+          <div class="lp-metric-label">CGNAT Bypass</div>
+          <div class="lp-metric-sub">Outbound WSS port 443</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-section">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">WHY DEVELOPERS CHOOSE REDRELAY</span>
+        <h2>Built for Real Production Workloads - Free Forever</h2>
+      </div>
+      <div class="lp-bento-grid">
+        <article class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="0">
+          <span class="lp-badge lp-b-green">SELF-HEALING SETUP</span>
+          <h3>Zero Termux Package Headaches</h3>
+          <p>Automatically detects libssl/Redis ABI mismatches, runs non-interactive upgrades, configures Unix socket Redis, and opens Chrome to pair in 1 click.</p>
+        </article>
+        <article class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="70">
+          <span class="lp-badge lp-b-amber">BATTERY & THERMAL SAFE</span>
+          <h3>Built for 24x7 Mobile Uptime</h3>
+          <p>Tracks real battery temperature and charging state (ignoring harmless 5G SoC spikes) so your phone stays cool and healthy around the clock.</p>
+        </article>
+        <article class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="140">
+          <span class="lp-badge lp-b-cyan">CLOUD FAILOVER READY</span>
+          <h3>Render & GitHub Standby Backup</h3>
+          <p>If your phone battery dies or mobile data drops, Central Hub automatically promotes your Render or GitHub Cloud standby with zero .env changes.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-section lp-section-alt">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">3-MINUTE QUICKSTART</span>
+        <h2>Go Live in 3 Simple Steps</h2>
+      </div>
+      <div class="lp-timeline" style="max-width:780px;margin:0 auto;">
+        <div class="lp-tl-step" data-reveal="up" data-reveal-delay="0">
+          <div class="lp-tl-marker">01</div>
+          <div class="lp-tl-box lp-spot">
+            <h4>Install Official F-Droid Termux</h4>
+            <div class="lp-mini-cmd" style="margin:10px 0;">
+              <code>pkg update -y && pkg install -y nodejs-lts</code>
+              <button type="button" class="lp-copy-mini" data-lp-copy="pkg update -y && pkg install -y nodejs-lts">Copy</button>
+            </div>
+            <p>Use F-Droid Termux (plus Termux:API and Termux:Boot) for stable background permissions.</p>
+          </div>
+        </div>
+        <div class="lp-tl-step" data-reveal="up" data-reveal-delay="80">
+          <div class="lp-tl-marker">02</div>
+          <div class="lp-tl-box lp-spot">
+            <h4>Install & Auto-Pair RedRelay</h4>
+            <div class="lp-mini-cmd" style="margin:10px 0;">
+              <code>npm install -g redrelay@latest</code>
+              <button type="button" class="lp-copy-mini" data-lp-copy="npm install -g redrelay@latest">Copy</button>
+            </div>
+            <p>Installs local Redis, configures ACL fencing + autostart, and opens Chrome to approve.</p>
+          </div>
+        </div>
+        <div class="lp-tl-step" data-reveal="up" data-reveal-delay="160">
+          <div class="lp-tl-marker">03</div>
+          <div class="lp-tl-box lp-spot">
+            <h4>Monitor Live Phone Telemetry</h4>
+            <div class="lp-mini-cmd" style="margin:10px 0;">
+              <code>redrelay status && redrelay doctor --net</code>
+              <button type="button" class="lp-copy-mini" data-lp-copy="redrelay status && redrelay doctor --net">Copy</button>
+            </div>
+            <p>Track battery, CPU, RAM, 5G speed, and Redis ops/sec live in the RedRelay Console.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-section" id="faq">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">COMMON QUESTIONS</span>
+        <h2>Frequently Asked Questions</h2>
+      </div>
+      <div class="lp-faq-grid" data-reveal="up">
+        <div class="lp-faq-item open">
+          <button type="button" class="lp-faq-q"><span>Does Termux Redis work on Jio 5G and Airtel 5G CGNAT?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">Yes. Because RedRelay opens an outbound TLS WebSocket to Central Hub, it works on every Indian 4G/5G carrier and Wi-Fi without static IP or port forwarding.</div>
+        </div>
+        <div class="lp-faq-item">
+          <button type="button" class="lp-faq-q"><span>Will running Redis 24x7 damage my phone battery?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">RedRelay includes a battery-aware thermal guard that throttles concurrency if battery temp rises and pauses writes at 46C.</div>
+        </div>
+        <div class="lp-faq-item">
+          <button type="button" class="lp-faq-q"><span>What if my phone restarts?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">RedRelay automatically configures ~/.termux/boot/01-redrelay.sh so Redis and the WSS uplink reconnect automatically after reboot.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lp-section lp-cta-sec">
+    <div class="lp-container">
+      <div class="lp-cta-card lp-spot" data-reveal="scale">
+        <span class="lp-badge lp-b-brand">100% FREE EDGE REDIS CLOUD</span>
+        <h2>Ready to Launch Your Private Redis Server?</h2>
+        <p>Create your free RedRelay workspace, link your phone or PC, and copy your 1-line REDRELAY_URI in under 3 minutes.</p>
+        <div class="lp-hero-ctas" style="justify-content:center;flex-wrap:wrap;">
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg">Create Free Account</a>
+          <a href="/free-redis-hosting" class="lp-btn lp-btn-glass lp-btn-sm">Redis Hosting</a>
+          <a href="/redis-alternative" class="lp-btn lp-btn-glass lp-btn-sm">Redis Cloud Alternative</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="lp-footer">
+  <div class="lp-container lp-footer-bottom">
+    <span>2026 Chandan Tripathy (RedRelay / jackxcreation) - Odisha, India</span>
+    <span><a href="/" style="color:inherit;margin-right:12px;">Home</a><a href="/free-redis-hosting" style="color:inherit;margin-right:12px;">Free Redis</a><a href="/redis-alternative" style="color:inherit;margin-right:12px;">Redis Alternative</a><a href="/termux-redis-server" style="color:inherit;">Termux Redis</a></span>
+  </div>
+</footer>
+<div class="lp-toast" id="lpToast" role="status" aria-live="polite"></div>
+<script src="/seo-pages.js" defer></script>
+<script src="/redrelay-landing.js" defer></script>
+</body>
+</html>

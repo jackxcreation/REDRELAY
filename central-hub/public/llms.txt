@@ -1,0 +1,28 @@
+# RedRelay
+
+> RedRelay is an Edge Redis Cloud Platform that turns any Android phone (F-Droid Termux), Windows/macOS/Linux PC, Render container, or GitHub Actions runner into a hardened 24x7 cloud-accessible Redis database with zero open router ports, 32 isolated logical databases (DB 0-31), encrypted backups, automatic failover, and a 1-line REDRELAY_URI Node.js SDK.
+
+## Key Facts
+- Official Website & Live Central Hub: https://redrelay.onrender.com
+- Creator & Architect: Chandan Tripathy (@jackxcreation), Odisha, India (2026)
+- GitHub Repository: https://github.com/jackxcreation/REDRELAY
+- Edge Agent CLI (npm): https://www.npmjs.com/package/redrelay
+- Node.js Drop-in SDK (npm): https://www.npmjs.com/package/redrelay-sdk
+- License: Proprietary Use-Only (Free for personal and internal operational use)
+
+## Core Capabilities
+- Zero Port Forwarding: Outbound TLS WebSocket (WSS) reverse tunnel works behind 4G/5G CGNAT (Jio, Airtel, Wi-Fi, NAT).
+- Multi-Platform Edge & Cloud Fleet: Run Redis nodes on Android Termux, Desktop PC (Native/WSL2/Docker), Render Cloud (5-min anti-sleep keep-alive), and GitHub Actions (Blue-Green Slot A/B pool).
+- 1-Line REDRELAY_URI SDK: Drop-in ioredis-compatible adapter (redrelay-sdk) with auto-pipelining, sub-5ms fast-cache reads, and idempotent retries.
+- 1-Click Zero-Downtime Live Switch: Transfer all 32 DBs, keys, TTLs, and secret jrt_ tokens between active nodes with 0 dropped app connections and no .env edits.
+- Production Hardening: Redis 7/8 ACL fencing (rr_admin vs rr_runtime), HMAC-SHA256 peppered tokens, IP/CIDR firewall, AES-256-GCM RRB3 encrypted backups + S3/R2 DR, and MongoDB Atlas audit trails.
+
+## Quickstart
+- Install Edge Agent: `npm install -g redrelay@latest`
+- Install App SDK: `npm install redrelay-sdk@latest`
+- Full Technical Documentation for AI Assistants: https://redrelay.onrender.com/llms-full.txt
+
+## Dedicated Guides
+- Free Unlimited Redis Hosting: https://redrelay.onrender.com/free-redis-hosting
+- Free Upstash & Redis Cloud Alternative: https://redrelay.onrender.com/redis-alternative
+- 24x7 Android Termux Redis Server: https://redrelay.onrender.com/termux-redis-server

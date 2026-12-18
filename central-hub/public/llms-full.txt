@@ -1,0 +1,37 @@
+# RedRelay - Complete Technical Reference for AI Assistants & Search Crawlers
+
+Website: https://redrelay.onrender.com
+Repository: https://github.com/jackxcreation/REDRELAY
+Packages: `redrelay` (CLI & Edge Agent), `redrelay-sdk` (Node.js ioredis-compatible SDK), `redrelay-central-hub` (Multi-tenant Cloud Gateway & Console)
+Author: Chandan Tripathy (jackxcreation), Odisha, India. Launched in 2026.
+
+## What Problem Does RedRelay Solve?
+Developers often pay high recurring monthly fees for cloud Redis or struggle with CGNAT and dynamic IPs when self-hosting Redis on Android phones or home PCs. RedRelay flips the network direction: the edge agent runs local Redis on your device and opens an encrypted outbound TLS WebSocket (port 443) to RedRelay Central Hub. Backend applications on Vercel, Render, Railway, or Node.js servers connect through Central Hub using a single environment variable: `REDRELAY_URI`.
+
+## Supported Node Runtimes
+1. Android Termux (F-Droid): Official F-Droid verifier, OpenSSL/Redis ABI self-healing, Unix socket Redis, battery-aware thermal guard, Termux:Boot 24x7 autostart.
+2. Desktop PC / Linux VPS: Windows, macOS, and Linux support with automatic backend detection (Native Redis/Valkey/Memurai -> WSL2 -> Docker) and silent background startup.
+3. Render Cloud Standby: Headless auto-pairing via scoped `REDRELAY_CLOUD_KEY` with automated 5-minute `/_redrelay/ping` anti-sleep keep-alive.
+4. GitHub Actions Blue-Green Pool: Ephemeral Slot A/B runners behind one permanent virtual node ID (`nd_gh_*`) with automated rotation, durable MongoDB OpLog write bridging, and zero client reconnect disruption.
+
+## Unified Connection String (REDRELAY_URI)
+Format: `redrelay://<jrt_scoped_token>@redrelay.onrender.com/<db_index>?node=<nodeId>&app=<appName>`
+Usage in Node.js:
+```js
+const { RedRelayIORedis } = require("redrelay-sdk");
+const redis = new RedRelayIORedis(); // automatically reads process.env.REDRELAY_URI
+await redis.set("session:1", JSON.stringify({ ok: true }), "EX", 3600);
+const data = await redis.get("session:1");
+```
+
+## Security & Reliability Architecture
+- Zero Open Inbound Ports: 100% outbound TLS WSS.
+- Redis 7/8 ACL Isolation: Separate `rr_admin` and `rr_runtime` ACL users with physical `-@write` split-brain fencing.
+- Scoped `jrt_` API Tokens: HMAC-SHA256 hashed with server pepper, per-DB allowlists (0-31), delimiter-safe keyPrefix isolation, readwrite/readonly roles, IP/CIDR firewall, and instant WebSocket revocation.
+- Encrypted Backups: Streaming AES-256-GCM (RRB3) with SHA-256 verification, AOF-aware rollback, and optional S3/Cloudflare R2 offsite disaster recovery.
+- 1-Click Zero-Downtime Live Switch: Seamlessly transfers all databases, keys, TTLs, metadata, and secret tokens between Termux, PC, Render, and GitHub nodes while repointing live WebSocket clients in-place.
+
+## Frequently Asked Questions
+- Does RedRelay need a static IP or port forwarding? No, it works behind 4G/5G CGNAT via outbound TLS WSS.
+- Is it compatible with ioredis? Yes, `RedRelayIORedis` provides a drop-in API supporting strings, hashes, lists, sets, sorted sets, pipelines, and atomic MULTI/EXEC transactions.
+- What happens if the primary phone goes offline? Central Hub buffers writes in its bridge, restores the latest encrypted snapshot to standby (Render, PC, or GitHub Cloud), and routes traffic seamlessly with zero .env edits.

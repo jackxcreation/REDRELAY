@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="ogBg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#060913"/>
+      <stop offset="50%" stop-color="#0e1326"/>
+      <stop offset="100%" stop-color="#190c1d"/>
+    </linearGradient>
+    <linearGradient id="ogAccent" x1="120" y1="240" x2="920" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#ogBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="1">
+    <path d="M0 105H1200M0 210H1200M0 315H1200M0 420H1200M0 525H1200M150 0V630M300 0V630M450 0V630M600 0V630M750 0V630M900 0V630M1050 0V630"/>
+  </g>
+  <rect x="44" y="44" width="1112" height="542" rx="28" fill="#0b1020" fill-opacity="0.72" stroke="#ff405e" stroke-opacity="0.38" stroke-width="2"/>
+  <g transform="translate(96, 108) scale(1.65)">
+    <path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.6"/>
+    <path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.6"/>
+    <path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.6"/>
+    <circle cx="32" cy="20" r="3.6" fill="#10b981"/>
+  </g>
+  <text x="220" y="162" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="56" font-weight="900" letter-spacing="2">REDRELAY</text>
+  <text x="222" y="198" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="20" font-weight="700" letter-spacing="3">EDGE REDIS CLOUD PLATFORM</text>
+  <text x="96" y="295" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="44" font-weight="800">Turn Any Phone, PC or Cloud into</text>
+  <text x="96" y="352" fill="url(#ogAccent)" font-family="Inter,system-ui,sans-serif" font-size="44" font-weight="800">Your Private 24x7 Redis Cloud.</text>
+  <text x="96" y="415" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="21">Zero Open Ports | Android Termux, PC, Render &amp; GitHub Actions | 32 DBs</text>
+  <rect x="96" y="462" width="230" height="48" rx="12" fill="#10b981" fill-opacity="0.18" stroke="#10b981" stroke-opacity="0.6"/>
+  <text x="211" y="493" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="18" font-weight="700">0 OPEN PORTS</text>
+  <rect x="346" y="462" width="275" height="48" rx="12" fill="#38bdf8" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.6"/>
+  <text x="483" y="493" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="18" font-weight="700">1-LINE REDRELAY_URI</text>
+  <rect x="641" y="462" width="260" height="48" rx="12" fill="#a78bfa" fill-opacity="0.16" stroke="#a78bfa" stroke-opacity="0.6"/>
+  <text x="771" y="493" text-anchor="middle" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="18" font-weight="700">ZERO-DROP SWITCH</text>
+  <text x="1104" y="556" text-anchor="end" fill="#64748b" font-family="ui-monospace,monospace" font-size="18">redrelay.onrender.com</text>
+</svg>

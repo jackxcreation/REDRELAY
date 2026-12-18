@@ -1911,6 +1911,9 @@ app.get("/signup", async (req, res) => {
   return res.sendFile(path.join(PUBLIC_DIR, "signup.html"));
 });
 
+app.get("/free-redis-hosting", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "free-redis-hosting.html")));
+app.get("/redis-alternative", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "redis-alternative.html")));
+app.get("/termux-redis-server", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "termux-redis-server.html")));
 app.get("/", (req, res) => {
   if (req.query && typeof req.query.code === "string" && req.query.code.trim()) {
     return res.redirect(302, "/pair?code=" + encodeURIComponent(req.query.code.trim()));

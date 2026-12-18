@@ -1,0 +1,50 @@
+# RedRelay Central Hub - Search Engine & AI Crawler Policy
+User-agent: *
+Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /sitemap.xml
+Allow: /favicon.svg
+Allow: /og-banner.svg
+Allow: /assets/
+Disallow: /console
+Disallow: /dashboard
+Disallow: /pair
+Disallow: /login
+Disallow: /signup
+Disallow: /api/
+Disallow: /v1/
+Disallow: /db/
+Disallow: /_agent/
+Disallow: /admin/
+Disallow: /metrics
+
+# Explicit Welcome for AI Search & LLM Crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Claude-Web
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+Sitemap: https://redrelay.onrender.com/sitemap.xml
