@@ -19,7 +19,7 @@ const OAUTH_STATE_COOKIE = "rr_gh_state";
 const pendingEmergencyBackups = new Map();
 const pendingBlueGreenRotations = new Map();
 const consolidatedOwners = new Set();
-const WORKFLOW_TEMPLATE_VERSION = 2;
+const WORKFLOW_TEMPLATE_VERSION = 3;
 const ghRateLimitUntil = new Map(); // ownerId -> timestamp ms
 let reconciliationTimer = null;
 
@@ -258,7 +258,7 @@ function getSlotSecretName(slotId) {
 function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId }) {
   const profile = WORKFLOW_PROFILES[(rotationIndex || 0) % WORKFLOW_PROFILES.length];
   const runTag = "rev-" + (rotationIndex + 1) + "-" + randomHex(3);
-  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.1").replace(/[^0-9a-zA-Z.-]/g, "");
+  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
   const cleanSlot = String(slotId || "a").toLowerCase() === "b" ? "b" : "a";
   const secretName = getSlotSecretName(cleanSlot);
   const testScript = "// Auto-generated CI verification script (" + runTag + ")\n" +
@@ -304,7 +304,7 @@ function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex,
     "        run: npm install --no-audit --no-fund redrelay@" + pinnedPkg,
     "      - name: Execute RedRelay Cloud Node (" + runTag + ")",
     "        env:",
-    "          REDRELAY_CLOUD_KEY: ${{ secrets." + secretName + " || secrets.REDRELAY_CLOUD_KEY }}",
+    "          REDRELAY_CLOUD_KEY: ${{ (inputs.slot_id == 'b' && secrets.REDRELAY_CLOUD_KEY_B) || (inputs.slot_id != 'b' && secrets.REDRELAY_CLOUD_KEY_A) || secrets.REDRELAY_CLOUD_KEY }}",
     "          REDRELAY_HUB_URL: '" + hubUrl + "'",
     "          REDRELAY_SLOT_ID: ${{ inputs.slot_id || '" + cleanSlot + "' }}",
     "          REDRELAY_TARGET_NODE_ID: ${{ inputs.target_node_id || '" + (targetLogicalNodeId || "") + "' }}",
