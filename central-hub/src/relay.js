@@ -590,6 +590,35 @@ function revokeTokenSessions(tokenHash, reason, closeCode) {
   return closed;
 }
 
+function repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId) {
+  if (!sourceNodeId || !targetNodeId || sourceNodeId === targetNodeId) return 0;
+  const srcSet = clientSocketsByNodeId.get(sourceNodeId);
+  let moved = 0;
+  if (srcSet && srcSet.size) {
+    if (!clientSocketsByNodeId.has(targetNodeId)) clientSocketsByNodeId.set(targetNodeId, new Set());
+    const dstSet = clientSocketsByNodeId.get(targetNodeId);
+    for (const ws of Array.from(srcSet)) {
+      const m = ws && ws.tokenMeta;
+      if (!m || String(m.ownerId) !== String(ownerId)) continue;
+      m.nodeId = targetNodeId;
+      if (m.principal) {
+        const prevMig = Array.isArray(m.principal.migratedFromNodeIds) ? m.principal.migratedFromNodeIds : [];
+        m.principal = Object.assign({}, m.principal, {
+          nodeId: targetNodeId,
+          migratedFromNodeIds: prevMig.includes(sourceNodeId) ? prevMig : prevMig.concat([sourceNodeId])
+        });
+      }
+      srcSet.delete(ws);
+      dstSet.add(ws);
+      moved++;
+    }
+    if (!srcSet.size) clientSocketsByNodeId.delete(sourceNodeId);
+  }
+  hotCache.invalidateNode(sourceNodeId);
+  hotCache.invalidateNode(targetNodeId);
+  return moved;
+}
+
 function revokeNodeClientSessions(nodeId, reason) {
   if (!nodeId) return 0;
   invalidateAuthCache();
@@ -1747,6 +1776,13 @@ function attachWebSockets(httpServer) {
           untrackClientSocket(ws);
         } else if (m) {
           m.principal = fresh;
+          if (fresh.nodeId && fresh.nodeId !== m.nodeId) {
+            const oldSet = clientSocketsByNodeId.get(m.nodeId);
+            if (oldSet) { oldSet.delete(ws); if (!oldSet.size) clientSocketsByNodeId.delete(m.nodeId); }
+            m.nodeId = fresh.nodeId;
+            if (!clientSocketsByNodeId.has(fresh.nodeId)) clientSocketsByNodeId.set(fresh.nodeId, new Set());
+            clientSocketsByNodeId.get(fresh.nodeId).add(ws);
+          }
         }
       }
     }
@@ -1755,7 +1791,7 @@ function attachWebSockets(httpServer) {
 
 module.exports = {
   activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
-  listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
+  listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety,
   areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,

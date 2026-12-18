@@ -82,7 +82,7 @@ async function consolidateLegacyGithubNodes(ownerId, force) {
         }
       }
 
-      await ApiToken.updateMany({ ownerId, nodeId: lg.nodeId, revoked: false }, { $set: { nodeId: canon.nodeId } }).catch(() => {});
+      await ApiToken.updateMany({ ownerId, nodeId: lg.nodeId, revoked: false }, { $set: { nodeId: canon.nodeId }, $addToSet: { migratedFromNodeIds: lg.nodeId } }).catch(() => {});
 
       const snaps = await NodeSnapshot.find({ logicalNodeId: lg.nodeId, ownerId }).lean().catch(() => []);
       for (const sn of snaps) {
@@ -555,6 +555,24 @@ async function handleGithubRotationImminent(record) {
 }
 
 // Called when a newly booted GitHub runner comes ONLINE — ALWAYS attaches to ONE permanent GitHub Cloud node!
+async function autoAttachLiveGithubRunnerIfNeeded(ownerId) {
+  try {
+    const oId = String(ownerId || "");
+    if (!oId) return null;
+    const canon = await Node.findOne({ ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean();
+    if (!canon) return null;
+    const existingLive = getActiveNodeForOwner(canon.nodeId, ownerId);
+    if (existingLive && existingLive.ws && existingLive.ws.readyState === 1) return existingLive;
+    for (const rec of activeNodes.values()) {
+      if (rec && String(rec.ownerId) === oId && String(rec.nodeId || "").startsWith("nd_ghr_") && rec.ws && rec.ws.readyState === 1) {
+        await onGithubNodeOnline(rec).catch(() => {});
+        return getActiveNodeForOwner(canon.nodeId, ownerId);
+      }
+    }
+  } catch {}
+  return null;
+}
+
 async function onGithubNodeOnline(record) {
   if (!record || !record.ownerId) return;
   const oId = String(record.ownerId);
@@ -608,11 +626,13 @@ async function onGithubNodeOnline(record) {
     const bridgeEncUri = gh.bridgeEnabled ? gh.bridgeMongoUriEnc : null;
     const bridgePolicy = gh.bridgeEnabled ? (gh.bridgePolicy || "persistent_mongodb") : "memory_only";
     if (!isBridging(canon.nodeId)) {
-      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false });
+      await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false })
+        .catch(() => activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: null, policy: "memory_only", reason: "github_workflow_handover_bridge_fallback_memory_only", seedFromSnapshot: false }).catch(() => {}));
     }
     for (const lid of routedLogicalIds) {
       if (!isBridging(lid)) {
-        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false });
+        await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false })
+          .catch(() => activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: null, policy: "memory_only", reason: "github_workflow_handover_fallback", seedFromSnapshot: false }).catch(() => {}));
       }
     }
 
@@ -701,7 +721,7 @@ async function onGithubNodeOnline(record) {
 
       if (!prevIsolated) {
         throw Object.assign(
-          new Error("PREV_RUNNER_UNFENCED_AND_UNVERIFIED_STOP: previous runner " + prevRunnerId + " is disconnected without verified physical server-side fencing or authoritative GitHub Actions completion — aborting handover"),
+          new Error(`PREV_RUNNER_UNFENCED_AND_UNVERIFIED_STOP: previous runner ${prevRunnerId} is disconnected without verified physical server-side fencing or authoritative GitHub Actions completion ? aborting handover`),
           { statusCode: 409, code: "PREV_RUNNER_UNFENCED_AND_UNVERIFIED_STOP" }
         );
       }
@@ -719,7 +739,7 @@ async function onGithubNodeOnline(record) {
       rest.keysRestored = Number((capFresh && capFresh.totalKeys) || 0);
       rest.dbsRestored = Number((capFresh && capFresh.dbsCaptured) || 0);
     } else {
-      rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId, { strict: true });
+      rest = await restoreSnapshotToTarget(canon.nodeId, record.nodeId, record.ownerId, { strict: Boolean(emerg) });
       if (rest.snapshotCount === 0 && routedLogicalIds.length) {
         rest = await restoreSnapshotToTarget(routedLogicalIds[0], record.nodeId, record.ownerId, { strict: true });
         if (rest.keysRestored > 0) {
@@ -1237,6 +1257,7 @@ function attachGithubRoutes(app, deps) {
     try {
       await consolidateLegacyGithubNodes(req.user._id, Boolean(req.query.refresh === "1"));
       const canon = await Node.findOne({ ownerId: req.user._id, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean();
+      if (canon && !getActiveNodeForOwner(canon.nodeId, req.user._id)) { await autoAttachLiveGithubRunnerIfNeeded(req.user._id).catch(() => {}); }
       const liveRec = canon ? getActiveNodeForOwner(canon.nodeId, req.user._id) : null;
       const isOnline = Boolean(liveRec && liveRec.ws && liveRec.ws.readyState === 1);
 
@@ -1967,6 +1988,7 @@ module.exports = {
   resolveWorkflowProfile,
   sanitizeRunnerMemory,
   attachGithubRoutes,
+  autoAttachLiveGithubRunnerIfNeeded,
   onGithubNodeOnline,
   handleGithubRunnerOffline,
   initGithubOrchestrator,

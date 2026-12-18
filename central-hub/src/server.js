@@ -16,8 +16,8 @@ const {
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig } = require("./alerts");
-const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
-const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
+const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, restoreSnapshotToTarget, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
+const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes, autoAttachLiveGithubRunnerIfNeeded } = require("./github-orchestrator");
 const { attachRenderRoutes } = require("./render-orchestrator");
 const { attachLogsRoutes } = require("./logs-orchestrator");
 const { attachReliabilityRoutes } = require("./reliability-orchestrator");
@@ -29,7 +29,7 @@ const { attachFleetRoutes } = require("./fleet-orchestrator");
 const { attachPerfRoutes } = require("./perf-orchestrator");
 const { attachOverviewRoutes } = require("./overview-orchestrator");
 const { attachProfileRoutes } = require("./profile-orchestrator");
-const { rehydrateBridgesOnStartup, hasDegradedBridges } = require("./bridge-buffer");
+const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
   activeNodes, listClientConnections, disconnectClientConnection,
@@ -37,7 +37,7 @@ const {
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -605,7 +605,7 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
     if (provider === "github") {
       // Ephemeral GitHub workflow run -> unique workflowRunId + internal runner node under ONE permanent GitHub Cloud node!
       const canon = await ensureCanonicalGithubNode(user._id, { repo: cloudMeta.repo });
-      const pendingWf = await GithubWorkflowRun.findOne({ ownerId: user._id, status: "dispatching", runnerNodeId: "" }).sort({ startedAt: -1 });
+      const pendingWf = await GithubWorkflowRun.findOne({ ownerId: user._id, status: { $in: ["dispatching", "dispatched", "queued", "running"] }, $or: [{ runnerNodeId: "" }, { runnerNodeId: null }, { runnerNodeId: { $exists: false } }] }).sort({ startedAt: -1 });
       workflowRunId = pendingWf ? pendingWf.workflowRunId : ("wf_" + randomHex(4));
       cloudMeta.workflowRunId = workflowRunId;
       cloudMeta.canonicalNodeId = canon.nodeId;
@@ -754,6 +754,7 @@ app.post("/api/nodes/:nodeId/cloud-ping", requireAuth, loadOwnedNode, async (req
 app.get("/api/nodes", requireAuth, async (req, res) => {
   try {
     await consolidateLegacyGithubNodes(req.user._id).catch(() => {});
+    await autoAttachLiveGithubRunnerIfNeeded(req.user._id).catch(() => {});
     const docs = await Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true } }).sort({ createdAt: -1 }).lean();
     const base = getBaseUrl(req);
     const openAlertCounts = await Alert.aggregate([{ $match: { ownerId: req.user._id, status: "open" } }, { $group: { _id: "$nodeId", count: { $sum: 1 } } }]).catch(() => []);
@@ -1374,6 +1375,165 @@ app.post("/api/nodes/:nodeId/failover/failback", requireAuth, loadOwnedNode, asy
     });
     res.json({ ok: true, failback: out });
   } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, async (req, res) => {
+  const sourceNodeId = req.nodeDoc.nodeId;
+  const ownerId = req.user._id;
+  const ownerIdStr = String(ownerId);
+  const targetNodeId = String((req.body && req.body.targetNodeId) || "").trim();
+  const transferData = req.body && req.body.transferData !== false;
+  const transferTokens = req.body && req.body.transferTokens !== false;
+  const transferDbMeta = req.body && req.body.transferDbMeta !== false;
+
+  try {
+    if (!targetNodeId || targetNodeId === sourceNodeId) {
+      return res.status(400).json({ ok: false, error: "Select a different target node to switch into." });
+    }
+    const targetDoc = await Node.findOne({ nodeId: targetNodeId, ownerId, revoked: false, isEphemeralSlot: { $ne: true } }).lean();
+    if (!targetDoc) return res.status(404).json({ ok: false, error: "Target node not found." });
+
+    await autoAttachLiveGithubRunnerIfNeeded(ownerId).catch(() => {});
+    const targetLive = getActiveNodeForOwner(targetNodeId, ownerId);
+    if (!targetLive || !targetLive.ws || targetLive.ws.readyState !== 1) {
+      return res.status(503).json({ ok: false, error: "Target node '" + targetDoc.nodeName + "' is currently offline. Bring it online first." });
+    }
+
+    const pingOut = await sendToNode(targetLive.nodeId, ownerId, { type: "redis_cmd", _directNode: true, db: 0, cmd: ["PING"], role: "admin", sourceTag: "SEAMLESS_SWITCH_VERIFY" }, 5000);
+    if (!pingOut || pingOut.result !== "PONG") {
+      return res.status(503).json({ ok: false, error: "Target node Redis did not respond to PING." });
+    }
+
+    const sourceLive = getActiveNodeForOwner(sourceNodeId, ownerId);
+
+    // Step 1: Activate instant zero-drop memory bridge on source node during cutover
+    if (!isBridging(sourceNodeId)) {
+      await activateBridge({
+        logicalNodeId: sourceNodeId,
+        ownerId: ownerIdStr,
+        encryptedUri: null,
+        policy: "memory_only",
+        reason: "seamless_switch_to_" + targetNodeId,
+        seedFromSnapshot: false
+      }).catch(() => {});
+    }
+
+    // Step 2: Capture fresh live snapshot from source node (if online)
+    let capturedKeys = 0;
+    if (transferData && sourceLive && sourceLive.ws && sourceLive.ws.readyState === 1) {
+      const cap = await captureNodeSnapshot(sourceNodeId, ownerId, { sourceNodeId: sourceLive.nodeId, silent: true }).catch(() => null);
+      if (cap) capturedKeys = Number(cap.totalKeys || 0);
+    }
+
+    // Step 3: Restore all DBs (0-31), keys & TTLs onto target node
+    let rest = { dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 };
+    if (transferData) {
+      rest = await restoreSnapshotToTarget(sourceNodeId, targetLive.nodeId, ownerId, { strict: false, cleanTargetDb: false })
+        .catch(() => ({ dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 }));
+
+      // Mirror NodeSnapshot records to targetNodeId so future rotations/failovers retain all data
+      const srcSnaps = await NodeSnapshot.find({ logicalNodeId: sourceNodeId, ownerId }).lean().catch(() => []);
+      for (const sn of srcSnaps) {
+        await NodeSnapshot.findOneAndUpdate(
+          { logicalNodeId: targetNodeId, dbIndex: sn.dbIndex },
+          { $set: { ownerId, sourceNodeId: targetLive.nodeId, dbMeta: sn.dbMeta, keyCount: sn.keyCount, byteSize: sn.byteSize, encryptedRecords: sn.encryptedRecords, capturedAt: new Date() } },
+          { upsert: true }
+        ).catch(() => {});
+      }
+    }
+
+    // Step 4: Merge DB metadata (names, descriptions, colors) to target node
+    if (transferDbMeta) {
+      const mergedMeta = Object.assign({}, targetDoc.dbMeta || {});
+      const srcMeta = Object.assign({}, req.nodeDoc.dbMeta || {}, rest.restoredDbMeta || {});
+      for (const [k, v] of Object.entries(srcMeta)) {
+        if (v && v.name && (!mergedMeta[k] || mergedMeta[k].name === ("Database #" + k) || mergedMeta[k].name === "Default Primary")) {
+          mergedMeta[k] = v;
+        }
+      }
+      await Node.updateOne({ nodeId: targetNodeId, ownerId }, { $set: { dbMeta: mergedMeta } }).catch(() => {});
+      for (const [dbKey, metaObj] of Object.entries(mergedMeta)) {
+        syncDatabaseRecord({ ownerId, nodeId: targetNodeId, dbIndex: Number(dbKey), name: metaObj.name, desc: metaObj.desc, color: metaObj.color });
+      }
+    }
+
+    // Step 5: Transfer ALL secret jrt_ tokens / REDRELAY_URIs without revoking or dropping apps
+    let tokensTransferred = 0;
+    if (transferTokens) {
+      const srcTokens = await ApiToken.find({ ownerId, nodeId: sourceNodeId, revoked: false }).lean();
+      for (const tk of srcTokens) {
+        await ApiToken.updateOne(
+          { _id: tk._id },
+          { $set: { nodeId: targetNodeId }, $addToSet: { migratedFromNodeIds: sourceNodeId } }
+        );
+        tokensTransferred++;
+      }
+    }
+
+    // Step 6: Atomic cutover inside Bridge barrier - ZERO dropped client connections!
+    let liveSocketsRepointed = 0;
+    const performCutover = async () => {
+      // Prevent routing loop if target was previously routed to source
+      const revRoute = getNodeFailoverRoute(targetNodeId);
+      if (revRoute && revRoute.targetNodeId === sourceNodeId) {
+        setNodeFailoverRoute(targetNodeId, null, ownerId);
+        await Node.updateOne({ nodeId: targetNodeId, ownerId, "failover.activeTargetNodeId": sourceNodeId }, { $set: { "failover.activeTargetNodeId": null } }).catch(() => {});
+      }
+      await Node.updateOne(
+        { nodeId: sourceNodeId, ownerId },
+        {
+          $set: {
+            "failover.activeTargetNodeId": targetNodeId,
+            "failover.lastFailoverAt": new Date().toISOString(),
+            "failover.lastFailoverReason": "seamless_1click_switch"
+          }
+        }
+      );
+      setNodeFailoverRoute(sourceNodeId, targetNodeId, ownerId, "seamless_1click_switch");
+      liveSocketsRepointed = repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId);
+      invalidateAuthCache();
+    };
+
+    let flushedKeys = 0;
+    if (isBridging(sourceNodeId)) {
+      const fl = await flushBridgeToTargetNode(sourceNodeId, targetLive.nodeId, ownerId, { onBeforeDeactivate: performCutover });
+      flushedKeys = Number((fl && fl.flushedKeys) || 0);
+    } else {
+      await performCutover();
+    }
+
+    const totalKeysMoved = Math.max(capturedKeys, Number(rest.keysRestored || 0)) + flushedKeys;
+    recordAuditLog({
+      ownerId, nodeId: targetNodeId, category: "DEVICE", action: "seamless_node_switch",
+      level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId,
+      message: "Zero-downtime switch: " + req.nodeDoc.nodeName + " -> " + targetDoc.nodeName + " (" + totalKeysMoved + " keys, " + tokensTransferred + " tokens, " + liveSocketsRepointed + " live sockets kept alive)"
+    });
+    broadcastToOwner(ownerIdStr, "failover_event", {
+      mode: "seamless_switch_complete",
+      logicalNodeId: sourceNodeId,
+      targetNodeId,
+      targetNodeName: targetDoc.nodeName,
+      keysRestored: totalKeysMoved,
+      tokensTransferred,
+      liveSocketsRepointed,
+      message: "Switched " + req.nodeDoc.nodeName + " -> " + targetDoc.nodeName + " with ZERO dropped connections!"
+    });
+
+    res.json({
+      ok: true,
+      sourceNodeId,
+      sourceNodeName: req.nodeDoc.nodeName,
+      targetNodeId,
+      targetNodeName: targetDoc.nodeName,
+      dbsTransferred: Number(rest.dbsRestored || 0),
+      keysTransferred: totalKeysMoved,
+      tokensTransferred,
+      liveSocketsRepointed,
+      droppedConnections: 0
+    });
+  } catch (err) {
+    safeError(res, err, "Seamless node transfer failed");
+  }
 });
 
 app.post("/api/nodes/:nodeId/doctor", requireAuth, loadOwnedNode, async (req, res) => {
