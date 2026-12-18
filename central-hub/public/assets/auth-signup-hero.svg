@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 260" fill="none">
+  <defs>
+    <linearGradient id="asBg" x1="0" y1="0" x2="600" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="50%" stop-color="#0d1226"/>
+      <stop offset="100%" stop-color="#140e1d"/>
+    </linearGradient>
+    <linearGradient id="asPipe" x1="168" y1="130" x2="432" y2="130" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="asGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="600" height="260" rx="18" fill="url(#asBg)"/>
+  <g opacity="0.1" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 52H600M0 104H600M0 156H600M0 208H600M75 0V260M150 0V260M225 0V260M300 0V260M375 0V260M450 0V260M525 0V260"/>
+  </g>
+  <circle cx="102" cy="130" r="68" fill="#ff405e" opacity="0.12" filter="url(#asGlow)"/>
+  <circle cx="300" cy="130" r="74" fill="#38bdf8" opacity="0.12" filter="url(#asGlow)"/>
+  <circle cx="498" cy="130" r="68" fill="#10b981" opacity="0.12" filter="url(#asGlow)"/>
+
+  <!-- Animated Launch Pipeline -->
+  <path d="M180 130 H220" stroke="url(#asPipe)" stroke-width="2.6" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M380 130 H420" stroke="url(#asPipe)" stroke-width="2.6" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4" fill="#ff405e" filter="url(#asGlow)">
+    <animateMotion dur="1.4s" repeatCount="indefinite" path="M180 130 H220"/>
+  </circle>
+  <circle r="4" fill="#10b981" filter="url(#asGlow)">
+    <animateMotion dur="1.4s" repeatCount="indefinite" path="M380 130 H420"/>
+  </circle>
+
+  <!-- Step 01: Create Workspace -->
+  <rect x="24" y="64" width="156" height="132" rx="16" fill="#0d1323" stroke="#ff405e" stroke-opacity="0.6" stroke-width="1.6"/>
+  <rect x="38" y="78" width="66" height="18" rx="6" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="46" y="90" fill="#fda4af" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">STEP 01</text>
+  <text x="38" y="118" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">Workspace</text>
+  <text x="38" y="137" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.6">Owner-Isolated</text>
+  <text x="38" y="152" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.6">Scrypt + HttpOnly</text>
+  <rect x="38" y="164" width="118" height="19" rx="5" fill="#10b981" fill-opacity="0.16"/>
+  <text x="46" y="177" fill="#34d399" font-family="ui-monospace,monospace" font-size="8" font-weight="700">✓ ~15 Seconds</text>
+
+  <!-- Step 02: Link Phone / PC / Cloud -->
+  <rect x="222" y="64" width="156" height="132" rx="16" fill="#0c1526" stroke="#38bdf8" stroke-opacity="0.62" stroke-width="1.6"/>
+  <rect x="236" y="78" width="66" height="18" rx="6" fill="#38bdf8" fill-opacity="0.2"/>
+  <text x="244" y="90" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">STEP 02</text>
+  <text x="236" y="118" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">Link Edge Node</text>
+  <text x="236" y="137" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">npm i -g redrelay</text>
+  <text x="236" y="152" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">1-Click Approve</text>
+  <rect x="236" y="164" width="128" height="19" rx="5" fill="#38bdf8" fill-opacity="0.16"/>
+  <text x="244" y="177" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8" font-weight="700">Auto-Heal ABI + WSS</text>
+
+  <!-- Step 03: Connect App via REDRELAY_URI -->
+  <rect x="420" y="64" width="156" height="132" rx="16" fill="#0c1722" stroke="#10b981" stroke-opacity="0.62" stroke-width="1.6"/>
+  <rect x="434" y="78" width="66" height="18" rx="6" fill="#10b981" fill-opacity="0.2"/>
+  <text x="442" y="90" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">STEP 03</text>
+  <text x="434" y="118" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">Go Live!</text>
+  <text x="434" y="137" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">REDRELAY_URI</text>
+  <text x="434" y="152" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">Drop-In ioredis</text>
+  <rect x="434" y="164" width="122" height="19" rx="5" fill="#a78bfa" fill-opacity="0.18"/>
+  <text x="442" y="177" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8" font-weight="700">32 DBs · HA Ready</text>
+
+  <!-- Top & Bottom Labels -->
+  <text x="300" y="34" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="9.5" font-weight="700" letter-spacing="1.4">ZERO-FRICTION ONBOARDING PIPELINE</text>
+  <circle cx="240" cy="226" r="3.5" fill="#10b981">
+    <animate attributeName="opacity" values="1;0.3;1" dur="1.6s" repeatCount="indefinite"/>
+  </circle>
+  <text x="250" y="229" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.5">Ready in ~3 min · Free 24x7 on Android Termux</text>
+</svg>

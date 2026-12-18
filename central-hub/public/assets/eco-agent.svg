@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 190" fill="none">
+  <defs>
+    <linearGradient id="agBg" x1="0" y1="0" x2="320" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1626"/>
+      <stop offset="100%" stop-color="#070b14"/>
+    </linearGradient>
+    <linearGradient id="agPhone" x1="34" y1="20" x2="122" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="agBeam" x1="126" y1="95" x2="292" y2="95" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="55%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <filter id="agGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="320" height="190" rx="16" fill="url(#agBg)"/>
+  <g opacity="0.14" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 40H320M0 80H320M0 120H320M0 160H320M64 0V190M128 0V190M192 0V190M256 0V190"/>
+  </g>
+  <circle cx="80" cy="96" r="56" fill="#10b981" opacity="0.12" filter="url(#agGlow)"/>
+  <circle cx="246" cy="95" r="46" fill="#38bdf8" opacity="0.12" filter="url(#agGlow)"/>
+  <rect x="34" y="20" width="88" height="150" rx="16" fill="url(#agPhone)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.5"/>
+  <rect x="41" y="34" width="74" height="122" rx="9" fill="#060911" stroke="#334155" stroke-width="1"/>
+  <rect x="65" y="26" width="26" height="3.5" rx="2" fill="#475569"/>
+  <text x="48" y="52" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">~ $ redrelay</text>
+  <rect x="48" y="60" width="60" height="16" rx="4" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-opacity="0.45"/>
+  <text x="53" y="71" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">REDIS 8 UP</text>
+  <rect x="48" y="82" width="60" height="14" rx="4" fill="#38bdf8" fill-opacity="0.14"/>
+  <text x="53" y="92" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7">ACL: FENCED</text>
+  <rect x="48" y="102" width="60" height="14" rx="4" fill="#a78bfa" fill-opacity="0.14"/>
+  <text x="53" y="112" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="7">AOF: 1SEC</text>
+  <rect x="48" y="122" width="60" height="22" rx="5" fill="#0f172a" stroke="#1e293b"/>
+  <circle cx="57" cy="133" r="3" fill="#10b981">
+    <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite"/>
+  </circle>
+  <text x="64" y="136" fill="#e2e8f0" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">31C SAFE</text>
+  <path d="M126 95 H206" stroke="url(#agBeam)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4" fill="#38bdf8" filter="url(#agGlow)">
+    <animateMotion dur="1.6s" repeatCount="indefinite" path="M126 95 L206 95"/>
+  </circle>
+  <rect x="210" y="34" width="84" height="32" rx="9" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45"/>
+  <text x="220" y="48" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">TERMUX + PC</text>
+  <text x="220" y="59" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">Auto-Heal ABI</text>
+  <rect x="210" y="79" width="84" height="32" rx="9" fill="#0f172a" stroke="#ff405e" stroke-opacity="0.5"/>
+  <text x="220" y="93" fill="#fb7185" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">OUTBOUND WSS</text>
+  <text x="220" y="104" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">0 Open Ports</text>
+  <rect x="210" y="124" width="84" height="32" rx="9" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.45"/>
+  <text x="220" y="138" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">AES-256 RRB3</text>
+  <text x="220" y="149" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">Local + S3 DR</text>
+</svg>

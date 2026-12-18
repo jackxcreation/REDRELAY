@@ -18,6 +18,7 @@ const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig } = require("./alerts");
 const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
 const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
+const { attachRenderRoutes } = require("./render-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
@@ -297,6 +298,52 @@ app.post("/api/auth/change-password", requireAuth, async (req, res) => {
   } catch (err) { safeError(res, err); }
 });
 
+function sanitizeUserPreferences(raw, existing) {
+  const base = Object.assign({
+    defaultConsistency: "strong",
+    theme: "dark",
+    accent: "coral",
+    glassFx: "full",
+    cardTilt: true,
+    pointerSpotlight: true,
+    buttonRipple: true,
+    tabAnimations: true,
+    compactDensity: false,
+    autoStreamSse: true,
+    showOnboarding: true
+  }, existing && typeof existing === "object" ? existing : {});
+  const src = (raw && typeof raw === "object") ? raw : {};
+  if (src.defaultConsistency === "strong" || src.defaultConsistency === "eventual") base.defaultConsistency = src.defaultConsistency;
+  if (src.theme === "dark" || src.theme === "light") base.theme = src.theme;
+  if (["coral", "cyan", "emerald", "violet", "amber"].includes(src.accent)) base.accent = src.accent;
+  if (src.glassFx === "full" || src.glassFx === "lite") base.glassFx = src.glassFx;
+  for (const bk of ["cardTilt", "pointerSpotlight", "buttonRipple", "tabAnimations", "compactDensity", "autoStreamSse", "showOnboarding"]) {
+    if (typeof src[bk] === "boolean") base[bk] = src[bk];
+  }
+  return base;
+}
+
+app.get("/api/user/preferences", requireAuth, async (req, res) => {
+  try {
+    const u = await User.findById(req.user._id).select("username email loginCount lastLoginAt createdAt preferences").lean();
+    res.json({
+      ok: true,
+      preferences: sanitizeUserPreferences({}, u && u.preferences),
+      account: u ? { username: u.username, email: u.email, loginCount: u.loginCount || 1, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt } : null
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/user/preferences", requireAuth, async (req, res) => {
+  try {
+    const u = await User.findById(req.user._id).select("preferences").lean();
+    const merged = sanitizeUserPreferences(req.body || {}, u && u.preferences);
+    await User.updateOne({ _id: req.user._id }, { $set: { preferences: merged } });
+    recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "user_preferences_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Updated workspace preferences (theme=" + merged.theme + ", accent=" + merged.accent + ", fx=" + merged.glassFx + ")" });
+    res.json({ ok: true, preferences: merged });
+  } catch (err) { safeError(res, err); }
+});
+
 // 3. PAIRING & REMOTE UNLINK
 app.post("/api/pair/init", async (req, res) => {
   try {
@@ -493,7 +540,7 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
         const redeemed = await CloudCredential.findOneAndUpdate(
           { _id: scopedCred._id, status: { $in: ["active", "rotating"] } },
           { $set: { status: "revoked", allowedServiceId: scopedCred.allowedServiceId || serviceId, lastUsedAt: new Date() } },
-          { new: true }
+          { returnDocument: "after" }
         );
         if (!redeemed) {
           return res.status(401).json({ ok: false, error: "Single-use GitHub bootstrap credential already redeemed" });
@@ -599,11 +646,24 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
       node = await Node.findOne({ ownerId: user._id, deviceId });
       if (node) {
         disconnectNode(node.nodeId, 1000, "Render container restarted");
-        node.nodeName = nodeName;
+        if (!node.nodeName || node.nodeName.startsWith("Render-")) node.nodeName = nodeName;
         node.nodeSecretHash = nodeSecretHash;
         node.runtimeType = provider;
         node.revoked = false;
-        node.cloudMeta = Object.assign({}, node.cloudMeta || {}, cloudMeta);
+        const prevCm = node.cloudMeta || {};
+        const mergedCm = Object.assign({}, prevCm, cloudMeta);
+        if (prevCm.keepAliveUrl && !safeKeepAliveUrl) mergedCm.keepAliveUrl = prevCm.keepAliveUrl;
+        if (prevCm.pingIntervalMs) mergedCm.pingIntervalMs = prevCm.pingIntervalMs;
+        if (typeof prevCm.keepAlivePaused === "boolean") mergedCm.keepAlivePaused = prevCm.keepAlivePaused;
+        if (prevCm.deployHookUrlEnc) mergedCm.deployHookUrlEnc = prevCm.deployHookUrlEnc;
+        if (prevCm.deployHookHint) mergedCm.deployHookHint = prevCm.deployHookHint;
+        if (prevCm.lastPingAt) {
+          mergedCm.lastPingAt = prevCm.lastPingAt;
+          mergedCm.lastPingMs = prevCm.lastPingMs;
+          mergedCm.lastPingOk = prevCm.lastPingOk;
+          mergedCm.pingCount = prevCm.pingCount;
+        }
+        node.cloudMeta = mergedCm;
         node.profile = Object.assign({}, node.profile || {}, safeProfile, { platformType: provider });
         if (safeTel) node.lastTelemetry = safeTel;
         if (!node.masterPasswordHash) {
@@ -638,8 +698,12 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
       const dur = (safeProfile && safeProfile.durabilityClass) || "ephemeral";
       Node.updateOne({ nodeId: node.nodeId }, { $set: { durabilityClass: dur } }).catch(() => {});
     }
-    if (safeKeepAliveUrl) {
-      registerCloudKeepAlive(node.nodeId, user._id, safeKeepAliveUrl, "render");
+    const effKeepAliveUrl = (node.cloudMeta && node.cloudMeta.keepAliveUrl) || safeKeepAliveUrl;
+    if (effKeepAliveUrl) {
+      registerCloudKeepAlive(node.nodeId, user._id, effKeepAliveUrl, "render", {
+        intervalMs: node.cloudMeta && node.cloudMeta.pingIntervalMs,
+        paused: Boolean(node.cloudMeta && node.cloudMeta.keepAlivePaused)
+      });
     }
 
     syncDatabaseRecord({ ownerId: user._id, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "Render Cloud Redis DB", color: "#38bdf8" });
@@ -1203,7 +1267,7 @@ app.delete("/api/cloud/credentials/:credId", requireAuth, async (req, res) => {
     const cred = await CloudCredential.findOneAndUpdate(
       { credId: req.params.credId, ownerId: req.user._id },
       { $set: { status: "revoked", pendingSecretHash: null } },
-      { new: true }
+      { returnDocument: "after" }
     ).lean();
     if (!cred) return res.status(404).json({ ok: false, error: "Cloud credential not found" });
     if (cred.boundNodeId) disconnectNode(cred.boundNodeId, 4401, "Cloud credential revoked");
@@ -1358,6 +1422,84 @@ app.get("/api/nodes/:nodeId/configs", requireAuth, loadOwnedNode, async (req, re
   } catch (err) { safeError(res, err); }
 });
 
+app.get("/api/nodes/:nodeId/settings", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const n = req.nodeDoc;
+    const live = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, req.user._id) : activeNodes.get(n.nodeId);
+    const online = Boolean(live && live.ws && live.ws.readyState === 1);
+    let liveSynced = false;
+    let settings = Object.assign({
+      redisMaxMemory: (n.configSnapshot && n.configSnapshot.maxmemory) || "384mb",
+      redisEvictionPolicy: (n.configSnapshot && n.configSnapshot.policy) || "noeviction",
+      aofEnabled: n.configSnapshot && n.configSnapshot.aofEnabled !== undefined ? Boolean(n.configSnapshot.aofEnabled) : true,
+      maxPipelineSize: Number((n.configSnapshot && n.configSnapshot.maxPipelineSize) || 100),
+      maxResponseBytes: Number((n.configSnapshot && n.configSnapshot.maxResponseBytes) || 4194304),
+      redisUseUnixSocket: Boolean(n.configSnapshot && n.configSnapshot.redisUseUnixSocket),
+      auditLogWrites: n.configSnapshot && n.configSnapshot.auditLogWrites !== undefined ? Boolean(n.configSnapshot.auditLogWrites) : true,
+      auditLogReads: Boolean(n.configSnapshot && n.configSnapshot.auditLogReads),
+      powerOverride: (n.configSnapshot && n.configSnapshot.powerOverride) || "auto",
+      thermalEcoOn: Number((n.configSnapshot && n.configSnapshot.thermalEcoOn) || 39),
+      thermalThrottleOn: Number((n.configSnapshot && n.configSnapshot.thermalThrottleOn) || 43),
+      thermalHardCutoffC: Number((n.configSnapshot && n.configSnapshot.thermalHardCutoffC) || 46),
+      telemetryIntervalMs: Number((n.configSnapshot && n.configSnapshot.telemetryIntervalMs) || 15000),
+      gpsIntervalMs: Number((n.configSnapshot && n.configSnapshot.gpsIntervalMs) || 60000),
+      backupIntervalMin: Number((n.configSnapshot && n.configSnapshot.backupIntervalMin) || 60),
+      backupRetentionCount: Number((n.configSnapshot && n.configSnapshot.backupRetentionCount) || 10),
+      backupEncrypt: n.configSnapshot && n.configSnapshot.backupEncrypt !== undefined ? Boolean(n.configSnapshot.backupEncrypt) : true,
+      backupKeyId: (n.configSnapshot && n.configSnapshot.backupKeyId) || "bk_v1",
+      telemetry: (n.configSnapshot && n.configSnapshot.privacy) || { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false },
+      offsiteBackup: (n.configSnapshot && n.configSnapshot.offsiteBackup) || { enabled: false, endpoint: "", bucket: "", region: "auto", prefix: "redrelay-backups/", accessKeyId: "", hasSecret: false }
+    });
+    if (online) {
+      try {
+        const resp = await sendToNode(n.nodeId, req.user._id, { type: "admin_op", op: "agent_config_get" }, 6000);
+        if (resp && resp.settings) {
+          settings = Object.assign(settings, resp.settings);
+          liveSynced = true;
+        }
+      } catch {}
+    }
+    res.json({
+      ok: true,
+      online,
+      liveSynced,
+      settings,
+      node: {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        group: n.group || "default",
+        tags: n.tags || [],
+        maintenance: Boolean(n.maintenance),
+        masterPasswordHint: n.masterPasswordHint || "Not set",
+        runtimeType: n.runtimeType || "termux",
+        agentVersion: n.agentVersion || "3.2.2",
+        alertConfig: mergeAlertConfig(n.alertConfig)
+      }
+    });
+  } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/nodes/:nodeId/settings", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    const raw = (req.body && typeof req.body === "object") ? req.body : {};
+    const out = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", correlationId: req.correlationId, op: "agent_config_update", payload: raw }, 12000);
+    const safeSettings = (out && out.settings) ? out.settings : {};
+    // Persist safe redacted snapshot in MongoDB (NEVER log or persist raw offsiteBackup.secretAccessKey!)
+    const safeSnapshot = Object.assign({}, req.nodeDoc.configSnapshot || {}, safeSettings, {
+      maxmemory: safeSettings.redisMaxMemory || (req.nodeDoc.configSnapshot && req.nodeDoc.configSnapshot.maxmemory),
+      policy: safeSettings.redisEvictionPolicy || (req.nodeDoc.configSnapshot && req.nodeDoc.configSnapshot.policy)
+    });
+    await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { configSnapshot: safeSnapshot } }).catch(() => {});
+    saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_settings", config: safeSettings, updatedBy: req.user.username });
+    recordAuditLog({
+      ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "node_settings_updated",
+      level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId,
+      message: "Updated node settings (" + ((out && Array.isArray(out.appliedFields) ? out.appliedFields.join(", ") : "live")) + ")"
+    });
+    res.json({ ok: true, ...out });
+  } catch (err) { safeError(res, err); }
+});
+
 // 5. DROP-IN GATEWAY
 async function authenticateGateway(req, res, next) {
   try {
@@ -1436,6 +1578,7 @@ app.get("/audit", authenticateGateway, async (req, res) => {
 });
 
 attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp });
+attachRenderRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
@@ -1483,10 +1626,17 @@ app.get("/signup", async (req, res) => {
   return res.sendFile(path.join(PUBLIC_DIR, "signup.html"));
 });
 
-app.get(["/", "/pair", "/dashboard", "/console"], async (req, res) => {
+app.get("/", (req, res) => {
+  if (req.query && typeof req.query.code === "string" && req.query.code.trim()) {
+    return res.redirect(302, "/pair?code=" + encodeURIComponent(req.query.code.trim()));
+  }
+  return res.sendFile(path.join(PUBLIC_DIR, "landing.html"));
+});
+
+app.get(["/pair", "/dashboard", "/console"], async (req, res) => {
   const { dbReady, session } = await resolveSessionUserSafe(req);
   if (dbReady && !session) {
-    const targetNext = req.originalUrl && req.originalUrl !== "/" ? sanitizeNextPath(req.originalUrl) : "";
+    const targetNext = req.originalUrl ? sanitizeNextPath(req.originalUrl) : "";
     const qs = targetNext && targetNext !== "/console" ? ("?next=" + encodeURIComponent(targetNext)) : "";
     return res.redirect(302, "/login" + qs);
   }
@@ -1544,7 +1694,7 @@ async function start() {
       const renderNodes = await Node.find({ runtimeType: "render", revoked: false }).lean().catch(() => []);
       for (const rn of renderNodes) {
         if (rn.cloudMeta && rn.cloudMeta.keepAliveUrl) {
-          validateRenderKeepAliveUrl(rn.cloudMeta.keepAliveUrl).then((u) => { if (u) registerCloudKeepAlive(rn.nodeId, rn.ownerId, u, "render"); }).catch(() => {});
+          validateRenderKeepAliveUrl(rn.cloudMeta.keepAliveUrl).then((u) => { if (u) registerCloudKeepAlive(rn.nodeId, rn.ownerId, u, "render", { intervalMs: rn.cloudMeta.pingIntervalMs, paused: Boolean(rn.cloudMeta.keepAlivePaused) }); }).catch(() => {});
         }
       }
       // Fail-closed: NEVER swallow rehydrateBridgesOnStartup() errors and report ready!
@@ -1629,4 +1779,4 @@ async function start() {
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });
-module.exports = { app, server, start, sanitizeNextPath };
+module.exports = { app, server, start, sanitizeNextPath, sanitizeUserPreferences };

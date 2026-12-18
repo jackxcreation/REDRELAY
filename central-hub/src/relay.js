@@ -893,8 +893,18 @@ function renderPrometheusMetrics() {
 // RENDER CLOUD 5-MINUTE PING-PONG KEEP-ALIVE ENGINE
 // ============================================================================
 const CLOUD_PING_INTERVAL_MS = 5 * 60 * 1000;
+const CLOUD_PING_MIN_MS = 2 * 60 * 1000;
+const CLOUD_PING_MAX_MS = 14 * 60 * 1000;
+const CLOUD_PING_TICK_MS = 30 * 1000;
+const CLOUD_PING_HISTORY_MAX = 24;
 const cloudPingRegistry = new Map(); // nodeId -> { ownerId, keepAliveUrl, provider, state }
 let cloudPingLoopTimer = null;
+
+function clampCloudPingIntervalMs(rawMs) {
+  const n = Number(rawMs);
+  if (!Number.isFinite(n) || n <= 0) return CLOUD_PING_INTERVAL_MS;
+  return Math.max(CLOUD_PING_MIN_MS, Math.min(CLOUD_PING_MAX_MS, Math.round(n)));
+}
 
 async function validateRenderKeepAliveUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -919,9 +929,54 @@ async function validateRenderKeepAliveUrl(rawUrl) {
   return assertSafeWebhookUrl(trimmed);
 }
 
+function formatCloudPingState(entry) {
+  if (!entry) return null;
+  const st = entry.state || {};
+  const total = Number(st.pingCount || 0);
+  const okCnt = Number(st.successCount || 0);
+  const uptimePct = total > 0 ? Number(((okCnt / total) * 100).toFixed(1)) : 100;
+  return {
+    ...st,
+    history: Array.isArray(st.history) ? st.history.slice(0, CLOUD_PING_HISTORY_MAX) : [],
+    uptimePct,
+    keepAliveUrl: entry.keepAliveUrl,
+    intervalMs: st.intervalMs || CLOUD_PING_INTERVAL_MS,
+    paused: Boolean(st.paused)
+  };
+}
+
 function getCloudPingState(nodeId) {
   const entry = cloudPingRegistry.get(nodeId);
-  return entry ? { ...entry.state, keepAliveUrl: entry.keepAliveUrl, intervalMs: CLOUD_PING_INTERVAL_MS } : null;
+  return formatCloudPingState(entry);
+}
+
+function listCloudPingStatesForOwner(ownerId) {
+  const out = {};
+  const oid = String(ownerId || "");
+  for (const [nid, entry] of cloudPingRegistry.entries()) {
+    if (String(entry.ownerId) === oid) out[nid] = formatCloudPingState(entry);
+  }
+  return out;
+}
+
+function setCloudKeepAliveOptions(nodeId, opts) {
+  const entry = cloudPingRegistry.get(nodeId);
+  if (!entry) return null;
+  const o = opts || {};
+  if (typeof o.keepAliveUrl === "string" && o.keepAliveUrl.trim()) {
+    entry.keepAliveUrl = o.keepAliveUrl.trim();
+  }
+  if (o.intervalMs !== undefined) {
+    entry.state.intervalMs = clampCloudPingIntervalMs(o.intervalMs);
+  }
+  if (typeof o.paused === "boolean") {
+    entry.state.paused = o.paused;
+    entry.state.active = !o.paused;
+  }
+  entry.state.nextPingAt = entry.state.paused
+    ? null
+    : new Date(Date.now() + (entry.state.intervalMs || CLOUD_PING_INTERVAL_MS)).toISOString();
+  return formatCloudPingState(entry);
 }
 
 async function pingRenderNodeNow(nodeId, expectedOwnerId) {
@@ -954,13 +1009,22 @@ async function pingRenderNodeNow(nodeId, expectedOwnerId) {
 
   const latencyMs = Number((performance.now() - t0).toFixed(1));
   const nowIso = new Date().toISOString();
+  const intervalMs = entry.state.intervalMs || CLOUD_PING_INTERVAL_MS;
   entry.state.lastPingAt = nowIso;
   entry.state.lastPingMs = latencyMs;
   entry.state.lastPingOk = ok;
   entry.state.lastPingStatus = statusCode;
   entry.state.lastError = errMsg;
+  entry.state.lastPong = pong || null;
   entry.state.pingCount = (entry.state.pingCount || 0) + 1;
-  entry.state.nextPingAt = new Date(Date.now() + CLOUD_PING_INTERVAL_MS).toISOString();
+  entry.state.successCount = (entry.state.successCount || 0) + (ok ? 1 : 0);
+  entry.state.failCount = (entry.state.failCount || 0) + (ok ? 0 : 1);
+  entry.state.consecutiveFailures = ok ? 0 : ((entry.state.consecutiveFailures || 0) + 1);
+  if (!Array.isArray(entry.state.history)) entry.state.history = [];
+  entry.state.history.unshift({ ts: nowIso, ok, statusCode, latencyMs, error: errMsg || null });
+  if (entry.state.history.length > CLOUD_PING_HISTORY_MAX) entry.state.history.length = CLOUD_PING_HISTORY_MAX;
+  entry.state.nextPingAt = entry.state.paused ? null : new Date(Date.now() + intervalMs).toISOString();
+  const uptimePct = Number(((entry.state.successCount / Math.max(1, entry.state.pingCount)) * 100).toFixed(1));
 
   Node.updateOne(
     { nodeId },
@@ -969,7 +1033,8 @@ async function pingRenderNodeNow(nodeId, expectedOwnerId) {
         "cloudMeta.lastPingAt": nowIso,
         "cloudMeta.lastPingMs": latencyMs,
         "cloudMeta.lastPingOk": ok,
-        "cloudMeta.pingCount": entry.state.pingCount
+        "cloudMeta.pingCount": entry.state.pingCount,
+        "cloudMeta.pingUptimePct": uptimePct
       }
     }
   ).catch(() => {});
@@ -982,12 +1047,16 @@ async function pingRenderNodeNow(nodeId, expectedOwnerId) {
     statusCode,
     latencyMs,
     pingCount: entry.state.pingCount,
+    uptimePct,
+    intervalMs,
+    paused: Boolean(entry.state.paused),
     lastPingAt: nowIso,
     nextPingAt: entry.state.nextPingAt,
+    history: entry.state.history.slice(0, 12),
     error: errMsg
   }, nodeId);
 
-  return { ok, statusCode, latencyMs, pingCount: entry.state.pingCount, lastPingAt: nowIso, nextPingAt: entry.state.nextPingAt, pong, error: errMsg };
+  return { ok, statusCode, latencyMs, pingCount: entry.state.pingCount, uptimePct, intervalMs, paused: Boolean(entry.state.paused), lastPingAt: nowIso, nextPingAt: entry.state.nextPingAt, pong, history: entry.state.history.slice(0, CLOUD_PING_HISTORY_MAX), error: errMsg };
 }
 
 function stopCloudPingLoop() {
@@ -997,20 +1066,40 @@ function ensureCloudPingLoop() {
   if (cloudPingLoopTimer) return;
   cloudPingLoopTimer = setInterval(() => {
     if (shutdownInProgress || !primaryHubLease.isValid()) return;
-    for (const [nodeId] of cloudPingRegistry.entries()) {
-      pingRenderNodeNow(nodeId).catch(() => {});
+    const nowMs = Date.now();
+    for (const [nodeId, entry] of cloudPingRegistry.entries()) {
+      if (!entry || !entry.state || entry.state.paused) continue;
+      const dueMs = entry.state.nextPingAt ? new Date(entry.state.nextPingAt).getTime() : 0;
+      if (!dueMs || nowMs >= dueMs) {
+        pingRenderNodeNow(nodeId).catch(() => {});
+      }
     }
-  }, CLOUD_PING_INTERVAL_MS);
+  }, CLOUD_PING_TICK_MS);
   if (typeof cloudPingLoopTimer.unref === "function") cloudPingLoopTimer.unref();
 }
 
-function registerCloudKeepAlive(nodeId, ownerId, keepAliveUrl, provider) {
+function registerCloudKeepAlive(nodeId, ownerId, keepAliveUrl, provider, opts) {
   if (!nodeId || !keepAliveUrl) return false;
+  const o = opts || {};
   const existing = cloudPingRegistry.get(nodeId);
-  const prevState = existing ? existing.state : {
-    active: true, lastPingAt: null, lastPingMs: null, lastPingOk: null,
-    lastPingStatus: 0, lastError: null, pingCount: 0,
-    nextPingAt: new Date(Date.now() + CLOUD_PING_INTERVAL_MS).toISOString()
+  const intervalMs = o.intervalMs !== undefined
+    ? clampCloudPingIntervalMs(o.intervalMs)
+    : (existing && existing.state && existing.state.intervalMs) || CLOUD_PING_INTERVAL_MS;
+  const paused = typeof o.paused === "boolean"
+    ? o.paused
+    : Boolean(existing && existing.state && existing.state.paused);
+  const prevState = existing ? Object.assign({}, existing.state, {
+    active: !paused,
+    paused,
+    intervalMs,
+    nextPingAt: paused ? null : (existing.state.nextPingAt || new Date(Date.now() + intervalMs).toISOString())
+  }) : {
+    active: !paused, paused, intervalMs,
+    lastPingAt: null, lastPingMs: null, lastPingOk: null,
+    lastPingStatus: 0, lastError: null, lastPong: null,
+    pingCount: 0, successCount: 0, failCount: 0, consecutiveFailures: 0,
+    history: [],
+    nextPingAt: paused ? null : new Date(Date.now() + intervalMs).toISOString()
   };
   cloudPingRegistry.set(nodeId, { ownerId: String(ownerId), keepAliveUrl: String(keepAliveUrl), provider: provider || "render", state: prevState });
   ensureCloudPingLoop();
@@ -1216,7 +1305,9 @@ function attachWebSockets(httpServer) {
         } else {
           const isTimeout = msg.code === 504;
           recordNodeMetric(ws.nodeId, { ok: false, failureKind: isTimeout ? "timeout" : "error", opType: p.opType, hubAgentRttMs: isTimeout ? hubAgentRttMs : null, correlationId: p.correlationId });
-          p.reject(Object.assign(new Error(msg.error || "Node error"), { statusCode: msg.code || 500 }));
+          const rejectErr = Object.assign(new Error(msg.error || "Node error"), { statusCode: msg.code || 500 });
+          if (msg.errCode) rejectErr.code = String(msg.errCode);
+          p.reject(rejectErr);
         }
         return;
       }
@@ -1227,12 +1318,28 @@ function attachWebSockets(httpServer) {
         if (msg.profile) patch.profile = msg.profile;
         if (msg.runtimeType) patch.runtimeType = msg.runtimeType;
         if (msg.cloudMeta && typeof msg.cloudMeta === "object") {
-          patch.cloudMeta = msg.cloudMeta;
+          const allowedCloudFields = [
+            "provider", "serviceId", "serviceName", "region", "externalUrl", "ip",
+            "repo", "workflow", "runId", "runUrl", "slotId", "maxRuntimeMin", "endsAt",
+            "workflowRunId", "canonicalNodeId"
+          ];
+          for (const fk of allowedCloudFields) {
+            if (msg.cloudMeta[fk] !== undefined && msg.cloudMeta[fk] !== "") {
+              patch["cloudMeta." + fk] = msg.cloudMeta[fk];
+            }
+          }
           if (msg.runtimeType === "render" && msg.cloudMeta.keepAliveUrl) {
             validateRenderKeepAliveUrl(msg.cloudMeta.keepAliveUrl).then((safeUrl) => {
               if (safeUrl) {
-                registerCloudKeepAlive(ws.nodeId, ws.ownerId, safeUrl, "render");
-                setTimeout(() => pingRenderNodeNow(ws.nodeId).catch(() => {}), 4000).unref();
+                const existingPing = getCloudPingState(ws.nodeId);
+                if (!existingPing || !existingPing.keepAliveUrl) {
+                  Node.updateOne({ nodeId: ws.nodeId }, { $set: { "cloudMeta.keepAliveUrl": safeUrl } }).catch(() => {});
+                  registerCloudKeepAlive(ws.nodeId, ws.ownerId, safeUrl, "render");
+                }
+                const stNow = getCloudPingState(ws.nodeId);
+                if (stNow && !stNow.paused) {
+                  setTimeout(() => pingRenderNodeNow(ws.nodeId).catch(() => {}), 4000).unref();
+                }
               }
             }).catch(() => {});
           }
@@ -1450,6 +1557,6 @@ module.exports = {
   recordNodeMetric, getLatencyStats, resetMetricsForTest, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
-  validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
+  validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState, setCloudKeepAliveOptions, listCloudPingStatesForOwner, clampCloudPingIntervalMs,
   broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch
 };

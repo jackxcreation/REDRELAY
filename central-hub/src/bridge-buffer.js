@@ -228,7 +228,7 @@ async function appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expiresAt) {
           const st = await BridgeState.findOneAndUpdate(
             { ownerId: ctx.ownerId, logicalNodeId },
             { $inc: { nextSeq: 1, pendingCount: 1, pendingBytes: encodedBytes }, $set: { updatedAt: new Date() } },
-            { upsert: true, new: true, session }
+            { upsert: true, returnDocument: "after", session }
           );
           opDoc = makeOpDoc(st.nextSeq);
           await BridgeOpLog.create([opDoc], { session });
@@ -249,7 +249,7 @@ async function appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expiresAt) {
       const st = await BridgeState.findOneAndUpdate(
         { ownerId: ctx.ownerId, logicalNodeId },
         { $inc: { nextSeq: 1, pendingCount: 1, pendingBytes: encodedBytes }, $set: { updatedAt: new Date() } },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
       const allocatedSeq = st.nextSeq;
       opDoc = makeOpDoc(allocatedSeq);

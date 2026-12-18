@@ -28,6 +28,7 @@
     logout: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
     user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
     help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
     cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
     code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
     ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
@@ -49,6 +50,7 @@
       id: "infrastructure", label: "Infrastructure",
       items: [
         { id: "nav-devices", tab: "devices", label: "Devices & Fleet", icon: "devices" },
+        { id: "nav-render", tab: "render", label: "Render Cloud", icon: "cloud", badgeId: "navRenderOnlineBadge" },
         { id: "nav-github", tab: "github", label: "GitHub Workflows", icon: "cloud", badgeId: "navGhActiveBadge" },
         { id: "nav-apps", tab: "apps", label: "Applications", icon: "apps" },
         { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases & Connections", icon: "dbs" },
@@ -73,6 +75,7 @@
     {
       id: "system", label: "System",
       items: [
+        { id: "nav-guide", tab: "guide", label: "Setup Guides", icon: "book" },
         { id: "nav-settings", tab: "settings", label: "Settings & Security", icon: "settings" }
       ]
     }
@@ -82,6 +85,7 @@
     overview: { crumb: "Overview", title: "Overview & Live Monitor", desc: "Real-time hub health, Redis memory, throughput, latency waterfall, and Connection Doctor." },
     perf: { crumb: "Overview / Performance", title: "Performance Center", desc: "Measured Hub-to-Node RTT percentiles, remote probes, and keyspace command analytics." },
     devices: { crumb: "Infrastructure / Fleet", title: "Devices & Fleet", desc: "Manage permanent Android Termux, desktop, Render, and GitHub Cloud nodes with live telemetry and failover." },
+    render: { crumb: "Infrastructure / Render Cloud", title: "Render Cloud Command Center", desc: "Manage 24x7 Render Redis containers, 5-min anti-sleep keep-alive pings, scoped rrc_ keys, HA failover, memory tuning & deploy blueprints." },
     github: { crumb: "Infrastructure / GitHub Workflows", title: "GitHub Workflows & Live Data", desc: "Inspect active and closed GitHub workflow runs by unique Workflow ID, browse live Redis data, and configure Blue-Green rotation." },
     apps: { crumb: "Infrastructure / Applications", title: "Connected Applications", desc: "Monitor live SDK and WebSocket clients connected to your active node and revoke sessions instantly." },
     dbs: { crumb: "Infrastructure / Databases", title: "Databases & Connections", desc: "Configure isolated Redis logical databases (0–31), manage scoped jrt_ tokens, and generate REDRELAY_URI links." },
@@ -90,6 +94,7 @@
     alerts: { crumb: "Reliability / Alerts", title: "Alert Center", desc: "Track operational incidents, acknowledge or resolve alerts, and customize thresholds and webhooks." },
     backups: { crumb: "Reliability / Backups", title: "Backup & Restore", desc: "Create, verify SHA-256 checksums, and restore AES-256-GCM encrypted RDB snapshots." },
     logs: { crumb: "Reliability / Logs", title: "Activity & Error Logs", desc: "Audit persisted MongoDB records, inspect Hub error logs, and monitor the live SSE node stream." },
+    guide: { crumb: "System / Setup Guides", title: "Setup & Architecture Guides", desc: "Step-by-step illustrated setup instructions for Android Termux, Render Cloud, GitHub Actions, PC, and App SDK." },
     settings: { crumb: "System / Settings", title: "Settings & Security", desc: "Configure Redis memory/eviction policies, power guard, telemetry privacy, account password, and sessions." }
   };
 
@@ -903,7 +908,8 @@
       '<button type="button" class="btn btn-ghost btn-sm" data-qa="browser">' + SVG.browser + "<span>Data Browser</span></button>" +
       '<button type="button" class="btn btn-ghost btn-sm" data-qa="cli">' + SVG.cli + "<span>Web CLI</span></button>" +
       '<button type="button" class="btn btn-ghost btn-sm" data-qa="backup">' + SVG.backups + "<span>Backups</span></button>" +
-      '<button type="button" class="btn btn-ghost btn-sm" data-qa="link">' + SVG.devices + "<span>Link Device</span></button>";
+      '<button type="button" class="btn btn-ghost btn-sm" data-qa="link">' + SVG.devices + "<span>Link Device</span></button>" +
+      '<button type="button" class="btn btn-cyan btn-sm" data-qa="guide">' + SVG.book + "<span>Setup Guides</span></button>";
 
     qbar.addEventListener("click", (e) => {
       const b = e.target.closest("[data-qa]");
@@ -915,6 +921,7 @@
       else if (a === "cli") navigateToTab("cli", null, true);
       else if (a === "backup") navigateToTab("backups", null, true);
       else if (a === "link") window.openModal("linkGuideModal");
+      else if (a === "guide") navigateToTab("guide", null, true);
     });
 
     tabOverview.insertBefore(qbar, tabOverview.firstChild);
@@ -1248,6 +1255,8 @@
       { label: "Settings: Privacy Controls", run: () => navigateToTab("settings", "setSecPrivacy", true) },
       { label: "Settings: Account Security & Sessions", run: () => navigateToTab("settings", "setSecAccount", true) },
       { label: "Toggle Dark / Light Theme", run: () => { const b = document.getElementById("v5ThemeBtn"); if (b) b.click(); } },
+      { label: "Open Render Cloud Command Center (Keep-Alive, Keys & Blueprint)", run: () => navigateToTab("render", null, true) },
+      { label: "Open Step-by-Step Setup Guides (Termux / Render / GitHub / PC)", run: () => navigateToTab("guide", null, true) },
       { label: "Start Interactive Guided Tour", run: () => startGuidedTour() }
     ].forEach((a) => entries.push({ group: "Quick Actions", label: a.label, run: a.run }));
 
@@ -2718,6 +2727,10 @@
   }
 
   bindGithubWorkflowsTabEvents();
+
+  // Expose custom select helpers for dynamic tabs (GitHub / Render / Settings)
+  window.enhanceAllPageSelects = enhanceAllPageSelects;
+  window.syncAllCustomSelects = syncAllCustomSelects;
 
   // Upgrade native selects and boot sync
   enhanceAllPageSelects();

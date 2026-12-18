@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>REDRELAY — Edge Redis Cloud Platform · Zero Open Ports · Phone, PC &amp; Cloud</title>
+<meta name="description" content="Turn any Android Phone (Termux), PC, Render container, or GitHub Actions runner into a hardened 24x7 managed Redis Cloud database with zero open ports, 32 DBs, AES-256-GCM backups, and 1-line REDRELAY_URI SDK." />
+<link rel="stylesheet" href="/redrelay-landing.css" />
+</head>
+<body>
+<!-- Top Scroll Progress Neon Laser -->
+<div class="lp-scroll-progress" aria-hidden="true"><div class="lp-scroll-bar" id="lpScrollBar"></div></div>
+
+<!-- Living Volumetric Aurora + Interactive 60fps Particle Mesh Canvas -->
+<div class="lp-backdrop" aria-hidden="true">
+  <div class="lp-orb lp-orb-1"></div>
+  <div class="lp-orb lp-orb-2"></div>
+  <div class="lp-orb lp-orb-3"></div>
+  <div class="lp-grid"></div>
+  <canvas id="lpNetCanvas" class="lp-net-canvas"></canvas>
+</div>
+
+<!-- ==================== FLOATING LIQUID-GLASS NAVBAR ==================== -->
+<header class="lp-nav-wrap" id="lpNavbar">
+  <div class="lp-container lp-nav">
+    <a href="#top" class="lp-brand" aria-label="RedRelay Home">
+      <div class="lp-logo-anim" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="none">
+          <g class="lp-layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
+          <g class="lp-layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
+          <g class="lp-layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
+        </svg>
+      </div>
+      <div>
+        <div class="lp-brand-title">REDRELAY</div>
+        <div class="lp-brand-sub">EDGE REDIS CLOUD</div>
+      </div>
+    </a>
+
+    <nav class="lp-nav-links" aria-label="Primary Sections">
+      <a href="#ecosystem">Ecosystem</a>
+      <a href="#architecture">How It Works</a>
+      <a href="#features">Features</a>
+      <a href="#setup">Setup Guides</a>
+      <a href="#connect">SDK &amp; URI</a>
+      <a href="#story">Origin Story</a>
+    </nav>
+
+    <div class="lp-nav-actions">
+      <button type="button" class="lp-icon-btn" id="lpThemeBtn" aria-label="Toggle dark or light theme" title="Toggle Theme"></button>
+      <a href="/login" class="lp-btn lp-btn-ghost lp-btn-sm" id="lpLoginNavBtn">Sign In</a>
+      <a href="/signup" class="lp-btn lp-btn-primary lp-btn-sm" id="lpCtaNavBtn">Get Started Free</a>
+      <button type="button" class="lp-icon-btn lp-mobile-toggle" id="lpMobileBtn" aria-label="Open menu">☰</button>
+    </div>
+  </div>
+  <div class="lp-mobile-drawer hidden" id="lpMobileDrawer">
+    <a href="#ecosystem">Ecosystem (Agent · SDK · Hub)</a>
+    <a href="#architecture">Interactive Architecture</a>
+    <a href="#features">Security &amp; Features</a>
+    <a href="#setup">Step-by-Step Setup</a>
+    <a href="#connect">Connect Apps (REDRELAY_URI)</a>
+    <a href="#story">About &amp; Creator</a>
+    <div class="lp-mobile-cta">
+      <a href="/login" class="lp-btn lp-btn-ghost">Sign In</a>
+      <a href="/signup" class="lp-btn lp-btn-primary">Create Free Account</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <!-- ==================== 1. CINEMATIC HERO SECTION ==================== -->
+  <section class="lp-hero">
+    <div class="lp-container lp-hero-grid">
+      <div class="lp-hero-copy" data-reveal="up">
+        <div class="lp-eyebrow">
+          <span class="lp-pulse-dot" aria-hidden="true"></span>
+          <span>v3.9.5 · Redis 7/8 ACL Hardened · Zero Open Ports</span>
+        </div>
+
+        <h1 class="lp-h1">
+          Turn Any Phone, PC or Cloud into Your <span class="lp-grad-text">Private Redis Cloud.</span>
+        </h1>
+
+        <p class="lp-hero-desc">
+          Host a 24x7 managed Redis database on an Android phone (Termux), desktop, Render container, or GitHub Actions runner — behind Jio/Airtel 5G CGNAT with <strong>zero port forwarding</strong>, 32 isolated DBs, AES-256-GCM backups, automatic failover, and a 1-line <code>REDRELAY_URI</code> SDK.
+        </p>
+
+        <div class="lp-hero-ctas">
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpHeroPrimaryBtn">Launch Free Console →</a>
+          <a href="#architecture" class="lp-btn lp-btn-glass lp-btn-lg">Explore Live Architecture</a>
+        </div>
+
+        <!-- 1-Click Quick Install Pill -->
+        <div class="lp-install-pill">
+          <span class="lp-install-prompt">$</span>
+          <code id="lpHeroCmd">npm install -g redrelay@latest</code>
+          <button type="button" class="lp-copy-mini" data-lp-copy="npm install -g redrelay@latest">Copy</button>
+        </div>
+
+        <div class="lp-hero-badges">
+          <span>✓ Free 24x7 Termux Hosting</span>
+          <span>✓ Drop-In <code>ioredis</code> SDK</span>
+          <span>✓ Built in India · 2026</span>
+        </div>
+      </div>
+
+      <!-- Interactive HD Animated Hero Topology Showcase -->
+      <div class="lp-hero-visual" data-reveal="scale" data-reveal-delay="120">
+        <div class="lp-stage-card lp-spot">
+          <div class="lp-stage-top">
+            <div class="lp-dots"><span></span><span></span><span></span></div>
+            <div class="lp-stage-title">LIVE EDGE RELAY SIMULATION</div>
+            <span class="lp-pill-live"><i class="lp-pulse-dot"></i><span id="lpHeroModePill">LIVE WSS · 16ms</span></span>
+          </div>
+
+          <!-- High-Definition Interactive Animated SVG Topology -->
+          <div class="lp-hero-svg-wrap">
+            <svg id="lpHeroSvg" class="lp-hero-svg" viewBox="0 0 600 370" fill="none" role="img" aria-label="RedRelay Live Data Relay Diagram">
+              <defs>
+                <linearGradient id="hBeam1" x1="150" y1="90" x2="290" y2="180" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#ff405e"/>
+                  <stop offset="100%" stop-color="#38bdf8"/>
+                </linearGradient>
+                <linearGradient id="hBeam2" x1="330" y1="185" x2="460" y2="105" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#38bdf8"/>
+                  <stop offset="100%" stop-color="#10b981"/>
+                </linearGradient>
+                <linearGradient id="hBeamFail" x1="330" y1="205" x2="460" y2="285" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#f59e0b"/>
+                  <stop offset="100%" stop-color="#a78bfa"/>
+                </linearGradient>
+                <radialGradient id="hCoreGlow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#ff405e" stop-opacity="0.34"/>
+                  <stop offset="60%" stop-color="#38bdf8" stop-opacity="0.08"/>
+                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+                </radialGradient>
+                <filter id="hNeon" x="-40%" y="-40%" width="180%" height="180%">
+                  <feGaussianBlur stdDeviation="5" result="blur"/>
+                  <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+                </filter>
+              </defs>
+
+              <!-- Ambient Glow Core -->
+              <circle cx="300" cy="185" r="118" fill="url(#hCoreGlow)"/>
+
+              <!-- Connection Paths -->
+              <path id="lpPathAppHub" d="M168 185 C205 185, 212 185, 240 185" stroke="url(#hBeam1)" stroke-width="2.6" stroke-dasharray="6 5" class="lp-svg-flow"/>
+              <path id="lpPathHubPhone" d="M360 172 C402 172, 405 104, 444 104" stroke="url(#hBeam2)" stroke-width="2.6" stroke-dasharray="6 5" class="lp-svg-flow"/>
+              <path id="lpPathHubCloud" d="M360 198 C402 198, 405 270, 444 270" stroke="url(#hBeamFail)" stroke-width="2.2" stroke-dasharray="5 6" opacity="0.38" class="lp-svg-flow-slow"/>
+
+              <!-- Flowing Live Data Packets -->
+              <circle r="4.5" fill="#ff405e" filter="url(#hNeon)">
+                <animateMotion dur="1.7s" repeatCount="indefinite" path="M168 185 C205 185, 212 185, 240 185"/>
+              </circle>
+              <circle id="lpPktPrimary" r="4.5" fill="#10b981" filter="url(#hNeon)">
+                <animateMotion dur="1.8s" repeatCount="indefinite" path="M360 172 C402 172, 405 104, 444 104"/>
+              </circle>
+              <circle id="lpPktStandby" r="4.5" fill="#a78bfa" filter="url(#hNeon)" opacity="0.25">
+                <animateMotion dur="2.2s" repeatCount="indefinite" path="M360 198 C402 198, 405 270, 444 270"/>
+              </circle>
+
+              <!-- NODE 1: Backend Application + SDK -->
+              <g class="lp-svg-node">
+                <rect x="20" y="128" width="148" height="114" rx="16" fill="#0d1323" stroke="#ff405e" stroke-opacity="0.55" stroke-width="1.5"/>
+                <rect x="32" y="140" width="68" height="18" rx="5" fill="#ff405e" fill-opacity="0.18"/>
+                <text x="39" y="152" fill="#fda4af" font-family="ui-monospace,monospace" font-size="8.5" font-weight="700">YOUR APP</text>
+                <text x="32" y="178" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">redrelay-sdk</text>
+                <text x="32" y="197" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="9.5">REDRELAY_URI</text>
+                <text x="32" y="213" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.8">Drop-in ioredis</text>
+                <text x="32" y="229" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.5">Auto-Pipeline ON</text>
+              </g>
+
+              <!-- NODE 2: RedRelay Central Hub Core -->
+              <g class="lp-svg-node">
+                <rect x="240" y="110" width="120" height="150" rx="18" fill="#101729" stroke="#38bdf8" stroke-opacity="0.65" stroke-width="1.8"/>
+                <g transform="translate(274,122) scale(0.82)">
+                  <path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.6"/>
+                  <path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.6"/>
+                  <path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.6"/>
+                  <circle cx="32" cy="20" r="3.5" fill="#10b981"/>
+                </g>
+                <text x="300" y="188" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Central Hub</text>
+                <text x="300" y="205" text-anchor="middle" fill="#38bdf8" font-family="ui-monospace,monospace" font-size="8.5">TLS WSS Relay</text>
+                <rect x="253" y="215" width="94" height="16" rx="5" fill="#10b981" fill-opacity="0.16"/>
+                <text x="300" y="226" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.8" font-weight="700">32 DBs · jrt_ Auth</text>
+                <text x="300" y="246" text-anchor="middle" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="7.8" id="lpSvgBridgeLbl">Bridge: Standby</text>
+              </g>
+
+              <!-- NODE 3A: Primary Android Termux Phone Node -->
+              <g id="lpSvgPhoneNode" class="lp-svg-node">
+                <rect x="444" y="34" width="136" height="128" rx="16" fill="#0c1522" stroke="#10b981" stroke-opacity="0.7" stroke-width="1.6"/>
+                <rect x="456" y="46" width="80" height="18" rx="5" fill="#10b981" fill-opacity="0.18"/>
+                <text x="463" y="58" fill="#34d399" font-family="ui-monospace,monospace" font-size="8" font-weight="700" id="lpSvgPhoneBadge">PRIMARY · LIVE</text>
+                <text x="456" y="83" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Phone / PC</text>
+                <text x="456" y="101" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.8">Termux Redis 8</text>
+                <text x="456" y="117" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.5">ACL rr_runtime</text>
+                <text x="456" y="133" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.5">5G NR · 31C · AOF</text>
+                <text x="456" y="149" fill="#64748b" font-family="ui-monospace,monospace" font-size="7.8">0 Inbound Ports</text>
+              </g>
+
+              <!-- NODE 3B: Standby Render / GitHub Cloud Node -->
+              <g id="lpSvgCloudNode" class="lp-svg-node" opacity="0.65">
+                <rect x="444" y="208" width="136" height="126" rx="16" fill="#111226" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.5"/>
+                <rect x="456" y="220" width="90" height="18" rx="5" fill="#a78bfa" fill-opacity="0.18"/>
+                <text x="463" y="232" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8" font-weight="700" id="lpSvgCloudBadge">STANDBY · HA</text>
+                <text x="456" y="257" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Render / GH</text>
+                <text x="456" y="275" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.8">Cloud Standby</text>
+                <text x="456" y="291" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.5">Mongo OpLog Sync</text>
+                <text x="456" y="307" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.5">5m Keep-Alive</text>
+                <text x="456" y="323" fill="#64748b" font-family="ui-monospace,monospace" font-size="7.8">Zero .env Change</text>
+              </g>
+            </svg>
+          </div>
+
+          <!-- Interactive Simulation Controls + Live Waterfall Output -->
+          <div class="lp-stage-controls">
+            <button type="button" class="lp-btn lp-btn-cyan lp-btn-xs" id="lpSimPingBtn">⚡ Send Live SET Command</button>
+            <button type="button" class="lp-btn lp-btn-amber lp-btn-xs" id="lpSimFailoverBtn">🛡 Simulate Phone Offline (Failover)</button>
+          </div>
+          <div class="lp-stage-log" id="lpHeroSimLog">
+            <span class="lp-log-ok">OK</span> SET user:jack "online" EX 3600 → <strong>16.4ms</strong> (Hub 0.8ms · Net 14.9ms · Agent 0.4ms · Redis 0.3ms)
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 2. ANIMATED METRICS RIBBON ==================== -->
+  <section class="lp-metrics-band">
+    <div class="lp-container">
+      <div class="lp-metrics-grid" data-reveal="up">
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num" data-count="0">0</div>
+          <div class="lp-metric-label">Open Router Ports</div>
+          <div class="lp-metric-sub">100% Outbound TLS WSS Tunnel</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num" data-count="32">32</div>
+          <div class="lp-metric-label">Isolated Redis DBs</div>
+          <div class="lp-metric-sub">DB 0–31 with scoped jrt_ tokens</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num" data-count="256" data-suffix="-bit">256-bit</div>
+          <div class="lp-metric-label">AES-GCM RRB3 Backups</div>
+          <div class="lp-metric-sub">SHA-256 verified + S3 / R2 DR</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num" data-count="4">4</div>
+          <div class="lp-metric-label">Edge &amp; Cloud Targets</div>
+          <div class="lp-metric-sub">Termux · PC · Render · GitHub</div>
+        </div>
+        <div class="lp-metric-cell lp-spot">
+          <div class="lp-metric-num" data-count="125" data-suffix="+">125+</div>
+          <div class="lp-metric-label">Live CI Gate Tests</div>
+          <div class="lp-metric-sub">Real Redis 7 + MongoDB 7 verified</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 3. THE 3-PILLAR ECOSYSTEM ==================== -->
+  <section class="lp-section" id="ecosystem">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">THE REDRELAY ECOSYSTEM</span>
+        <h2>Three Hardened Components. One Unified Redis Cloud.</h2>
+        <p>Every piece — from the edge daemon on your phone to the zero-config Node.js SDK and the multi-tenant Obsidian Central Hub — is engineered together for real-world reliability.</p>
+      </div>
+
+      <div class="lp-eco-grid">
+        <!-- Pillar 1: redrelay Agent -->
+        <article class="lp-eco-card lp-spot" data-reveal="up" data-reveal-delay="40">
+          <div class="lp-eco-img">
+            <img src="/assets/eco-agent.svg" alt="RedRelay Edge Agent running on Termux and PC" loading="lazy" />
+          </div>
+          <div class="lp-eco-body">
+            <div class="lp-eco-meta">
+              <span class="lp-badge lp-b-green">EDGE AGENT &amp; CLI</span>
+              <span class="lp-mono-tag">redrelay@3.2.2</span>
+            </div>
+            <h3>Autonomous Edge Agent</h3>
+            <p>Runs locally on Android F-Droid Termux, Windows/macOS/Linux PC, Render Web Services, or GitHub Actions. Auto-heals OpenSSL/Redis ABI mismatches, enforces real Redis 7/8 ACL isolation, and holds wake-lock 24x7.</p>
+            <ul class="lp-check-list">
+              <li>Separate <code>rr_admin</code> &amp; <code>rr_runtime</code> Redis ACL identities</li>
+              <li>Battery-aware thermal guard &amp; bounded concurrency queue</li>
+              <li>Encrypted RRB3 streaming backups + Offsite S3 / R2 DR</li>
+            </ul>
+            <div class="lp-mini-cmd">
+              <code>npm install -g redrelay@latest</code>
+              <button type="button" class="lp-copy-mini" data-lp-copy="npm install -g redrelay@latest">Copy</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pillar 2: redrelay-sdk -->
+        <article class="lp-eco-card lp-spot" data-reveal="up" data-reveal-delay="120">
+          <div class="lp-eco-img">
+            <img src="/assets/eco-sdk.svg" alt="RedRelay SDK drop-in ioredis adapter code preview" loading="lazy" />
+          </div>
+          <div class="lp-eco-body">
+            <div class="lp-eco-meta">
+              <span class="lp-badge lp-b-purple">CLIENT SDK</span>
+              <span class="lp-mono-tag">redrelay-sdk@3.0.1</span>
+            </div>
+            <h3>Drop-In Node.js SDK</h3>
+            <p>Replace your Redis client in 30 seconds. <code>RedRelayIORedis</code> automatically reads <code>process.env.REDRELAY_URI</code> from your <code>.env</code> with auto-pipelining, idempotent write safety, and full TypeScript declarations.</p>
+            <ul class="lp-check-list">
+              <li>1-line <code>REDRELAY_URI</code> carries token, DB, host &amp; node</li>
+              <li>Automatic read retries + safe <code>ambiguousOutcome</code> handling</li>
+              <li>Honors HTTP 429 <code>Retry-After</code> &amp; WebSocket pong watchdogs</li>
+            </ul>
+            <div class="lp-mini-cmd">
+              <code>npm install redrelay-sdk@latest</code>
+              <button type="button" class="lp-copy-mini" data-lp-copy="npm install redrelay-sdk@latest">Copy</button>
+            </div>
+          </div>
+        </article>
+
+        <!-- Pillar 3: Central Hub -->
+        <article class="lp-eco-card lp-spot" data-reveal="up" data-reveal-delay="200">
+          <div class="lp-eco-img">
+            <img src="/assets/eco-hub.svg" alt="RedRelay Central Hub liquid glass dashboard preview" loading="lazy" />
+          </div>
+          <div class="lp-eco-body">
+            <div class="lp-eco-meta">
+              <span class="lp-badge lp-b-brand">CONTROL PLANE</span>
+              <span class="lp-mono-tag">central-hub@3.0.0</span>
+            </div>
+            <h3>RedRelay Central Hub</h3>
+            <p>Your multi-tenant cloud gateway &amp; Liquid Glass console. Manages fleets, 32 logical DBs, scoped HMAC tokens, visual Data Browser, Web CLI, Auto-Failover, Blue-Green GitHub runners, and MongoDB audit trails.</p>
+            <ul class="lp-check-list">
+              <li>Live SSE telemetry, neon charts &amp; stage latency waterfalls</li>
+              <li>Durable MongoDB OpLog bridge during cloud handovers</li>
+              <li>Single-primary Hub lease &amp; strict self-only CSP security</li>
+            </ul>
+            <div class="lp-mini-cmd">
+              <code>https://redrelay.onrender.com/console</code>
+              <a href="/signup" class="lp-copy-mini lp-link-pill">Open →</a>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 4. INTERACTIVE ARCHITECTURE DEEP-DIVE ==================== -->
+  <section class="lp-section lp-section-alt" id="architecture">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">INTERACTIVE ARCHITECTURE EXPLORER</span>
+        <h2>See Exactly How RedRelay Protects Your Data</h2>
+        <p>Switch modes below to inspect normal edge traffic, zero-loss automatic failover with Durable MongoDB Bridging, and physical Redis 7/8 ACL split-brain fencing.</p>
+      </div>
+
+      <div class="lp-arch-shell lp-spot" data-reveal="up" data-reveal-delay="80">
+        <div class="lp-arch-tabs" role="tablist" aria-label="Architecture Scenarios">
+          <button type="button" class="lp-arch-tab active" data-arch-mode="relay">
+            <strong>1. Outbound WSS Edge Relay</strong>
+            <span>Zero port-forwarding behind CGNAT</span>
+          </button>
+          <button type="button" class="lp-arch-tab" data-arch-mode="failover">
+            <strong>2. Auto-Failover &amp; OpLog Bridge</strong>
+            <span>Zero .env edits · Atomic Lua replay</span>
+          </button>
+          <button type="button" class="lp-arch-tab" data-arch-mode="security">
+            <strong>3. Redis 7/8 ACL &amp; Vault Security</strong>
+            <span>Physical -@write fencing · HMAC tokens</span>
+          </button>
+        </div>
+
+        <div class="lp-arch-grid">
+          <div class="lp-arch-stage" id="lpArchStage"></div>
+          <div class="lp-arch-explain" id="lpArchExplain"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 5. BENTO FEATURE MATRIX ==================== -->
+  <section class="lp-section" id="features">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">PRODUCTION-HARDENED CAPABILITIES</span>
+        <h2>Built Like Real Cloud Infrastructure. Not a Toy Tunnel.</h2>
+        <p>Every failure mode — from Termux OpenSSL upgrades and phone thermals to split-brain failover and MongoDB disconnects — has been engineered and tested end-to-end.</p>
+      </div>
+
+      <div class="lp-bento-grid">
+        <div class="lp-bento-card lp-bento-wide lp-spot" data-reveal="up">
+          <div class="lp-bento-split">
+            <div>
+              <span class="lp-badge lp-b-brand">ZERO-TRUST SECURITY</span>
+              <h3>Physical Redis ACL Split-Brain Fencing</h3>
+              <p>Before promoting any standby node or GitHub runner, Central Hub enforces server-side Redis ACL <code>-@write</code> on both <code>rr_runtime</code> and <code>default</code>, verifies with <code>ACL GETUSER</code> readback, runs <code>CLIENT KILL</code>, and persists monotonic fencing epochs.</p>
+              <div class="lp-pill-tags">
+                <span>rr_admin / rr_runtime split</span>
+                <span>Key-Prefix Guard</span>
+                <span>Strict CSP</span>
+                <span>HttpOnly + CSRF</span>
+              </div>
+            </div>
+            <div class="lp-bento-art">
+              <img src="/assets/security-vault.svg" alt="RedRelay Zero Trust Security Vault" loading="lazy" />
+            </div>
+          </div>
+        </div>
+
+        <div class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="60">
+          <span class="lp-badge lp-b-green">TERMUX AUTO-HEAL</span>
+          <h3>Self-Healing Android Setup</h3>
+          <p>Automatically verifies official F-Droid Termux, detects OpenSSL/Redis <code>libssl.so</code> ABI mismatches, upgrades packages non-interactively, sets <code>Termux:Boot</code>, and opens Chrome via <code>termux-open-url</code>.</p>
+        </div>
+
+        <div class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="120">
+          <span class="lp-badge lp-b-cyan">OBSERVABILITY</span>
+          <h3>Real Latency Waterfalls &amp; Doctor</h3>
+          <p>Every command is timed across 4 real stages — Hub, Network, Agent, and Local Redis — plus a 1-click Connection Doctor &amp; Survival Score.</p>
+        </div>
+
+        <div class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="60">
+          <span class="lp-badge lp-b-purple">ENCRYPTED DR</span>
+          <h3>AES-256-GCM RRB3 + S3 / R2</h3>
+          <p>Streaming encrypted local RDB backups with authenticated keyId AAD, SHA-256 verification, crash-safe AOF rollback, and optional Offsite S3/Cloudflare R2 restore to brand-new hardware.</p>
+        </div>
+
+        <div class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="120">
+          <span class="lp-badge lp-b-amber">THERMAL SAFETY</span>
+          <h3>Battery-Aware Thermal Guard</h3>
+          <p>Prioritizes real mobile battery temperature (preventing false cutoffs from normal 53°C 5G SoC spikes) while enforcing a hard write safety cutoff if battery overheats.</p>
+        </div>
+
+        <div class="lp-bento-card lp-spot" data-reveal="up" data-reveal-delay="180">
+          <span class="lp-badge lp-b-brand">DATA WORKSPACE</span>
+          <h3>Visual Browser &amp; Web CLI</h3>
+          <p>Scan keys across all 32 DBs, pretty-edit JSON hashes/lists/zsets, clone keys across DBs, analyze prefix memory usage, and execute atomic <code>MULTI/EXEC</code> batches live.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 6. STEP-BY-STEP INTERACTIVE SETUP GUIDE ==================== -->
+  <section class="lp-section lp-section-alt" id="setup">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">STEP-BY-STEP SETUP WALKTHROUGH</span>
+        <h2>Go Live in Under 3 Minutes on Any Platform</h2>
+        <p>Choose where you want your Redis node to run — every step includes exact copyable commands and what you should see on screen.</p>
+      </div>
+
+      <div class="lp-setup-tabs" data-reveal="up">
+        <button type="button" class="lp-setup-tab active" data-lp-plat="termux">
+          <span class="lp-setup-ic">📱</span>
+          <div><strong>Android Termux</strong><span>Free 24x7 Phone Node</span></div>
+        </button>
+        <button type="button" class="lp-setup-tab" data-lp-plat="render">
+          <span class="lp-setup-ic">☁️</span>
+          <div><strong>Render Cloud</strong><span>Zero-Touch 5m Keep-Alive</span></div>
+        </button>
+        <button type="button" class="lp-setup-tab" data-lp-plat="github">
+          <span class="lp-setup-ic">⚡</span>
+          <div><strong>GitHub Actions</strong><span>Blue-Green Standby Pool</span></div>
+        </button>
+        <button type="button" class="lp-setup-tab" data-lp-plat="pc">
+          <span class="lp-setup-ic">💻</span>
+          <div><strong>PC / Linux VPS</strong><span>Win · macOS · Linux</span></div>
+        </button>
+      </div>
+
+      <div id="lpSetupStage" class="lp-setup-stage" data-reveal="up" data-reveal-delay="80"></div>
+    </div>
+  </section>
+
+  <!-- ==================== 7. CONNECT APPS: REDRELAY_URI & CODE PLAYGROUND ==================== -->
+  <section class="lp-section" id="connect">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">CONNECT ANY BACKEND IN 60 SECONDS</span>
+        <h2>One Line in <code>.env</code>. Drop-In Everywhere.</h2>
+        <p>No juggling hostnames, ports, passwords, and DB numbers. Click any segment of the unified <code>REDRELAY_URI</code> below to inspect how it works.</p>
+      </div>
+
+      <!-- Interactive REDRELAY_URI Anatomy Visualizer -->
+      <div class="lp-uri-card lp-spot" data-reveal="up">
+        <div class="lp-uri-label">INTERACTIVE REDRELAY_URI ANATOMY (CLICK ANY SEGMENT)</div>
+        <div class="lp-uri-tokens" id="lpUriTokens">
+          <button type="button" class="lp-uri-seg active" data-uri-part="proto">redrelay://</button><button type="button" class="lp-uri-seg" data-uri-part="token">jrt_9f8a2c...scoped</button><span class="lp-uri-sep">@</span><button type="button" class="lp-uri-seg" data-uri-part="host">redrelay.onrender.com</button><span class="lp-uri-sep">/</span><button type="button" class="lp-uri-seg" data-uri-part="db">0</button><span class="lp-uri-sep">?</span><button type="button" class="lp-uri-seg" data-uri-part="node">node=nd_e629eb</button><span class="lp-uri-sep">&amp;</span><button type="button" class="lp-uri-seg" data-uri-part="app">app=ecom_api</button>
+        </div>
+        <div class="lp-uri-info" id="lpUriInfo">
+          <strong>Protocol Scheme (<code>redrelay://</code>):</strong> Enforces TLS HTTPS/WSS automatically for all remote hosts — plaintext connections are blocked by default.
+        </div>
+      </div>
+
+      <!-- Multi-Language Code Playground -->
+      <div class="lp-code-shell lp-spot" data-reveal="up" data-reveal-delay="80">
+        <div class="lp-code-head">
+          <div class="lp-code-tabs" id="lpCodeTabs">
+            <button type="button" class="lp-code-tab active" data-lang="sdk">Node.js (ioredis SDK)</button>
+            <button type="button" class="lp-code-tab" data-lang="py">Python</button>
+            <button type="button" class="lp-code-tab" data-lang="curl">cURL REST</button>
+            <button type="button" class="lp-code-tab" data-lang="ws">WebSocket Pipe</button>
+            <button type="button" class="lp-code-tab" data-lang="pipe">Atomic Pipeline</button>
+          </div>
+          <button type="button" class="lp-btn lp-btn-cyan lp-btn-xs" id="lpCopyCodeBtn">Copy Snippet</button>
+        </div>
+        <pre class="lp-code-body"><code id="lpCodeDisplay"></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 8. LIVE CONSOLE LIQUID-GLASS PREVIEW ==================== -->
+  <section class="lp-section lp-section-alt" id="console-preview">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">LIQUID GLASS CONTROL PLANE</span>
+        <h2>Experience the Console Before You Sign Up</h2>
+        <p>Test the live accent themes and watch the interactive Web CLI right here — everything you see runs natively inside RedRelay Central Hub.</p>
+      </div>
+
+      <div class="lp-preview-accent-bar" data-reveal="up">
+        <span>Try Live Accent Glow:</span>
+        <button type="button" class="lp-swatch active" data-lp-accent="coral"><i style="background:#ff405e"></i>Coral</button>
+        <button type="button" class="lp-swatch" data-lp-accent="cyan"><i style="background:#38bdf8"></i>Cyan</button>
+        <button type="button" class="lp-swatch" data-lp-accent="emerald"><i style="background:#10b981"></i>Emerald</button>
+        <button type="button" class="lp-swatch" data-lp-accent="violet"><i style="background:#a78bfa"></i>Violet</button>
+        <button type="button" class="lp-swatch" data-lp-accent="amber"><i style="background:#f59e0b"></i>Amber</button>
+      </div>
+
+      <div class="lp-console-mock lp-spot" data-reveal="scale" data-reveal-delay="80">
+        <div class="lp-mock-topbar">
+          <div class="lp-dots"><span></span><span></span><span></span></div>
+          <div class="lp-mock-url">https://redrelay.onrender.com/console</div>
+          <span class="lp-pill-live"><i class="lp-pulse-dot"></i>LIVE WSS · 5G NR</span>
+        </div>
+        <div class="lp-mock-body">
+          <div class="lp-mock-kpis">
+            <div class="lp-mock-kpi"><span>REDIS MEMORY</span><strong>1.42 MB</strong><small>Max 512MB · AOF ON</small></div>
+            <div class="lp-mock-kpi"><span>THROUGHPUT</span><strong id="lpMockOps">48 ops/s</strong><small>Avg Exec 0.4ms</small></div>
+            <div class="lp-mock-kpi"><span>CACHE HIT RATE</span><strong>99.4%</strong><small>0 Evictions</small></div>
+            <div class="lp-mock-kpi"><span>PHONE HEALTH</span><strong>31°C · 84%</strong><small>Battery Safe Guard</small></div>
+          </div>
+          <div class="lp-mock-split">
+            <div class="lp-mock-panel">
+              <div class="lp-mock-panel-hdr"><span>LIVE WEB CLI SESSION (DB 0)</span><span class="lp-badge lp-b-green">TLS WSS</span></div>
+              <div class="lp-mock-term" id="lpMockTerm"></div>
+            </div>
+            <div class="lp-mock-panel">
+              <div class="lp-mock-panel-hdr"><span>REQUEST LATENCY WATERFALL</span><span class="lp-badge lp-b-cyan">REAL STAGES</span></div>
+              <div class="lp-mock-wf">
+                <div class="lp-wf-item">
+                  <div class="lp-wf-top"><span>SET session:user_42</span><strong>15.8ms</strong></div>
+                  <div class="lp-wf-bar"><i class="wf-h" style="width:10%"></i><i class="wf-n" style="width:76%"></i><i class="wf-a" style="width:8%"></i><i class="wf-r" style="width:6%"></i></div>
+                </div>
+                <div class="lp-wf-item">
+                  <div class="lp-wf-top"><span>HGETALL cart:jack</span><strong>14.2ms</strong></div>
+                  <div class="lp-wf-bar"><i class="wf-h" style="width:9%"></i><i class="wf-n" style="width:78%"></i><i class="wf-a" style="width:7%"></i><i class="wf-r" style="width:6%"></i></div>
+                </div>
+                <div class="lp-wf-item">
+                  <div class="lp-wf-top"><span>MULTI / EXEC (8 cmds)</span><strong>19.1ms</strong></div>
+                  <div class="lp-wf-bar"><i class="wf-h" style="width:11%"></i><i class="wf-n" style="width:70%"></i><i class="wf-a" style="width:9%"></i><i class="wf-r" style="width:10%"></i></div>
+                </div>
+                <div class="lp-wf-legend">
+                  <span><i class="wf-h"></i>Hub</span>
+                  <span><i class="wf-n"></i>Network</span>
+                  <span><i class="wf-a"></i>Agent</span>
+                  <span><i class="wf-r"></i>Redis</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 9. ORIGIN STORY, TIMELINE & CREATOR ==================== -->
+  <section class="lp-section" id="story">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">KAB BANA · KISNE BANAYA · KYUN BANA</span>
+        <h2>Built by an Indie Builder in India for Real-World Edge Infrastructure</h2>
+        <p>Why pay monthly cloud Redis bills or fight CGNAT port-forwarding when you already own hardware capable of serving thousands of ops/sec?</p>
+      </div>
+
+      <div class="lp-story-grid">
+        <!-- Creator Profile Card -->
+        <div class="lp-creator-card lp-spot" data-reveal="left">
+          <div class="lp-creator-top">
+            <div class="lp-creator-avatar" aria-hidden="true">CT</div>
+            <div>
+              <span class="lp-badge lp-b-brand">CREATOR &amp; ARCHITECT</span>
+              <h3>Chandan Tripathy</h3>
+              <div class="lp-creator-handle">@jackxcreation · Odisha, India · Built in 2026</div>
+            </div>
+          </div>
+          <p class="lp-creator-bio">
+            RedRelay was conceived, architected, and engineered in <strong>2026</strong> by <strong>Chandan Tripathy</strong> (<code>jackxcreation</code>) to solve a practical developer problem: running durable, low-latency Redis databases on Android Termux phones and personal machines behind Indian mobile 4G/5G CGNAT networks — with production-grade security, zero open ports, and cloud failover.
+          </p>
+          <div class="lp-creator-stats">
+            <div><strong>2026</strong><span>Launched</span></div>
+            <div><strong>3 Packages</strong><span>Agent · SDK · Hub</span></div>
+            <div><strong>100% Node.js</strong><span>Strict CSP · Zero CDN</span></div>
+          </div>
+          <div class="lp-creator-links">
+            <a href="https://github.com/jackxcreation/REDRELAY" target="_blank" rel="noopener noreferrer" class="lp-btn lp-btn-glass lp-btn-sm">GitHub Repo</a>
+            <a href="https://www.npmjs.com/package/redrelay" target="_blank" rel="noopener noreferrer" class="lp-btn lp-btn-ghost lp-btn-sm">npm: redrelay</a>
+            <a href="https://www.npmjs.com/package/redrelay-sdk" target="_blank" rel="noopener noreferrer" class="lp-btn lp-btn-ghost lp-btn-sm">npm: redrelay-sdk</a>
+          </div>
+        </div>
+
+        <!-- Engineering Evolution Timeline -->
+        <div class="lp-timeline" data-reveal="right">
+          <div class="lp-tl-step">
+            <div class="lp-tl-marker">v1</div>
+            <div class="lp-tl-box lp-spot">
+              <div class="lp-tl-date">EARLY 2026 · FOUNDATION</div>
+              <h4>Termux Reverse-Tunnel Redis Prototype</h4>
+              <p>Solved Jio/Airtel CGNAT restrictions by flipping the connection model: local Redis on Android connects outbound over encrypted WebSockets with zero router access needed.</p>
+            </div>
+          </div>
+
+          <div class="lp-tl-step">
+            <div class="lp-tl-marker">v2</div>
+            <div class="lp-tl-box lp-spot">
+              <div class="lp-tl-date">MID 2026 · CENTRAL HUB &amp; SDK</div>
+              <h4>Multi-Tenant Hub, 32 Logical DBs &amp; <code>REDRELAY_URI</code></h4>
+              <p>Introduced MongoDB-backed Central Hub, scoped <code>jrt_</code> tokens with key-prefix isolation, Visual Data Browser, Web CLI, and the drop-in <code>redrelay-sdk</code> ioredis adapter.</p>
+            </div>
+          </div>
+
+          <div class="lp-tl-step">
+            <div class="lp-tl-marker">v3</div>
+            <div class="lp-tl-box lp-spot">
+              <div class="lp-tl-date">LATE 2026 · MULTI-CLOUD &amp; AUTO-FAILOVER</div>
+              <h4>PC, Render Cloud &amp; GitHub Actions Blue-Green Pool</h4>
+              <p>Expanded beyond Termux to Windows/macOS/Linux PCs, Render containers with 5-minute keep-alive, and automated Blue-Green GitHub failover backed by a durable MongoDB OpLog bridge.</p>
+            </div>
+          </div>
+
+          <div class="lp-tl-step">
+            <div class="lp-tl-marker lp-tl-now">v3.9+</div>
+            <div class="lp-tl-box lp-spot lp-tl-box-hi">
+              <div class="lp-tl-date">DECEMBER 2026 · PRODUCTION HARDENED</div>
+              <h4>Live Redis 7/8 ACL Fencing, Auto-Heal &amp; Liquid Glass UI</h4>
+              <p>Enforced physical Redis ACL split-brain fencing, AES-256-GCM RRB3 + S3 DR backups, automated Termux OpenSSL/Redis ABI self-healing, 125+ live Redis 7 &amp; MongoDB 7 CI tests, and the Liquid Glass Console.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 10. QUICK FAQ ==================== -->
+  <section class="lp-section lp-section-alt" id="faq">
+    <div class="lp-container">
+      <div class="lp-sec-head" data-reveal="up">
+        <span class="lp-kicker">COMMON QUESTIONS</span>
+        <h2>Everything You Want to Know</h2>
+      </div>
+      <div class="lp-faq-grid" data-reveal="up">
+        <div class="lp-faq-item open">
+          <button type="button" class="lp-faq-q"><span>Does RedRelay require a static IP or router port forwarding?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">No. Your Android phone, PC, or cloud container opens an outbound TLS WebSocket (port 443) to Central Hub. It works seamlessly on Jio/Airtel 4G/5G CGNAT, home Wi-Fi, or college/office firewalls.</div>
+        </div>
+        <div class="lp-faq-item">
+          <button type="button" class="lp-faq-q"><span>Can I use my existing ioredis code without rewriting everything?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">Yes. Install <code>redrelay-sdk</code>, put your single <code>REDRELAY_URI=...</code> line in <code>.env</code>, and use <code>new RedRelayIORedis()</code> — standard commands like <code>get</code>, <code>set</code>, <code>hset</code>, <code>lpush</code>, <code>zadd</code>, and pipelines work out of the box.</div>
+        </div>
+        <div class="lp-faq-item">
+          <button type="button" class="lp-faq-q"><span>What happens if my phone battery dies or internet drops?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">With Auto-Failover configured, Central Hub detects the disconnect, restores your latest verified snapshot onto your Render Cloud, PC, or GitHub Standby node, and transparently switches traffic — your apps never edit <code>.env</code>.</div>
+        </div>
+        <div class="lp-faq-item">
+          <button type="button" class="lp-faq-q"><span>Is my data safe on Central Hub?</span><span class="lp-faq-plus">+</span></button>
+          <div class="lp-faq-a">Your live Redis data stays on your own device. API tokens are HMAC-hashed in MongoDB, backups use local AES-256-GCM (RRB3) with SHA-256 verification, and Redis 7/8 ACLs physically separate runtime traffic from admin operations.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 11. GRAND CTA BANNER ==================== -->
+  <section class="lp-section lp-cta-sec">
+    <div class="lp-container">
+      <div class="lp-cta-card lp-spot" data-reveal="scale">
+        <span class="lp-badge lp-b-brand">READY IN 3 MINUTES</span>
+        <h2>Launch Your Private Edge Redis Cloud Today.</h2>
+        <p>Create a free Central Hub account, link your Android Termux phone or PC with one command, and get a live <code>REDRELAY_URI</code> immediately.</p>
+        <div class="lp-hero-ctas" style="justify-content:center;">
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpBottomCtaBtn">Create Free Account →</a>
+          <a href="/login" class="lp-btn lp-btn-glass lp-btn-lg">Sign In to Console</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ==================== PREMIUM FOOTER ==================== -->
+<footer class="lp-footer">
+  <div class="lp-container lp-footer-grid">
+    <div>
+      <div class="lp-brand" style="margin-bottom:10px;">
+        <div class="lp-logo-anim" style="width:30px;height:30px;" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/>
+            <path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/>
+            <path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/>
+            <circle cx="32" cy="20" r="3.5" fill="#10b981"/>
+          </svg>
+        </div>
+        <div>
+          <div class="lp-brand-title">REDRELAY</div>
+          <div class="lp-brand-sub">CENTRAL HUB v3.9.5</div>
+        </div>
+      </div>
+      <p class="lp-footer-note">Zero-port Edge Redis Cloud Platform for Android Termux, Desktop PC, Render Cloud &amp; GitHub Actions. Engineered with strict CSP and Redis 7/8 ACL hardening.</p>
+    </div>
+
+    <div>
+      <h4>Platform</h4>
+      <a href="#ecosystem">Ecosystem Overview</a>
+      <a href="#architecture">Live Architecture</a>
+      <a href="#setup">Setup Guides</a>
+      <a href="#connect">REDRELAY_URI &amp; SDK</a>
+    </div>
+
+    <div>
+      <h4>Packages</h4>
+      <a href="https://www.npmjs.com/package/redrelay" target="_blank" rel="noopener noreferrer">redrelay (v3.2.2)</a>
+      <a href="https://www.npmjs.com/package/redrelay-sdk" target="_blank" rel="noopener noreferrer">redrelay-sdk (v3.0.1)</a>
+      <a href="https://github.com/jackxcreation/REDRELAY" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      <a href="/health" target="_blank" rel="noopener noreferrer">Hub Health Endpoint</a>
+    </div>
+
+    <div>
+      <h4>Console Access</h4>
+      <a href="/login">Sign In</a>
+      <a href="/signup">Create Account</a>
+      <a href="/console">Open Dashboard</a>
+      <a href="#story">About the Creator</a>
+    </div>
+  </div>
+  <div class="lp-container lp-footer-bottom">
+    <span>© 2026 Chandan Tripathy (RedRelay / jackxcreation). All Rights Reserved.</span>
+    <span>Proprietary Use-Only License · Crafted in Odisha, India</span>
+  </div>
+</footer>
+
+<div class="lp-toast" id="lpToast" role="status" aria-live="polite"></div>
+
+<script src="/redrelay-landing.js" defer></script>
+</body>
+</html>

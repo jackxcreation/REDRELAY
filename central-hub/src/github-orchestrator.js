@@ -1,7 +1,8 @@
 "use strict";
 
 const crypto = require("crypto");
-const { User, Node, ApiToken, NodeSnapshot, CloudCredential, GithubWorkflowRun } = require("./models");
+const mongoose = require("mongoose");
+const { User, Node, ApiToken, NodeSnapshot, CloudCredential, GithubWorkflowRun, BridgeState, BridgeOpLog, BridgeDeadLetter, AuditLog } = require("./models");
 const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies, sha256, safeEqual } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const {
@@ -19,7 +20,7 @@ const OAUTH_STATE_COOKIE = "rr_gh_state";
 const pendingEmergencyBackups = new Map();
 const pendingBlueGreenRotations = new Map();
 const consolidatedOwners = new Set();
-const WORKFLOW_TEMPLATE_VERSION = 3;
+const WORKFLOW_TEMPLATE_VERSION = 4;
 const ghRateLimitUntil = new Map(); // ownerId -> timestamp ms
 let reconciliationTimer = null;
 
@@ -255,11 +256,25 @@ function getSlotSecretName(slotId) {
   return String(slotId || "a").toLowerCase() === "b" ? "REDRELAY_CLOUD_KEY_B" : "REDRELAY_CLOUD_KEY_A";
 }
 
-function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId }) {
-  const profile = WORKFLOW_PROFILES[(rotationIndex || 0) % WORKFLOW_PROFILES.length];
-  const runTag = "rev-" + (rotationIndex + 1) + "-" + randomHex(3);
+function resolveWorkflowProfile(profileId, rotationIndex) {
+  if (profileId && profileId !== "auto") {
+    const found = WORKFLOW_PROFILES.find((p) => p.id === String(profileId).trim());
+    if (found) return found;
+  }
+  return WORKFLOW_PROFILES[(Number(rotationIndex) || 0) % WORKFLOW_PROFILES.length];
+}
+
+function sanitizeRunnerMemory(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  return /^\d+(mb|gb|m|g)$/.test(s) ? s : "";
+}
+
+function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId, profileId, runnerMemory }) {
+  const profile = resolveWorkflowProfile(profileId, rotationIndex);
+  const runTag = "rev-" + ((Number(rotationIndex) || 0) + 1) + "-" + randomHex(3);
   const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
   const cleanSlot = String(slotId || "a").toLowerCase() === "b" ? "b" : "a";
+  const cleanMem = sanitizeRunnerMemory(runnerMemory);
   const secretName = getSlotSecretName(cleanSlot);
   const testScript = "// Auto-generated CI verification script (" + runTag + ")\n" +
     "// Profile: " + profile.label + "\n" +
@@ -284,6 +299,10 @@ function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex,
     "        description: 'Optional logical node for emergency backup'",
     "        required: false",
     "        default: '" + (targetLogicalNodeId || "") + "'",
+    "      max_memory:",
+    "        description: 'Optional Redis maxmemory override (e.g. 1gb, 2gb)'",
+    "        required: false",
+    "        default: '" + cleanMem + "'",
     "concurrency:",
     "  group: redrelay-slot-${{ inputs.slot_id || '" + cleanSlot + "' }}",
     "  cancel-in-progress: false",
@@ -309,6 +328,7 @@ function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex,
     "          REDRELAY_SLOT_ID: ${{ inputs.slot_id || '" + cleanSlot + "' }}",
     "          REDRELAY_TARGET_NODE_ID: ${{ inputs.target_node_id || '" + (targetLogicalNodeId || "") + "' }}",
     "          REDRELAY_MAX_RUNTIME_MIN: ${{ inputs.runtime_minutes || '" + runtimeMin + "' }}",
+    "          REDRELAY_MAX_MEMORY: ${{ inputs.max_memory || '" + cleanMem + "' }}",
     "          REDRELAY_SKIP_POSTINSTALL: '1'",
     "        run: npx redrelay start"
   ].join("\n") + "\n";
@@ -348,7 +368,7 @@ async function ensureRepoAndSecret(token, owner, repoName, cloudKey, slotId) {
   return repoData;
 }
 
-async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targetLogicalNodeId, reason, actor, ip }) {
+async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targetLogicalNodeId, runtimeMinOverride, profileOverride, runnerMemoryOverride, reason, actor, ip }) {
   const lockKey = "gh_dispatch:" + String(userId);
   const holderId = await acquireDistributedLock(lockKey, userId, 45000, reason || "github_dispatch");
   if (!holderId) {
@@ -367,8 +387,14 @@ async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targe
 
     const owner = gh.repoOwner || gh.username;
     const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
-    const nextSlot = slotOverride || (gh.activeSlot === "a" ? "b" : "a");
-    const runtimeMin = pickRandomRuntime(gh.minRuntimeMin, gh.maxRuntimeMin);
+    const cleanSlotOverride = (slotOverride === "a" || slotOverride === "b") ? slotOverride : null;
+    const nextSlot = cleanSlotOverride || (gh.activeSlot === "a" ? "b" : "a");
+    const overrideMinNum = Number(runtimeMinOverride);
+    const runtimeMin = (Number.isFinite(overrideMinNum) && overrideMinNum >= 15 && overrideMinNum <= 340)
+      ? Math.round(overrideMinNum)
+      : pickRandomRuntime(gh.minRuntimeMin, gh.maxRuntimeMin);
+    const chosenProfileId = profileOverride || gh.preferredProfile || "auto";
+    const chosenMemory = sanitizeRunnerMemory(runnerMemoryOverride !== undefined ? runnerMemoryOverride : gh.runnerMemoryOverride);
     const rotCount = Number(gh.rotationCount || 0);
 
     const rawKey = "rrc_" + randomHex(24);
@@ -391,28 +417,40 @@ async function dispatchGithubRunnerForUser({ userId, hubUrl, slotOverride, targe
       slotId: nextSlot,
       runtimeMin,
       rotationIndex: rotCount,
-      targetLogicalNodeId
+      targetLogicalNodeId,
+      profileId: chosenProfileId,
+      runnerMemory: chosenMemory
     });
 
-    if (Number(gh.workflowTemplateVersion || 0) < WORKFLOW_TEMPLATE_VERSION) {
+    const needsWorkflowSync = Number(gh.workflowTemplateVersion || 0) < WORKFLOW_TEMPLATE_VERSION || String(gh.workflowTemplatePkgVersion || "") !== bundle.pinnedPkg;
+    if (needsWorkflowSync) {
       await upsertRepoFile(token, owner, repoName, "scripts/ci-verify.js", bundle.testScript, "chore(ci): install verification helper v" + WORKFLOW_TEMPLATE_VERSION);
-      await upsertRepoFile(token, owner, repoName, ".github/workflows/redrelay-ci.yml", bundle.yml, "ci: install static hardened workflow v" + WORKFLOW_TEMPLATE_VERSION);
-      await User.updateOne({ _id: user._id }, { $set: { "githubIntegration.workflowTemplateVersion": WORKFLOW_TEMPLATE_VERSION } }).catch(() => {});
+      await upsertRepoFile(token, owner, repoName, ".github/workflows/redrelay-ci.yml", bundle.yml, "ci: install static hardened workflow v" + WORKFLOW_TEMPLATE_VERSION + " (redrelay@" + bundle.pinnedPkg + ")");
+      await User.updateOne({ _id: user._id }, { $set: { "githubIntegration.workflowTemplateVersion": WORKFLOW_TEMPLATE_VERSION, "githubIntegration.workflowTemplatePkgVersion": bundle.pinnedPkg } }).catch(() => {});
     }
 
     const defaultBranch = (repoInfo && repoInfo.default_branch) || "main";
-    await new Promise((r) => setTimeout(r, 1200));
-    await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/workflows/redrelay-ci.yml/dispatches", {
-      method: "POST",
-      body: {
-        ref: defaultBranch,
-        inputs: {
-          runtime_minutes: String(runtimeMin),
-          slot_id: nextSlot,
-          target_node_id: String(targetLogicalNodeId || "")
-        }
+    const dispatchPath = "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/workflows/redrelay-ci.yml/dispatches";
+    const dispatchBody = {
+      ref: defaultBranch,
+      inputs: {
+        runtime_minutes: String(runtimeMin),
+        slot_id: nextSlot,
+        target_node_id: String(targetLogicalNodeId || ""),
+        max_memory: chosenMemory
       }
-    });
+    };
+    await new Promise((r) => setTimeout(r, needsWorkflowSync ? 2000 : 800));
+    try {
+      await ghApi(token, dispatchPath, { method: "POST", body: dispatchBody });
+    } catch (dispErr) {
+      if (needsWorkflowSync && dispErr && (dispErr.statusCode === 404 || dispErr.statusCode === 422)) {
+        await new Promise((r) => setTimeout(r, 2500));
+        await ghApi(token, dispatchPath, { method: "POST", body: dispatchBody });
+      } else {
+        throw dispErr;
+      }
+    }
 
   const canonNode = await ensureCanonicalGithubNode(user._id, { repo: owner + "/" + repoName });
   const workflowRunId = "wf_" + randomHex(4);
@@ -478,7 +516,7 @@ async function handleGithubRotationImminent(record) {
 
   try {
     const user = await User.findById(oId).lean();
-    if (!user || !user.githubIntegration || !user.githubIntegration.connected || !user.githubIntegration.autoRotate) return;
+    if (!user || !user.githubIntegration || !user.githubIntegration.connected || !user.githubIntegration.autoRotate || user.githubIntegration.paused) return;
 
     const canon = await ensureCanonicalGithubNode(record.ownerId);
     await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: record.nodeId, silent: true }).catch(() => {});
@@ -907,7 +945,7 @@ async function triggerEmergencyGithubBackup(logicalNodeId, ownerId, reason) {
   const oId = String(ownerId);
   const user = await User.findById(oId).lean();
   const gh = user && user.githubIntegration;
-  if (!gh || !gh.connected || !gh.useAsBackup) return false;
+  if (!gh || !gh.connected || !gh.useAsBackup || gh.paused) return false;
 
   const canon = await ensureCanonicalGithubNode(ownerId);
   const liveGh = getActiveNodeForOwner(canon.nodeId, ownerId);
@@ -954,10 +992,21 @@ function attachGithubRoutes(app, deps) {
       const u = await User.findById(req.user._id).lean();
       const gh = (u && u.githubIntegration) || {};
       const oauthConfigured = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
+      const oKey = String(req.user._id);
+      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+      const [activeCredsCount, dlqCount, bridgePendingOps] = await Promise.all([
+        CloudCredential.countDocuments({ ownerId: req.user._id, provider: "github", status: "active" }).catch(() => 0),
+        BridgeDeadLetter.countDocuments({ ownerId: oKey }).catch(() => 0),
+        BridgeOpLog.countDocuments({ ownerId: oKey, state: { $in: ["pending", "replaying", "failed"] } }).catch(() => 0)
+      ]);
+      const backoffUntil = ghRateLimitUntil.get(oKey) || 0;
       res.json({
         ok: true,
         oauthConfigured,
         callbackUrl: getBaseUrl(req) + "/api/github/oauth/callback",
+        latestTemplateVersion: WORKFLOW_TEMPLATE_VERSION,
+        pinnedAgentVersion,
+        profiles: WORKFLOW_PROFILES.map((p) => ({ id: p.id, label: p.label })),
         github: {
           connected: Boolean(gh.connected),
           authMethod: gh.authMethod || "",
@@ -966,14 +1015,28 @@ function attachGithubRoutes(app, deps) {
           repoName: gh.repoName || "redrelay-cloud-runner",
           useAsBackup: Boolean(gh.useAsBackup),
           autoRotate: gh.autoRotate !== false,
+          paused: Boolean(gh.paused),
+          preferredProfile: gh.preferredProfile || "auto",
+          runnerMemoryOverride: gh.runnerMemoryOverride || "",
+          rotationLeadSec: Number(gh.rotationLeadSec || 180),
+          alertOnFailure: gh.alertOnFailure !== false,
+          autoCleanupFailedRuns: Boolean(gh.autoCleanupFailedRuns),
           minRuntimeMin: Number(gh.minRuntimeMin || 45),
           maxRuntimeMin: Number(gh.maxRuntimeMin || 240),
           bridgeEnabled: Boolean(gh.bridgeEnabled),
           hasBridgeMongoUri: Boolean(gh.bridgeMongoUriEnc),
           bridgeMongoHint: gh.bridgeMongoHint || "",
           activeSlot: gh.activeSlot || "a",
+          workflowTemplateVersion: Number(gh.workflowTemplateVersion || 0),
+          workflowTemplatePkgVersion: String(gh.workflowTemplatePkgVersion || ""),
           rotationCount: Number(gh.rotationCount || 0),
-          lastLaunchedAt: gh.lastLaunchedAt || null
+          lastLaunchedAt: gh.lastLaunchedAt || null,
+          rateLimitBackoffUntil: backoffUntil > Date.now() ? new Date(backoffUntil).toISOString() : null,
+          pendingRotation: pendingBlueGreenRotations.has(oKey),
+          pendingEmergency: pendingEmergencyBackups.has(oKey),
+          activeCredsCount,
+          dlqCount,
+          bridgePendingOps
         }
       });
     } catch (err) { safeError(res, err); }
@@ -1088,8 +1151,25 @@ function attachGithubRoutes(app, deps) {
       }
       if (typeof req.body.useAsBackup === "boolean") patch["githubIntegration.useAsBackup"] = req.body.useAsBackup;
       if (typeof req.body.autoRotate === "boolean") patch["githubIntegration.autoRotate"] = req.body.autoRotate;
+      if (typeof req.body.paused === "boolean") patch["githubIntegration.paused"] = req.body.paused;
+      if (typeof req.body.alertOnFailure === "boolean") patch["githubIntegration.alertOnFailure"] = req.body.alertOnFailure;
+      if (typeof req.body.autoCleanupFailedRuns === "boolean") patch["githubIntegration.autoCleanupFailedRuns"] = req.body.autoCleanupFailedRuns;
+      if (typeof req.body.preferredProfile === "string") {
+        const pf = req.body.preferredProfile.trim();
+        if (pf === "auto" || WORKFLOW_PROFILES.some((x) => x.id === pf)) patch["githubIntegration.preferredProfile"] = pf;
+      }
+      if (req.body.runnerMemoryOverride !== undefined) {
+        patch["githubIntegration.runnerMemoryOverride"] = sanitizeRunnerMemory(req.body.runnerMemoryOverride);
+      }
+      if (req.body.rotationLeadSec !== undefined) {
+        const lead = Number(req.body.rotationLeadSec);
+        if (Number.isFinite(lead)) patch["githubIntegration.rotationLeadSec"] = Math.max(60, Math.min(900, Math.round(lead)));
+      }
       if (req.body.minRuntimeMin !== undefined) patch["githubIntegration.minRuntimeMin"] = Math.max(15, Math.min(300, Number(req.body.minRuntimeMin || 45)));
       if (req.body.maxRuntimeMin !== undefined) patch["githubIntegration.maxRuntimeMin"] = Math.max(30, Math.min(340, Number(req.body.maxRuntimeMin || 240)));
+      if (patch["githubIntegration.minRuntimeMin"] && patch["githubIntegration.maxRuntimeMin"] && patch["githubIntegration.maxRuntimeMin"] < patch["githubIntegration.minRuntimeMin"]) {
+        patch["githubIntegration.maxRuntimeMin"] = patch["githubIntegration.minRuntimeMin"];
+      }
       if (typeof req.body.bridgeEnabled === "boolean") patch["githubIntegration.bridgeEnabled"] = req.body.bridgeEnabled;
 
       if (typeof req.body.bridgeMongoUri === "string" && req.body.bridgeMongoUri.trim()) {
@@ -1112,8 +1192,12 @@ function attachGithubRoutes(app, deps) {
       const out = await dispatchGithubRunnerForUser({
         userId: req.user._id,
         hubUrl: getBaseUrl(req),
+        slotOverride: (req.body.slotOverride === "a" || req.body.slotOverride === "b") ? req.body.slotOverride : null,
         targetLogicalNodeId: req.body.targetLogicalNodeId || null,
-        reason: "console_1click_launch",
+        runtimeMinOverride: req.body.runtimeMin,
+        profileOverride: req.body.profile,
+        runnerMemoryOverride: req.body.runnerMemory,
+        reason: String(req.body.reason || "console_1click_launch").slice(0, 64),
         actor: req.user.username,
         ip: extractClientIp(req)
       });
@@ -1136,6 +1220,9 @@ function attachGithubRoutes(app, deps) {
       const out = await dispatchGithubRunnerForUser({
         userId: req.user._id,
         hubUrl: getBaseUrl(req),
+        slotOverride: (req.body.slotOverride === "a" || req.body.slotOverride === "b") ? req.body.slotOverride : null,
+        runtimeMinOverride: req.body.runtimeMin,
+        profileOverride: req.body.profile,
         targetLogicalNodeId: canon.nodeId,
         reason: "manual_blue_green_rotation",
         actor: req.user.username,
@@ -1194,14 +1281,36 @@ function attachGithubRoutes(app, deps) {
           keysSyncedIn: rw.keysSyncedIn || 0,
           keysSyncedOut: rw.keysSyncedOut || 0,
           lastKeysCount: liveMatch && liveRec.lastRedis ? Number(liveRec.lastRedis.totalKeys || 0) : (rw.lastKeysCount || 0),
+          conclusion: rw.conclusion || "",
+          errorMessage: rw.errorMessage || "",
+          cancelledBy: rw.cancelledBy || "",
+          terminationConfirmed: Boolean(rw.terminationConfirmed),
+          terminationSource: rw.terminationSource || "",
+          jobsSummary: rw.jobsSummary || null,
           ip: rw.ip || ""
         };
       });
 
       const activeRun = runs.find((x) => x.status === "active" || x.status === "rotating") || null;
-      const routedNodeDocs = canon
-        ? await Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true }, "failover.activeTargetNodeId": canon.nodeId }).select("nodeId nodeName runtimeType").lean()
-        : [];
+      const inFlightRun = activeRun || runs.find((x) => ["dispatching", "dispatched", "queued", "running"].includes(x.status)) || null;
+      const slotA = runs.find((x) => String(x.slotId || "a").toLowerCase() === "a") || null;
+      const slotB = runs.find((x) => String(x.slotId || "a").toLowerCase() === "b") || null;
+      const oKey = String(req.user._id);
+      const uLean = await User.findById(req.user._id).select("githubIntegration").lean().catch(() => null);
+      const ghCfg = (uLean && uLean.githubIntegration) || {};
+      const [dlqCount, bridgePendingOps, routedNodeDocs] = await Promise.all([
+        BridgeDeadLetter.countDocuments({ ownerId: oKey }).catch(() => 0),
+        BridgeOpLog.countDocuments({ ownerId: oKey, state: { $in: ["pending", "replaying", "failed"] } }).catch(() => 0),
+        canon
+          ? Node.find({ ownerId: req.user._id, revoked: false, isEphemeralSlot: { $ne: true }, "failover.activeTargetNodeId": canon.nodeId }).select("nodeId nodeName runtimeType").lean()
+          : Promise.resolve([])
+      ]);
+      const completedRuns = runs.filter((x) => ["retired", "ended", "failed", "timed_out", "cancelled"].includes(x.status));
+      const successRuns = completedRuns.filter((x) => x.status === "retired" || x.status === "ended");
+      const durRuns = completedRuns.filter((x) => x.durationSec > 0);
+      const avgDurationSec = durRuns.length ? Math.round(durRuns.reduce((acc, x) => acc + x.durationSec, 0) / durRuns.length) : 0;
+      const successRatePct = completedRuns.length ? Math.round((successRuns.length / completedRuns.length) * 100) : 100;
+      const backoffUntil = ghRateLimitUntil.get(oKey) || 0;
 
       res.json({
         ok: true,
@@ -1218,13 +1327,21 @@ function attachGithubRoutes(app, deps) {
           bridge: getBridgeStatus(canon.nodeId)
         } : null,
         activeRun,
+        inFlightRun,
+        slotSummary: { a: slotA, b: slotB },
         runs,
         routedNodes: routedNodeDocs,
+        paused: Boolean(ghCfg.paused),
+        rateLimitBackoffUntil: backoffUntil > Date.now() ? new Date(backoffUntil).toISOString() : null,
+        bridgeStats: { dlqCount, pendingOps: bridgePendingOps },
         stats: {
           totalRuns: runs.length,
           activeCount: runs.filter((x) => x.status === "active" || x.status === "rotating").length,
           closedCount: runs.filter((x) => x.status === "retired" || x.status === "ended").length,
-          failedCount: runs.filter((x) => x.status === "failed").length
+          failedCount: runs.filter((x) => x.status === "failed" || x.status === "timed_out").length,
+          cancelledCount: runs.filter((x) => x.status === "cancelled").length,
+          avgDurationSec,
+          successRatePct
         }
       });
     } catch (err) { safeError(res, err, "Failed to load GitHub workflows"); }
@@ -1232,6 +1349,427 @@ function attachGithubRoutes(app, deps) {
 
   app.get("/api/nodes/:nodeId/bridge-status", requireAuth, deps.loadOwnedNode, (req, res) => {
     res.json({ ok: true, bridge: getBridgeStatus(req.nodeDoc.nodeId) });
+  });
+  // -------------------- v4.2 ADVANCED GITHUB MANAGEMENT ROUTES --------------------
+
+  // Pause / Resume Automated Rotation & Emergency Backup
+  app.post("/api/github/pause", requireAuth, async (req, res) => {
+    try {
+      const paused = Boolean(req.body && req.body.paused);
+      await User.updateOne({ _id: req.user._id }, { $set: { "githubIntegration.paused": paused } });
+      recordAuditLog({
+        ownerId: req.user._id, category: "CONFIG", action: paused ? "github_automation_paused" : "github_automation_resumed",
+        level: paused ? "warn" : "info", actor: req.user.username, ip: extractClientIp(req),
+        message: paused ? "Paused automated GitHub Blue-Green rotation & emergency failover" : "Resumed automated GitHub rotation & emergency failover"
+      });
+      res.json({ ok: true, paused });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Cancel an active / queued / dispatching GitHub workflow run via real GitHub API + WSS retire
+  app.post("/api/github/runs/:workflowRunId/cancel", requireAuth, async (req, res) => {
+    try {
+      const wfId = String(req.params.workflowRunId || "").trim();
+      const runDoc = await GithubWorkflowRun.findOne({ workflowRunId: wfId, ownerId: req.user._id });
+      if (!runDoc) return res.status(404).json({ ok: false, error: "Workflow run not found" });
+
+      const terminalSet = new Set(["ended", "retired", "cancelled", "failed", "timed_out", "expired"]);
+      if (terminalSet.has(runDoc.status)) {
+        return res.status(409).json({ ok: false, error: "Workflow run is already terminal (" + runDoc.status + ")" });
+      }
+
+      let apiCancelled = false;
+      let wsRetired = false;
+      const user = await User.findById(req.user._id).lean();
+      const gh = (user && user.githubIntegration) || {};
+      const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc) : null;
+      const owner = gh.repoOwner || gh.username;
+      const repoName = gh.repoName || "redrelay-cloud-runner";
+
+      if (token && runDoc.githubRunId) {
+        try {
+          await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs/" + encodeURIComponent(runDoc.githubRunId) + "/cancel", { method: "POST" });
+          apiCancelled = true;
+        } catch (ce) {
+          if (ce && ce.upstreamStatus === 409) apiCancelled = true;
+        }
+      }
+
+      if (runDoc.runnerNodeId) {
+        const live = activeNodes.get(runDoc.runnerNodeId);
+        if (live && live.ws && live.ws.readyState === 1) {
+          try {
+            await sendToNode(runDoc.runnerNodeId, req.user._id, { type: "control", _directNode: true, action: "github_retire" }, 3000).catch(() => {});
+            wsRetired = true;
+          } catch {}
+        }
+      }
+
+      runDoc.status = "cancelled";
+      runDoc.cancelledBy = req.user.username;
+      runDoc.endedAt = new Date();
+      runDoc.conclusion = "cancelled";
+      if (apiCancelled) {
+        runDoc.terminationConfirmed = true;
+        runDoc.terminationConfirmedAt = new Date();
+        runDoc.terminationSource = "github_api_cancel";
+      }
+      await runDoc.save();
+      pendingBlueGreenRotations.delete(String(req.user._id));
+
+      recordAuditLog({
+        ownerId: req.user._id, nodeId: runDoc.canonicalNodeId, category: "DEVICE", action: "github_run_cancelled",
+        level: "warn", actor: req.user.username, ip: extractClientIp(req),
+        message: "Cancelled GitHub workflow " + wfId + " (apiCancelled=" + apiCancelled + ", wsRetired=" + wsRetired + ")"
+      });
+      res.json({ ok: true, workflowRunId: wfId, status: "cancelled", apiCancelled, wsRetired });
+    } catch (err) { safeError(res, err, "Failed to cancel GitHub workflow run"); }
+  });
+
+  // Inspect live GitHub Actions Jobs & Steps + correlated Hub Audit Logs for a workflow run
+  app.get("/api/github/runs/:workflowRunId/logs", requireAuth, async (req, res) => {
+    try {
+      const wfId = String(req.params.workflowRunId || "").trim();
+      const runDoc = await GithubWorkflowRun.findOne({ workflowRunId: wfId, ownerId: req.user._id }).lean();
+      if (!runDoc) return res.status(404).json({ ok: false, error: "Workflow run not found" });
+
+      const user = await User.findById(req.user._id).lean();
+      const gh = (user && user.githubIntegration) || {};
+      const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc) : null;
+      const owner = gh.repoOwner || gh.username;
+      const repoName = gh.repoName || "redrelay-cloud-runner";
+
+      let jobs = [];
+      let githubError = null;
+      if (token && runDoc.githubRunId) {
+        try {
+          const jr = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs/" + encodeURIComponent(runDoc.githubRunId) + "/jobs");
+          const rawJobs = (jr && jr.data && Array.isArray(jr.data.jobs)) ? jr.data.jobs : [];
+          jobs = rawJobs.map((j) => ({
+            id: j.id,
+            name: j.name,
+            status: j.status,
+            conclusion: j.conclusion || "",
+            runnerName: j.runner_name || "",
+            startedAt: j.started_at || null,
+            completedAt: j.completed_at || null,
+            htmlUrl: j.html_url || "",
+            steps: Array.isArray(j.steps) ? j.steps.map((st) => ({
+              number: st.number,
+              name: st.name,
+              status: st.status,
+              conclusion: st.conclusion || "",
+              startedAt: st.started_at || null,
+              completedAt: st.completed_at || null
+            })) : []
+          }));
+          if (jobs.length) {
+            await GithubWorkflowRun.updateOne(
+              { _id: runDoc._id },
+              { $set: { jobsSummary: { totalJobs: jobs.length, updatedAt: new Date().toISOString(), status: jobs[0].status, conclusion: jobs[0].conclusion } } }
+            ).catch(() => {});
+          }
+        } catch (je) {
+          githubError = je.message || "Unable to fetch GitHub Actions jobs";
+        }
+      }
+
+      const auditLogs = await AuditLog.find({
+        ownerId: req.user._id,
+        $or: [
+          { message: { $regex: wfId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } },
+          ...(runDoc.canonicalNodeId ? [{ nodeId: runDoc.canonicalNodeId, category: { $in: ["DEVICE", "CONFIG", "FAILOVER"] } }] : [])
+        ]
+      }).sort({ timestamp: -1 }).limit(25).lean().catch(() => []);
+
+      res.json({ ok: true, run: runDoc, jobs, githubError, auditLogs });
+    } catch (err) { safeError(res, err, "Failed to inspect GitHub workflow logs"); }
+  });
+
+  // Delete a terminal run record from MongoDB history (blocks deleting active runs)
+  app.delete("/api/github/runs/:workflowRunId", requireAuth, async (req, res) => {
+    try {
+      const wfId = String(req.params.workflowRunId || "").trim();
+      const runDoc = await GithubWorkflowRun.findOne({ workflowRunId: wfId, ownerId: req.user._id }).lean();
+      if (!runDoc) return res.status(404).json({ ok: false, error: "Workflow run not found" });
+      if (["active", "rotating", "dispatching", "dispatched", "queued", "running"].includes(runDoc.status)) {
+        return res.status(409).json({ ok: false, error: "Cannot delete an active/in-progress run. Cancel it first." });
+      }
+      await GithubWorkflowRun.deleteOne({ _id: runDoc._id, ownerId: req.user._id });
+      res.json({ ok: true, deleted: wfId });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Purge stale/closed run records safely (keeps latest N terminal runs, never deletes active runs)
+  app.post("/api/github/runs/purge-stale", requireAuth, async (req, res) => {
+    try {
+      const keepLatest = Math.max(0, Math.min(50, Number(req.body && req.body.keepLatest !== undefined ? req.body.keepLatest : 10)));
+      const terminalStatuses = ["ended", "retired", "failed", "timed_out", "cancelled", "expired"];
+      const allTerm = await GithubWorkflowRun.find({ ownerId: req.user._id, status: { $in: terminalStatuses } }).sort({ startedAt: -1 }).select("_id").lean();
+      const toDelete = allTerm.slice(keepLatest).map((x) => x._id);
+      if (!toDelete.length) return res.json({ ok: true, deletedCount: 0, keptCount: allTerm.length });
+      const delRes = await GithubWorkflowRun.deleteMany({ _id: { $in: toDelete }, ownerId: req.user._id });
+      recordAuditLog({
+        ownerId: req.user._id, category: "CONFIG", action: "github_runs_purged",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Purged " + (delRes.deletedCount || 0) + " stale GitHub workflow run records (kept latest " + keepLatest + ")"
+      });
+      res.json({ ok: true, deletedCount: delRes.deletedCount || 0, keptCount: Math.min(allTerm.length, keepLatest) });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Instant owner-scoped reconciliation pass against GitHub Actions API
+  app.post("/api/github/runs/reconcile-now", requireAuth, async (req, res) => {
+    try {
+      const oKey = String(req.user._id);
+      const backoff = ghRateLimitUntil.get(oKey) || 0;
+      if (backoff > Date.now()) {
+        return res.status(429).json({ ok: false, error: "GitHub API rate limit backoff active until " + new Date(backoff).toISOString() });
+      }
+      const updated = await reconcileGithubWorkflowRunsForOwner(req.user._id);
+      res.json({ ok: true, ...updated });
+    } catch (err) { safeError(res, err, "Reconciliation failed"); }
+  });
+
+  // Deep Control Plane Health Check: Token, Rate Limit, Repo Privacy, Workflow File, Slot Secrets (names only!)
+  app.get("/api/github/health", requireAuth, async (req, res) => {
+    try {
+      const user = await User.findById(req.user._id).lean();
+      const gh = (user && user.githubIntegration) || {};
+      if (!gh.connected || !gh.tokenEnc) {
+        return res.json({ ok: true, connected: false, checks: [{ id: "auth", label: "GitHub Integration", ok: false, detail: "Not connected" }] });
+      }
+      const token = decryptSecret(gh.tokenEnc);
+      if (!token) {
+        return res.json({ ok: true, connected: false, checks: [{ id: "auth", label: "GitHub Token", ok: false, detail: "Decrypt failed — reconnect GitHub" }] });
+      }
+      const owner = gh.repoOwner || gh.username;
+      const repoName = gh.repoName || "redrelay-cloud-runner";
+      const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+      const checks = [];
+      let rateLimit = null;
+      let repoInfo = null;
+      let secrets = [];
+      let workflowExists = false;
+      let workflowSha = "";
+
+      try {
+        const rl = await ghApi(token, "/rate_limit");
+        const core = rl && rl.data && rl.data.resources && rl.data.resources.core;
+        if (core) {
+          rateLimit = { remaining: core.remaining, limit: core.limit, resetAt: new Date(core.reset * 1000).toISOString() };
+          checks.push({ id: "rate", label: "GitHub API Rate Limit", ok: core.remaining > 100, detail: core.remaining + " / " + core.limit + " remaining" });
+        }
+      } catch (e) { checks.push({ id: "rate", label: "GitHub API Rate Limit", ok: false, detail: e.message }); }
+
+      try {
+        const r = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName));
+        repoInfo = {
+          fullName: r.data.full_name,
+          private: Boolean(r.data.private),
+          defaultBranch: r.data.default_branch || "main",
+          htmlUrl: r.data.html_url || "",
+          updatedAt: r.data.updated_at || null
+        };
+        checks.push({ id: "repo", label: "Runner Repository (" + repoInfo.fullName + ")", ok: repoInfo.private, detail: repoInfo.private ? "Private (Secure)" : "WARNING: Public Repo!" });
+      } catch (e) {
+        checks.push({ id: "repo", label: "Runner Repository", ok: false, detail: "Missing or inaccessible: " + e.message });
+      }
+
+      if (repoInfo) {
+        try {
+          const wf = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/contents/.github/workflows/redrelay-ci.yml");
+          workflowExists = Boolean(wf && wf.data && wf.data.sha);
+          workflowSha = (wf && wf.data && wf.data.sha) || "";
+          const versionOk = Number(gh.workflowTemplateVersion || 0) >= WORKFLOW_TEMPLATE_VERSION && String(gh.workflowTemplatePkgVersion || "") === pinnedPkg;
+          checks.push({
+            id: "workflow", label: "Hardened Workflow YAML (v" + WORKFLOW_TEMPLATE_VERSION + ")",
+            ok: workflowExists && versionOk,
+            detail: workflowExists ? (versionOk ? ("Synced (redrelay@" + pinnedPkg + ")") : ("Outdated (v" + (gh.workflowTemplateVersion || 0) + " / " + (gh.workflowTemplatePkgVersion || "?") + ") — click Sync YAML")) : "Missing — click Sync YAML"
+          });
+        } catch {
+          checks.push({ id: "workflow", label: "Hardened Workflow YAML", ok: false, detail: "Not installed yet — click Sync YAML" });
+        }
+
+        try {
+          const sr = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/secrets");
+          secrets = ((sr && sr.data && Array.isArray(sr.data.secrets)) ? sr.data.secrets : []).map((s) => ({
+            name: s.name,
+            updatedAt: s.updated_at || null
+          }));
+          const hasA = secrets.some((s) => s.name === "REDRELAY_CLOUD_KEY_A");
+          const hasB = secrets.some((s) => s.name === "REDRELAY_CLOUD_KEY_B");
+          checks.push({ id: "secrets", label: "Per-Slot Encrypted Secrets (A / B)", ok: hasA || hasB, detail: "Slot A: " + (hasA ? "SET" : "EMPTY") + " | Slot B: " + (hasB ? "SET" : "EMPTY") });
+        } catch (e) {
+          checks.push({ id: "secrets", label: "Actions Secrets Access", ok: false, detail: e.message });
+        }
+      }
+
+      const activeCreds = await CloudCredential.countDocuments({ ownerId: req.user._id, provider: "github", status: "active" }).catch(() => 0);
+      res.json({
+        ok: true,
+        connected: true,
+        score: checks.length ? Math.round((checks.filter((c) => c.ok).length / checks.length) * 100) : 0,
+        checks,
+        rateLimit,
+        repoInfo,
+        workflowExists,
+        workflowSha: workflowSha.slice(0, 10),
+        workflowTemplateVersion: Number(gh.workflowTemplateVersion || 0),
+        latestTemplateVersion: WORKFLOW_TEMPLATE_VERSION,
+        pinnedAgentVersion: pinnedPkg,
+        secrets,
+        activeCreds
+      });
+    } catch (err) { safeError(res, err, "Health diagnostic failed"); }
+  });
+
+  // Preview exact hardened YAML + ci-verify.js that Central Hub manages
+  app.get("/api/github/workflow/preview", requireAuth, async (req, res) => {
+    try {
+      const user = await User.findById(req.user._id).lean();
+      const gh = (user && user.githubIntegration) || {};
+      const slot = req.query.slot === "b" ? "b" : (gh.activeSlot || "a");
+      const bundle = buildDynamicWorkflowBundle({
+        hubUrl: getBaseUrl(req),
+        slotId: slot,
+        runtimeMin: Number(gh.maxRuntimeMin || 180),
+        rotationIndex: Number(gh.rotationCount || 0),
+        profileId: gh.preferredProfile || "auto",
+        runnerMemory: gh.runnerMemoryOverride || ""
+      });
+      res.json({
+        ok: true,
+        templateVersion: WORKFLOW_TEMPLATE_VERSION,
+        pinnedPkg: bundle.pinnedPkg,
+        profile: bundle.profile,
+        runTag: bundle.runTag,
+        yml: bundle.yml,
+        testScript: bundle.testScript
+      });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Force-sync hardened workflow YAML + ci-verify.js directly to repo
+  app.post("/api/github/workflow/sync", requireAuth, async (req, res) => {
+    try {
+      const user = await User.findById(req.user._id);
+      const gh = (user && user.githubIntegration) || {};
+      if (!gh.connected || !gh.tokenEnc) return res.status(400).json({ ok: false, error: "GitHub is not connected" });
+      const token = decryptSecret(gh.tokenEnc);
+      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable — reconnect" });
+      const owner = gh.repoOwner || gh.username;
+      const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
+      const slot = gh.activeSlot === "b" ? "b" : "a";
+      const bundle = buildDynamicWorkflowBundle({
+        hubUrl: getBaseUrl(req),
+        slotId: slot,
+        runtimeMin: Number(gh.maxRuntimeMin || 180),
+        rotationIndex: Number(gh.rotationCount || 0),
+        profileId: gh.preferredProfile || "auto",
+        runnerMemory: gh.runnerMemoryOverride || ""
+      });
+      await upsertRepoFile(token, owner, repoName, "scripts/ci-verify.js", bundle.testScript, "chore(ci): sync verification helper v" + WORKFLOW_TEMPLATE_VERSION);
+      await upsertRepoFile(token, owner, repoName, ".github/workflows/redrelay-ci.yml", bundle.yml, "ci: sync hardened workflow v" + WORKFLOW_TEMPLATE_VERSION + " (redrelay@" + bundle.pinnedPkg + ")");
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { "githubIntegration.workflowTemplateVersion": WORKFLOW_TEMPLATE_VERSION, "githubIntegration.workflowTemplatePkgVersion": bundle.pinnedPkg } }
+      );
+      recordAuditLog({
+        ownerId: user._id, category: "CONFIG", action: "github_workflow_synced",
+        level: "info", actor: user.username, ip: extractClientIp(req),
+        message: "Force-synced workflow v" + WORKFLOW_TEMPLATE_VERSION + " (redrelay@" + bundle.pinnedPkg + ") to " + owner + "/" + repoName
+      });
+      res.json({ ok: true, repo: owner + "/" + repoName, templateVersion: WORKFLOW_TEMPLATE_VERSION, pinnedPkg: bundle.pinnedPkg });
+    } catch (err) { safeError(res, err, "Failed to sync workflow YAML"); }
+  });
+
+  // Rotate single-use encrypted slot secret (Slot A or B) without launching immediately
+  app.post("/api/github/secrets/rotate-slot", requireAuth, async (req, res) => {
+    try {
+      const slot = String((req.body && req.body.slot) || "a").toLowerCase() === "b" ? "b" : "a";
+      const user = await User.findById(req.user._id);
+      const gh = (user && user.githubIntegration) || {};
+      if (!gh.connected || !gh.tokenEnc) return res.status(400).json({ ok: false, error: "GitHub is not connected" });
+      const token = decryptSecret(gh.tokenEnc);
+      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable — reconnect" });
+      const owner = gh.repoOwner || gh.username;
+      const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
+
+      const svcName = "gh-" + repoName + "-" + slot;
+      await CloudCredential.updateMany({ ownerId: user._id, provider: "github", serviceName: svcName, status: "active" }, { $set: { status: "revoked" } }).catch(() => {});
+      const rawKey = "rrc_" + randomHex(24);
+      const credId = "cc_" + randomHex(8);
+      await CloudCredential.create({
+        credId,
+        ownerId: user._id,
+        provider: "github",
+        serviceName: svcName,
+        secretHash: hmacTokenHash(rawKey),
+        secretHint: maskSecretHint(rawKey),
+        generation: Number(gh.rotationCount || 0) + 1,
+        status: "active",
+        expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000)
+      });
+      await ensureRepoAndSecret(token, owner, repoName, rawKey, slot);
+      const secretName = getSlotSecretName(slot);
+      recordAuditLog({
+        ownerId: user._id, category: "PASSWORD", action: "github_slot_secret_rotated",
+        level: "info", actor: user.username, ip: extractClientIp(req),
+        message: "Rotated GitHub Actions secret " + secretName + " on " + owner + "/" + repoName
+      });
+      res.json({ ok: true, slot, secretName, hint: maskSecretHint(rawKey), credId });
+    } catch (err) { safeError(res, err, "Failed to rotate slot secret"); }
+  });
+
+  // Test Bridge MongoDB URI live (without overwriting saved URI)
+  app.post("/api/github/bridge/test", requireAuth, async (req, res) => {
+    try {
+      let uriToTest = String((req.body && req.body.bridgeMongoUri) || "").trim();
+      if (!uriToTest) {
+        const u = await User.findById(req.user._id).lean();
+        const enc = u && u.githubIntegration && u.githubIntegration.bridgeMongoUriEnc;
+        if (!enc) return res.status(400).json({ ok: false, error: "Provide a MongoDB URI or save one first." });
+        uriToTest = decryptSecret(enc);
+      }
+      const t0 = Date.now();
+      await testBridgeConnection(uriToTest);
+      res.json({ ok: true, latencyMs: Date.now() - t0, message: "Bridge MongoDB ping succeeded!" });
+    } catch (err) { safeError(res, err, "Bridge MongoDB test failed"); }
+  });
+
+  // Live Bridge State, recent OpLog entries & Dead-Letter Queue (DLQ)
+  app.get("/api/github/bridge/ops", requireAuth, async (req, res) => {
+    try {
+      const oKey = String(req.user._id);
+      const [states, ops, dlq] = await Promise.all([
+        BridgeState.find({ ownerId: oKey }).sort({ updatedAt: -1 }).limit(10).lean().catch(() => []),
+        BridgeOpLog.find({ ownerId: oKey }).sort({ seq: -1 }).limit(40).select("opId logicalNodeId seq db key opType state attempts payloadBytes lastError createdAt replayedAt").lean().catch(() => []),
+        BridgeDeadLetter.find({ ownerId: oKey }).sort({ failedAt: -1 }).limit(50).lean().catch(() => [])
+      ]);
+      res.json({ ok: true, states, ops, dlq });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Dismiss single DLQ item (strict owner isolation)
+  app.post("/api/github/bridge/dlq/:dlqId/dismiss", requireAuth, async (req, res) => {
+    try {
+      const id = String(req.params.dlqId || "").trim();
+      if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ ok: false, error: "Invalid DLQ entry ID" });
+      const del = await BridgeDeadLetter.deleteOne({ _id: id, ownerId: String(req.user._id) });
+      if (!del || !del.deletedCount) return res.status(404).json({ ok: false, error: "DLQ entry not found" });
+      recordAuditLog({ ownerId: req.user._id, category: "DB", action: "bridge_dlq_dismissed", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Dismissed Bridge DLQ entry " + id });
+      res.json({ ok: true, dismissed: id });
+    } catch (err) { safeError(res, err); }
+  });
+
+  // Clear all DLQ items for this owner
+  app.post("/api/github/bridge/dlq/clear", requireAuth, async (req, res) => {
+    try {
+      const del = await BridgeDeadLetter.deleteMany({ ownerId: String(req.user._id) });
+      recordAuditLog({ ownerId: req.user._id, category: "DB", action: "bridge_dlq_cleared", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Cleared " + (del.deletedCount || 0) + " Bridge DLQ entries" });
+      res.json({ ok: true, clearedCount: del.deletedCount || 0 });
+    } catch (err) { safeError(res, err); }
   });
 }
 
@@ -1283,6 +1821,72 @@ async function initGithubOrchestrator() {
     }, 30000);
     if (typeof reconciliationTimer.unref === "function") reconciliationTimer.unref();
   }
+}
+
+async function reconcileGithubWorkflowRunsForOwner(ownerId) {
+  const u = await User.findById(ownerId).select("_id githubIntegration").lean().catch(() => null);
+  if (!u || !u.githubIntegration || !u.githubIntegration.connected) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
+  const gh = u.githubIntegration;
+  const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc) : null;
+  if (!token) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
+  const openRuns = await GithubWorkflowRun.find({ ownerId: u._id, status: { $in: ["dispatching", "dispatched", "queued", "running", "active", "rotating", "disconnected", "termination_pending"] } }).limit(15).lean().catch(() => []);
+  if (!openRuns.length) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
+  const owner = gh.repoOwner || gh.username;
+  const repoName = gh.repoName || "redrelay-cloud-runner";
+  const oKey = String(u._id);
+  let apiRes;
+  try {
+    apiRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs?per_page=20");
+  } catch (apiErr) {
+    const upSt = (apiErr && (apiErr.upstreamStatus || apiErr.statusCode)) || 0;
+    if (upSt === 403 || upSt === 429) {
+      const waitMs = (apiErr && apiErr.retryAfterMs) ? Math.min(15 * 60 * 1000, apiErr.retryAfterMs) : 5 * 60 * 1000;
+      ghRateLimitUntil.set(oKey, Date.now() + waitMs);
+    }
+    throw apiErr;
+  }
+  const ghRuns = (apiRes && apiRes.data && Array.isArray(apiRes.data.workflow_runs)) ? apiRes.data.workflow_runs : [];
+  const claimedGhIds = new Set(openRuns.map((x) => x.githubRunId).filter(Boolean).map(String));
+  let updated = 0;
+  for (const lr of openRuns) {
+    let match = lr.githubRunId ? ghRuns.find((x) => String(x.id) === String(lr.githubRunId)) : null;
+    if (!match && !lr.githubRunId && lr.startedAt) {
+      const startMs = new Date(lr.startedAt).getTime();
+      match = ghRuns.find((x) => {
+        if (claimedGhIds.has(String(x.id))) return false;
+        const cMs = x.created_at ? new Date(x.created_at).getTime() : 0;
+        return cMs >= (startMs - 15000) && cMs <= (startMs + 120000);
+      }) || null;
+      if (match) {
+        claimedGhIds.add(String(match.id));
+        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { githubRunId: String(match.id), runUrl: String(match.html_url || "") } }).catch(() => {});
+        updated++;
+      }
+    }
+    if (!match) {
+      if (lr.status === "dispatching" && lr.startedAt && (Date.now() - new Date(lr.startedAt).getTime()) > 10 * 60 * 1000) {
+        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "timed_out", endedAt: new Date() } }).catch(() => {});
+        updated++;
+      }
+      continue;
+    }
+    if (match.status === "completed") {
+      const concl = String(match.conclusion || "");
+      const nextSt = concl === "success" ? "ended" : concl === "cancelled" ? "cancelled" : concl === "timed_out" ? "timed_out" : "failed";
+      await GithubWorkflowRun.updateOne(
+        { _id: lr._id },
+        { $set: { status: nextSt, conclusion: concl, terminationConfirmed: true, terminationConfirmedAt: new Date(), terminationSource: "github_api", endedAt: new Date() } }
+      ).catch(() => {});
+      updated++;
+    } else if (match.status === "queued" && lr.status === "dispatching") {
+      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "queued" } }).catch(() => {});
+      updated++;
+    } else if (match.status === "in_progress" && (lr.status === "dispatching" || lr.status === "queued")) {
+      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "running" } }).catch(() => {});
+      updated++;
+    }
+  }
+  return { checked: openRuns.length, updated, rateLimitBackoffUntil: (ghRateLimitUntil.get(oKey) || 0) > Date.now() ? new Date(ghRateLimitUntil.get(oKey)).toISOString() : null };
 }
 
 async function reconcileGithubWorkflowRunsOnce() {
@@ -1359,6 +1963,9 @@ module.exports = {
   consolidateLegacyGithubNodes,
   dispatchGithubRunnerForUser,
   reconcileGithubWorkflowRunsOnce,
+  reconcileGithubWorkflowRunsForOwner,
+  resolveWorkflowProfile,
+  sanitizeRunnerMemory,
   attachGithubRoutes,
   onGithubNodeOnline,
   handleGithubRunnerOffline,

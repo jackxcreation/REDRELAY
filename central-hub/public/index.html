@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>REDRELAY — Central Hub Console</title>
 <link rel="stylesheet" href="/redrelay-v5.css" />
+<link rel="stylesheet" href="/redrelay-glass.css" />
+<link rel="stylesheet" href="/redrelay-github.css" />
+<link rel="stylesheet" href="/redrelay-render.css" />
 </head>
 <body>
 <div id="hubWakeBanner" class="alert alert-info hub-wake-banner hidden" role="status" aria-live="polite">⏳ Waking up RedRelay Central Hub (free tier cold start takes ~30–60s)... Please wait, your phone is NOT necessarily offline.</div>
@@ -172,7 +175,10 @@
       <h3 style="margin-bottom:8px;">No Android Phone Linked Yet</h3>
       <p class="muted" style="font-size:13.5px;margin-bottom:14px;">Run this single command in Termux on your phone — Chrome will automatically open here to approve &amp; link:</p>
       <div class="code-box" style="max-width:460px;margin:0 auto 12px;">npm install -g redrelay</div>
-      <button type="button" class="btn btn-cyan btn-sm" data-action="copy-raw" data-val="npm install -g redrelay">📋 Copy Install Command</button>
+      <div class="flex gap-8 wrap" style="justify-content:center;">
+        <button type="button" class="btn btn-cyan btn-sm" data-action="copy-raw" data-val="npm install -g redrelay">Copy Install Command</button>
+        <button type="button" class="btn btn-sm" data-action="open-guide-tab" data-guide="termux">Open Step-by-Step Setup Guide</button>
+      </div>
     </div>
 
     <!-- ==================== TAB 1: OVERVIEW (EXACT v6.0 PRO MAX) ==================== -->
@@ -580,6 +586,9 @@
       <div id="ghSettingsMount"></div>
     </section>
 
+    <!-- ==================== TAB 2C: RENDER CLOUD COMMAND CENTER ==================== -->
+    <section id="tab-render" class="hidden"></section>
+
     <!-- ==================== TAB 3: DATABASES (0-31) & jrt_ TOKENS ==================== -->
     <section id="tab-dbs" class="hidden">
       <div class="flex justify-between items-center wrap gap-8 mb-14">
@@ -917,6 +926,9 @@
         </div>
       </div>
     </section>
+
+    <!-- ==================== TAB 8: STEP-BY-STEP SETUP & ARCHITECTURE GUIDES ==================== -->
+    <section id="tab-guide" class="hidden"></section>
   </main>
 </div>
 
@@ -1153,5 +1165,10 @@ await redis.set("hello", "world", "EX", 3600);</div>
 
   <script src="/redrelay-core.js" defer></script>
   <script src="/redrelay-v5.js" defer></script>
+  <script src="/redrelay-guide.js" defer></script>
+  <script src="/redrelay-glass.js" defer></script>
+  <script src="/redrelay-settings.js" defer></script>
+  <script src="/redrelay-github.js" defer></script>
+  <script src="/redrelay-render.js" defer></script>
 </body>
 </html>

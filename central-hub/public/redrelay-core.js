@@ -48,11 +48,13 @@ const TITLES = {
   backups: "Backup & Restore Center (Local Device)",
   devices: "Fleet & Hardware Telemetry",
   github: "GitHub Workflows & Live Data",
+  render: "Render Cloud Command Center",
   dbs: "Databases (0–31) & Scoped jrt_ Tokens",
   browser: "Data Browser & Visual Key Editor",
   cli: "Interactive Web CLI & Batch",
   logs: "Live Audit Stream (SSE)",
-  settings: "Settings, Privacy & Security"
+  settings: "Settings, Privacy & Security",
+  guide: "Setup & Architecture Guides"
 };
 
 function esc(s) {
@@ -264,7 +266,7 @@ $("logoutBtn").addEventListener("click", async () => {
 function clearPendingPairCode() {
   state.pendingPairCode = null;
   try { sessionStorage.removeItem("rr_pair_code"); } catch {}
-  try { history.replaceState({}, "", "/"); } catch {}
+  try { history.replaceState({}, "", "/console"); } catch {}
 }
 
 async function showPairPopup(code) {
@@ -382,7 +384,7 @@ async function loadNodes(preferredId) {
 
     if (!state.nodes.length) {
       sel.innerHTML = '<option value="">No phones linked</option>';
-      $("emptyBanner").classList.remove("hidden");
+      $("emptyBanner").classList.toggle("hidden", state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render");
       state.activeNodeId = null;
       populateDbSelects({});
       renderTopbarAndViews();
@@ -472,6 +474,7 @@ function startSse() {
           });
           if (d.nodeId === state.activeNodeId) renderTopbarAndViews();
         }
+        if (typeof window.onRenderCloudPingEvent === "function") window.onRenderCloudPingEvent(d);
       } catch {}
     });
     es.addEventListener("alert", (ev) => {
@@ -575,12 +578,20 @@ function switchTab(tab) {
   renderGroupSubnav(tab);
   $("pageTitle").textContent = TITLES[tab] || "Console";
   Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
+  if ($("emptyBanner")) {
+    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "guide" || tab === "github" || tab === "settings" || tab === "render");
+  }
   $("sidebar").classList.remove("open");
   loadTab(tab);
 }
 
 function loadTab(tab) {
   renderTopbarAndViews();
+  // Tabs that work even before linking a first device (0-node onboarding!)
+  if (tab === "guide" && typeof window.renderSetupGuidesTab === "function") { window.renderSetupGuidesTab(); return; }
+  if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") { window.loadGithubWorkflowsTab(); return; }
+  if (tab === "render" && typeof window.loadRenderCloudTab === "function") { window.loadRenderCloudTab(); return; }
+  if (tab === "settings" && !state.activeNodeId) { loadSettings(); return; }
   if (!state.activeNodeId) return;
   if (tab === "overview") refreshOverviewLive();
   else if (tab === "perf") loadPerfCenter();
@@ -588,7 +599,6 @@ function loadTab(tab) {
   else if (tab === "alerts") loadAlertsCenter();
   else if (tab === "backups") loadBackupsCenter();
   else if (tab === "devices") renderDevicesGrid();
-  else if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") window.loadGithubWorkflowsTab();
   else if (tab === "dbs") loadDbsAndTokens();
   else if (tab === "browser") loadKeys(false);
   else if (tab === "logs") loadLogs();

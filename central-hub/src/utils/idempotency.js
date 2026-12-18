@@ -62,7 +62,7 @@ class IdempotencyManager {
         const reclaimed = await this.Model.findOneAndUpdate(
           { scopeKey, expiresAt: { $lte: now } },
           { $set: { payloadHash, status: "in_flight", body: null, expiresAt: claimExpiresAt } },
-          { new: true }
+          { returnDocument: "after" }
         );
         if (reclaimed) return { claimed: true };
         const freshRec = await this.Model.findOne({ scopeKey }).lean();

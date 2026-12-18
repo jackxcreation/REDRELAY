@@ -37,8 +37,15 @@ const UserSchema = new Schema({
       activeNodeId: null,
       activeRunId: null,
       workflowTemplateVersion: 0,
+      workflowTemplatePkgVersion: "",
       rotationCount: 0,
-      lastLaunchedAt: null
+      lastLaunchedAt: null,
+      paused: false,
+      preferredProfile: "auto",
+      runnerMemoryOverride: "",
+      rotationLeadSec: 180,
+      alertOnFailure: true,
+      autoCleanupFailedRuns: false
     })
   },
   preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
@@ -432,6 +439,10 @@ const GithubWorkflowRunSchema = new Schema({
   keysSyncedIn: { type: Number, default: 0 },
   keysSyncedOut: { type: Number, default: 0 },
   lastKeysCount: { type: Number, default: 0 },
+  conclusion: { type: String, default: "" },
+  errorMessage: { type: String, default: "" },
+  cancelledBy: { type: String, default: "" },
+  jobsSummary: { type: Schema.Types.Mixed, default: null },
   ip: { type: String, default: "" },
   expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
 }, { timestamps: true });

@@ -67,7 +67,7 @@ function saveSystemConfig({ ownerId, nodeId, scope, config, updatedBy }) {
     SystemConfig.findOneAndUpdate(
       { ownerId, nodeId: nodeId || null, scope },
       { $set: { config: config || {}, updatedBy: String(updatedBy || "user").slice(0, 48) } },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: "after" }
     ).catch(() => {});
   } catch {}
 }

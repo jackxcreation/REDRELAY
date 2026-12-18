@@ -3,107 +3,176 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Sign In — RedRelay Central Hub</title>
+<title>Sign In — RedRelay Edge Redis Cloud</title>
+<meta name="description" content="Sign in to RedRelay Central Hub to manage your Android Termux, PC, Render, and GitHub Actions Redis nodes." />
 <link rel="stylesheet" href="/redrelay-v5.css" />
+<link rel="stylesheet" href="/redrelay-glass.css" />
+<link rel="stylesheet" href="/redrelay-auth-pro.css" />
 </head>
 <body data-auth-page="login">
-<div class="auth-page">
-  <section class="auth-showcase" aria-label="RedRelay Platform Overview">
-    <div class="auth-showcase-brand">
-      <div class="redis-anim" style="width:40px;height:40px;" aria-hidden="true">
-        <svg viewBox="0 0 64 64" fill="none">
-          <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
-          <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
-          <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
-        </svg>
-      </div>
-      <div>
-        <div class="brand-title">REDRELAY</div>
-        <div class="brand-sub">CENTRAL HUB</div>
-      </div>
-    </div>
+<!-- Living Volumetric Aurora + 60fps Interactive Network Mesh -->
+<div class="ap-backdrop" aria-hidden="true">
+  <div class="ap-orb ap-orb-1"></div>
+  <div class="ap-orb ap-orb-2"></div>
+  <div class="ap-orb ap-orb-3"></div>
+  <div class="ap-grid"></div>
+  <canvas id="authNetCanvas" class="ap-net-canvas"></canvas>
+</div>
 
-    <div class="auth-showcase-hero">
-      <div class="auth-eyebrow">
-        <span class="dot" aria-hidden="true"></span>
-        Edge Redis Control Plane
-      </div>
-      <h1>Operate your private Redis fleet from one obsidian control plane.</h1>
-      <p>Bridge Android Termux, desktop, Render, and GitHub cloud nodes over outbound TLS WebSockets — zero port forwarding, 32 isolated databases, automatic failover, and live observability.</p>
-
-      <div class="auth-feature-list">
-        <div class="auth-feature-item">
-          <div class="auth-feature-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
-          <div><strong>Zero Open Ports · Outbound TLS WSS</strong><span>Runs reliably behind CGNAT, 4G/5G, and home routers with owner-isolated credentials.</span></div>
-        </div>
-        <div class="auth-feature-item">
-          <div class="auth-feature-ic cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></div>
-          <div><strong>Data Browser, Web CLI &amp; Scoped URIs</strong><span>Inspect keys, edit JSON, run MULTI/EXEC pipelines, and issue least-privilege REDRELAY_URI tokens.</span></div>
-        </div>
-        <div class="auth-feature-item">
-          <div class="auth-feature-ic green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
-          <div><strong>Auto-Failover, Alerts &amp; Encrypted Backups</strong><span>Real RTT waterfalls, AES-256-GCM snapshots, MongoDB audit logs, and zero-.env-change failover.</span></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="auth-security-foot">
-      <span>HttpOnly Sessions</span><span>·</span><span>CSRF Header Enforced</span><span>·</span><span>Self-Only CSP</span>
-    </div>
-  </section>
-
-  <main class="auth-panel">
-    <div class="auth-top-actions">
-      <button type="button" id="authThemeBtn" class="btn btn-ghost btn-sm" aria-label="Toggle color theme">Theme</button>
-    </div>
-
-    <div class="auth-card">
-      <div class="auth-head">
-        <div class="redis-anim" style="width:44px;height:44px;" aria-hidden="true">
+<!-- Floating Liquid-Glass Top Navbar -->
+<header class="ap-nav-wrap">
+  <div class="ap-nav">
+    <div class="ap-nav-left">
+      <a href="/" class="ap-brand" aria-label="RedRelay Home">
+        <div class="redis-anim" style="width:34px;height:34px;" aria-hidden="true">
           <svg viewBox="0 0 64 64" fill="none">
             <g class="layer-bot"><path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.5"/></g>
             <g class="layer-mid"><path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.5"/></g>
             <g class="layer-top"><path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.5"/><circle cx="32" cy="20" r="3.5" fill="#10b981"/></g>
           </svg>
         </div>
+        <div>
+          <div class="brand-title">REDRELAY</div>
+          <div class="brand-sub">EDGE REDIS CLOUD</div>
+        </div>
+      </a>
+      <span class="ap-health-pill" id="apHealthPill"><span class="dot" aria-hidden="true"></span><span id="apHealthText">Checking Hub...</span></span>
+    </div>
+
+    <div class="ap-nav-right">
+      <a href="/" class="btn btn-ghost btn-sm">← Home</a>
+      <div class="auth-top-actions">
+        <button type="button" id="authThemeBtn" class="btn btn-ghost btn-sm" aria-label="Toggle color theme">Theme</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- Main Flagship Split Stage -->
+<div class="ap-shell">
+  <!-- Left Showcase Matching landing.html -->
+  <section class="ap-showcase" aria-label="RedRelay Platform Showcase">
+    <div class="ap-eyebrow">
+      <span class="dot" aria-hidden="true"></span>
+      <span>v3.9.5 · Redis 7/8 ACL Hardened · Zero Open Ports</span>
+    </div>
+
+    <h1 class="ap-h1">
+      Welcome back to your <span class="ap-grad-text">Private Redis Cloud.</span>
+    </h1>
+
+    <p class="ap-lead">
+      Monitor live WSS uplinks, inspect 32 isolated databases, execute atomic <code>MULTI/EXEC</code> batches, manage Auto-Failover &amp; encrypted RRB3 backups — all from one liquid-glass control plane.
+    </p>
+
+    <div class="ap-svg-card ap-spot">
+      <img src="/assets/auth-login-hero.svg" alt="RedRelay Zero-Trust Access and Edge Fleet Relay Diagram" />
+    </div>
+
+    <!-- Interactive Preview Tabs -->
+    <div class="ap-interactive-box ap-spot">
+      <div class="ap-mini-tabs" role="tablist" aria-label="Platform Highlights">
+        <button type="button" class="ap-mini-tab active" data-ap-login-tab="wss">0-Port WSS</button>
+        <button type="button" class="ap-mini-tab" data-ap-login-tab="failover">Auto-Failover</button>
+        <button type="button" class="ap-mini-tab" data-ap-login-tab="vault">AES-256 Vault</button>
+      </div>
+      <div class="ap-mini-cmd">
+        <code id="apMiniCmdCode">npm install -g redrelay@latest &amp;&amp; redrelay setup</code>
+        <button type="button" class="ap-mini-copy" id="apMiniCopyBtn" data-ap-copy="npm install -g redrelay@latest && redrelay setup">Copy</button>
+      </div>
+      <div class="ap-mini-desc" id="apMiniDesc">
+        Runs on Android F-Droid Termux, Windows, macOS, or Linux behind Jio/Airtel 5G CGNAT with zero router port-forwarding.
+      </div>
+    </div>
+
+    <!-- Live Hub Telemetry Row -->
+    <div class="ap-stats-row">
+      <div class="ap-stat-pill"><strong id="apStatDb">--</strong><span>MongoDB Atlas</span></div>
+      <div class="ap-stat-pill"><strong id="apStatNodes">--</strong><span>Active Nodes</span></div>
+      <div class="ap-stat-pill"><strong id="apStatUptime">--</strong><span>Hub Uptime</span></div>
+      <div class="ap-stat-pill"><strong>0 Ports</strong><span>Outbound WSS</span></div>
+    </div>
+  </section>
+
+  <!-- Right Sculpted Liquid-Glass Login Card -->
+  <main class="ap-panel">
+    <div class="auth-card ap-spot">
+      <div class="ap-seg" role="navigation" aria-label="Auth Switcher">
+        <a id="authSegLogin" href="/login" class="active">Sign In</a>
+        <a id="authSegSignup" href="/signup">Create Account</a>
+      </div>
+
+      <div class="auth-head">
         <h2>Sign in to RedRelay</h2>
-        <p>Authenticate to manage your nodes, databases, and live telemetry.</p>
+        <p>Authenticate to access your nodes, DBs &amp; live telemetry.</p>
       </div>
 
       <div id="authPairBanner" class="alert alert-info hidden" role="status">
-        Device pairing request detected. Sign in to review specs and approve your edge node.
+        📱 Device pairing request detected.<span id="authPairCodePill" class="ap-pair-code hidden"></span> Sign in to review specs and approve your edge node.
       </div>
       <div id="authErrorBox" class="alert alert-err hidden" role="alert" aria-live="assertive"></div>
 
       <form id="v5LoginForm" novalidate>
         <div class="field">
           <label for="loginIdentifier">Username or Email</label>
-          <input id="loginIdentifier" name="identifier" type="text" autocomplete="username" placeholder="e.g. jack09 or you@domain.com" aria-describedby="loginIdentifierErr" required />
+          <div class="ap-input-wrap">
+            <span class="ap-input-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+            <input id="loginIdentifier" name="identifier" type="text" autocomplete="username" placeholder="e.g. jack09 or you@domain.com" aria-describedby="loginIdentifierErr" required />
+          </div>
           <div class="field-err" id="loginIdentifierErr" role="alert"></div>
         </div>
 
         <div class="field">
           <label for="loginPassword">Password</label>
-          <div class="input-pw-wrap">
-            <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" aria-describedby="loginPasswordErr" required />
+          <div class="input-pw-wrap ap-input-wrap">
+            <span class="ap-input-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+            <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" data-caps-target="loginCapsWarn" aria-describedby="loginPasswordErr" required />
             <button type="button" class="pw-toggle-btn" data-toggle-pw="loginPassword" aria-label="Show password"></button>
           </div>
+          <div id="loginCapsWarn" class="ap-capslock hidden" role="status">⚠ Caps Lock is ON</div>
           <div class="field-err" id="loginPasswordErr" role="alert"></div>
         </div>
 
-        <button id="loginSubmitBtn" class="btn btn-block" type="submit">Sign In to Console</button>
+        <button id="loginSubmitBtn" class="btn btn-block" type="submit">Sign In to Console →</button>
       </form>
 
-      <div class="auth-trust-note">
-        Protected by HttpOnly session cookies, scrypt hashing &amp; CSRF validation.
+      <div class="ap-trust-grid" aria-label="Security Guarantees">
+        <span>HttpOnly</span>
+        <span>scrypt</span>
+        <span>CSRF Lock</span>
+        <span>Strict CSP</span>
       </div>
 
       <div class="auth-switch">
         New to RedRelay? <a id="toSignupLink" href="/signup">Create a free account</a>
       </div>
+
+      <!-- Smooth Glass Auth Verified Overlay -->
+      <div id="authSuccessOverlay" class="ap-success-overlay hidden" role="status" aria-live="polite">
+        <div class="ap-success-ring" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+        </div>
+        <h3 id="authSuccessTitle">Authenticated!</h3>
+        <p id="authSuccessSub">Launching your RedRelay Control Plane...</p>
+      </div>
     </div>
   </main>
 </div>
+
+<footer class="ap-footer">
+  <span>© 2026 Chandan Tripathy (RedRelay / jackxcreation) · Odisha, India</span>
+  <div class="ap-footer-links">
+    <a href="/">Home</a>
+    <a href="/#setup">Setup Guides</a>
+    <a href="/#connect">SDK Docs</a>
+    <a href="/health" target="_blank" rel="noopener noreferrer">Hub Health</a>
+  </div>
+</footer>
+
+<div id="apToast" class="ap-toast" role="status" aria-live="polite"></div>
+
 <script src="/redrelay-auth-v5.js" defer></script>
+<script src="/redrelay-glass.js" defer></script>
+<script src="/redrelay-auth-pro.js" defer></script>
 </body>
 </html>

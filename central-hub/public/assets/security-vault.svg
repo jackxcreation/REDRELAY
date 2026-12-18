@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 220" fill="none">
+  <defs>
+    <linearGradient id="svBg" x1="0" y1="0" x2="360" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1323"/>
+      <stop offset="100%" stop-color="#060911"/>
+    </linearGradient>
+    <linearGradient id="svShield" x1="180" y1="30" x2="180" y2="186" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="55%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <filter id="svGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="360" height="220" rx="18" fill="url(#svBg)"/>
+  <circle cx="180" cy="110" r="76" fill="#8b5cf6" opacity="0.14" filter="url(#svGlow)"/>
+  <circle cx="180" cy="110" r="82" stroke="#38bdf8" stroke-opacity="0.24" stroke-width="1" stroke-dasharray="6 6">
+    <animateTransform attributeName="transform" type="rotate" from="0 180 110" to="360 180 110" dur="28s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="180" cy="110" r="64" stroke="#ff405e" stroke-opacity="0.3" stroke-width="1" stroke-dasharray="4 5">
+    <animateTransform attributeName="transform" type="rotate" from="360 180 110" to="0 180 110" dur="20s" repeatCount="indefinite"/>
+  </circle>
+  <path d="M180 34 L238 56 V108 C238 148 212 174 180 186 C148 174 122 148 122 108 V56 L180 34 Z" fill="#0c1222" stroke="url(#svShield)" stroke-width="2.4"/>
+  <path d="M180 48 L224 65 V107 C224 139 204 160 180 170 C156 160 136 139 136 107 V65 L180 48 Z" fill="url(#svShield)" fill-opacity="0.12"/>
+  <rect x="164" y="102" width="32" height="26" rx="6" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-width="1.8"/>
+  <path d="M171 102 V93 C171 87 175 83 180 83 C185 83 189 87 189 93 V102" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="180" cy="115" r="3" fill="#34d399"/>
+  <rect x="16" y="24" width="96" height="28" rx="8" fill="#0f172a" stroke="#10b981" stroke-opacity="0.45"/>
+  <text x="26" y="41" fill="#34d399" font-family="ui-monospace,monospace" font-size="8" font-weight="700">ACL -@write</text>
+  <rect x="248" y="24" width="96" height="28" rx="8" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45"/>
+  <text x="258" y="41" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8" font-weight="700">AES-256-GCM</text>
+  <rect x="16" y="168" width="96" height="28" rx="8" fill="#0f172a" stroke="#ff405e" stroke-opacity="0.45"/>
+  <text x="26" y="185" fill="#fda4af" font-family="ui-monospace,monospace" font-size="8" font-weight="700">HMAC TOKENS</text>
+  <rect x="248" y="168" width="96" height="28" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-opacity="0.45"/>
+  <text x="258" y="185" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8" font-weight="700">STRICT CSP</text>
+</svg>

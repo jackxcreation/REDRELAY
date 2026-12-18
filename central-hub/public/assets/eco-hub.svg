@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 190" fill="none">
+  <defs>
+    <linearGradient id="hbBg" x1="0" y1="0" x2="320" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#190e19"/>
+      <stop offset="100%" stop-color="#080c16"/>
+    </linearGradient>
+    <linearGradient id="hbArea" x1="0" y1="68" x2="0" y2="152" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#ff405e" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="hbGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="320" height="190" rx="16" fill="url(#hbBg)"/>
+  <circle cx="84" cy="40" r="54" fill="#ff405e" opacity="0.15" filter="url(#hbGlow)"/>
+  <circle cx="255" cy="148" r="50" fill="#38bdf8" opacity="0.14" filter="url(#hbGlow)"/>
+  <rect x="18" y="18" width="284" height="154" rx="13" fill="#0b101d" stroke="#ff405e" stroke-opacity="0.42" stroke-width="1.3"/>
+  <rect x="28" y="28" width="84" height="34" rx="7" fill="#121a2d" stroke="#1e293b"/>
+  <text x="36" y="41" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">LOGICAL DBS</text>
+  <text x="36" y="55" fill="#f8fafc" font-family="Inter,sans-serif" font-size="11.5" font-weight="800">0 – 31</text>
+  <rect x="118" y="28" width="84" height="34" rx="7" fill="#121a2d" stroke="#1e293b"/>
+  <text x="126" y="41" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">FAILOVER</text>
+  <text x="126" y="55" fill="#34d399" font-family="Inter,sans-serif" font-size="11" font-weight="800">HA READY</text>
+  <rect x="208" y="28" width="84" height="34" rx="7" fill="#121a2d" stroke="#1e293b"/>
+  <text x="216" y="41" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="6.8">TOKEN AUTH</text>
+  <text x="216" y="55" fill="#38bdf8" font-family="Inter,sans-serif" font-size="11" font-weight="800">jrt_ HMAC</text>
+  <rect x="28" y="70" width="264" height="90" rx="9" fill="#070a13" stroke="#1e293b"/>
+  <path d="M36 144 C70 132, 92 98, 128 112 C164 126, 188 84, 224 96 C250 104, 266 84, 282 88 L282 152 L36 152 Z" fill="url(#hbArea)"/>
+  <path d="M36 144 C70 132, 92 98, 128 112 C164 126, 188 84, 224 96 C250 104, 266 84, 282 88" stroke="#ff405e" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="282" cy="88" r="5" fill="#ff405e" opacity="0.35">
+    <animate attributeName="r" values="4;9;4" dur="2s" repeatCount="indefinite"/>
+  </circle>
+  <circle cx="282" cy="88" r="3" fill="#ffffff"/>
+  <text x="38" y="86" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="7.5">LIVE TELEMETRY · DATA BROWSER · WEB CLI · BRIDGE</text>
+</svg>

@@ -120,7 +120,7 @@ async function raiseOrUpdateAlert(ownerId, nodeId, alertSpec, webhookUrl, onBroa
     const existing = await Alert.findOneAndUpdate(
       { ownerId, nodeId, code: alertSpec.code, status: { $in: ["open", "acknowledged"] } },
       { $inc: { occurrences: 1 }, $set: { message: alertSpec.message, severity: alertSpec.severity || "warn", lastSeenAt: new Date() } },
-      { new: true }
+      { returnDocument: "after" }
     );
     if (existing) return existing;
 

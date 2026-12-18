@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 180" fill="none">
+  <defs>
+    <linearGradient id="bgSurf" x1="0" y1="0" x2="820" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1121"/>
+      <stop offset="50%" stop-color="#0d1226"/>
+      <stop offset="100%" stop-color="#130d1d"/>
+    </linearGradient>
+    <linearGradient id="bgLineA" x1="210" y1="90" x2="310" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="bgLineB" x1="510" y1="90" x2="610" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <filter id="bgGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="820" height="180" rx="16" fill="url(#bgSurf)"/>
+  <g opacity="0.09" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 45H820M0 90H820M0 135H820M102 0V180M205 0V180M307 0V180M410 0V180M512 0V180M615 0V180M717 0V180"/>
+  </g>
+  <circle cx="116" cy="90" r="64" fill="#10b981" opacity="0.11" filter="url(#bgGlow)"/>
+  <circle cx="410" cy="90" r="68" fill="#ff405e" opacity="0.12" filter="url(#bgGlow)"/>
+  <circle cx="704" cy="90" r="64" fill="#38bdf8" opacity="0.12" filter="url(#bgGlow)"/>
+
+  <!-- Animated Beams -->
+  <path d="M210 90 H310" stroke="url(#bgLineA)" stroke-width="2.6" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M510 90 H610" stroke="url(#bgLineB)" stroke-width="2.6" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4.2" fill="#10b981" filter="url(#bgGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M210 90 L310 90"/>
+  </circle>
+  <circle r="4.2" fill="#38bdf8" filter="url(#bgGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M510 90 L610 90"/>
+  </circle>
+
+  <!-- Slot A -->
+  <rect x="22" y="28" width="188" height="124" rx="14" fill="#0d1724" stroke="#10b981" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="36" y="42" width="90" height="18" rx="5" fill="#10b981" fill-opacity="0.18"/>
+  <text x="44" y="54" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">SLOT A · RUNNER</text>
+  <text x="36" y="82" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800">REDRELAY_CLOUD_KEY_A</text>
+  <text x="36" y="102" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9">Ubuntu Latest · Redis 8</text>
+  <text x="36" y="118" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.8">ACL Fence (-@write) Proof</text>
+  <text x="36" y="136" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">Immutable RDB Snapshot</text>
+
+  <!-- Durable Bridge + Central Hub -->
+  <rect x="310" y="20" width="200" height="140" rx="16" fill="#131126" stroke="#ff405e" stroke-opacity="0.65" stroke-width="1.8"/>
+  <rect x="328" y="34" width="164" height="18" rx="5" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="410" y="46" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">HUB + DURABLE BRIDGE</text>
+  <text x="410" y="75" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800">MongoDB OpLog</text>
+  <text x="410" y="95" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.8">Zero-Loss Write Buffer</text>
+  <text x="410" y="112" text-anchor="middle" fill="#a78bfa" font-family="ui-monospace,monospace" font-size="8.5">Atomic Lua Dedup Replay</text>
+  <rect x="342" y="124" width="136" height="22" rx="6" fill="#10b981" fill-opacity="0.16"/>
+  <circle cx="355" cy="135" r="3" fill="#10b981">
+    <animate attributeName="opacity" values="1;0.3;1" dur="1.7s" repeatCount="indefinite"/>
+  </circle>
+  <text x="364" y="138" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.8" font-weight="700">ZERO SPLIT-BRAIN GATE</text>
+
+  <!-- Slot B -->
+  <rect x="610" y="28" width="188" height="124" rx="14" fill="#0d1426" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="624" y="42" width="90" height="18" rx="5" fill="#38bdf8" fill-opacity="0.18"/>
+  <text x="632" y="54" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">SLOT B · RUNNER</text>
+  <text x="624" y="82" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800">REDRELAY_CLOUD_KEY_B</text>
+  <text x="624" y="102" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="9">Warm Rotation Standby</text>
+  <text x="624" y="118" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.8">Strict Snapshot Hydrate</text>
+  <text x="624" y="136" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">Dynamic YAML v4 Sync</text>
+</svg>

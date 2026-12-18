@@ -43,16 +43,29 @@
   // Safe next destination & pairing notice preservation
   const params = new URLSearchParams(location.search);
   const safeNext = sanitizeNext(params.get("next") || "");
-  const isPairingFlow = safeNext.startsWith("/pair") || Boolean(params.get("code"));
+  let pairCode = params.get("code") || "";
+  if (!pairCode && safeNext.includes("code=")) {
+    try { pairCode = new URL(safeNext, location.origin).searchParams.get("code") || ""; } catch {}
+  }
+  const isPairingFlow = safeNext.startsWith("/pair") || Boolean(pairCode);
   if (isPairingFlow) {
     const banner = document.getElementById("authPairBanner");
     if (banner) banner.classList.remove("hidden");
+    const codePill = document.getElementById("authPairCodePill");
+    if (codePill && pairCode) {
+      codePill.textContent = pairCode.slice(0, 24);
+      codePill.classList.remove("hidden");
+    }
   }
   const carryQs = params.get("next") ? ("?next=" + encodeURIComponent(safeNext)) : "";
-  const toSignup = document.getElementById("toSignupLink");
-  const toLogin = document.getElementById("toLoginLink");
-  if (toSignup && carryQs) toSignup.href = "/signup" + carryQs;
-  if (toLogin && carryQs) toLogin.href = "/login" + carryQs;
+  ["toSignupLink", "authSegSignup"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && carryQs) el.href = "/signup" + carryQs;
+  });
+  ["toLoginLink", "authSegLogin"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && carryQs) el.href = "/login" + carryQs;
+  });
 
   // Redirect already-authenticated users cleanly to console / safeNext
   fetch("/api/auth/me", { credentials: "same-origin" })
@@ -80,6 +93,21 @@
     });
   });
 
+  // Caps Lock detection on password fields
+  document.querySelectorAll('input[type="password"]').forEach((pwEl) => {
+    const warnId = pwEl.getAttribute("data-caps-target");
+    const warnEl = warnId ? document.getElementById(warnId) : null;
+    if (!warnEl) return;
+    const checkCaps = (ev) => {
+      if (ev && typeof ev.getModifierState === "function") {
+        warnEl.classList.toggle("hidden", !ev.getModifierState("CapsLock"));
+      }
+    };
+    pwEl.addEventListener("keydown", checkCaps);
+    pwEl.addEventListener("keyup", checkCaps);
+    pwEl.addEventListener("blur", () => warnEl.classList.add("hidden"));
+  });
+
   function showError(msg) {
     const box = document.getElementById("authErrorBox");
     if (!box) return;
@@ -90,6 +118,28 @@
     }
     box.textContent = msg;
     box.classList.remove("hidden");
+  }
+
+  function triggerShake() {
+    const card = document.querySelector(".auth-card");
+    if (!card) return;
+    card.classList.remove("auth-shake");
+    void card.offsetWidth;
+    card.classList.add("auth-shake");
+  }
+
+  function showSuccessAndGo(titleText, subText) {
+    const ov = document.getElementById("authSuccessOverlay");
+    const tEl = document.getElementById("authSuccessTitle");
+    const sEl = document.getElementById("authSuccessSub");
+    if (ov) {
+      if (tEl && titleText) tEl.textContent = titleText;
+      if (sEl && subText) sEl.textContent = subText;
+      ov.classList.remove("hidden");
+      setTimeout(() => location.assign(safeNext), 520);
+    } else {
+      location.assign(safeNext);
+    }
   }
 
   function setFieldError(inputEl, errEl, msg) {
@@ -133,11 +183,11 @@
 
       const identifier = idIn.value.trim();
       const password = pwIn.value;
-      if (!identifier) { setFieldError(idIn, idErr, "Enter your username or email address."); idIn.focus(); return; }
-      if (!password) { setFieldError(pwIn, pwErr, "Enter your password."); pwIn.focus(); return; }
+      if (!identifier) { setFieldError(idIn, idErr, "Enter your username or email address."); triggerShake(); idIn.focus(); return; }
+      if (!password) { setFieldError(pwIn, pwErr, "Enter your password."); triggerShake(); pwIn.focus(); return; }
 
       const btn = document.getElementById("loginSubmitBtn");
-      setLoading(btn, true, "Sign In to Console", "Signing in...");
+      setLoading(btn, true, "Sign In to Console →", "Authenticating...");
       try {
         const res = await fetch("/api/auth/login", {
           method: "POST",
@@ -147,24 +197,28 @@
         });
         const data = await res.json().catch(() => ({ ok: false, error: "Unable to sign in right now." }));
         if (!res.ok || !data.ok) throw new Error(data.error || "Invalid credentials.");
-        location.assign(safeNext);
+        showSuccessAndGo("Welcome back!", "Opening your RedRelay Control Plane...");
       } catch (err) {
         showError(err.message || "Login failed.");
-        setLoading(btn, false, "Sign In to Console", "Signing in...");
+        triggerShake();
+        setLoading(btn, false, "Sign In to Console →", "Authenticating...");
       }
     });
   }
 
-  // Signup Form & Live Password Strength Meter
+  // Signup Form & Live Password Strength Meter + CSPRNG Generator
   const signupForm = document.getElementById("v5SignupForm");
   const suPw = document.getElementById("suPassword");
+  const suPwConf = document.getElementById("suPasswordConfirm");
+  let updateStrengthFn = null;
+
   if (suPw) {
     const bars = document.getElementById("pwMeterBars");
     const lbl = document.getElementById("pwStrengthLabel");
     const lenLbl = document.getElementById("pwLenCount");
     const checks = document.getElementById("pwChecks");
 
-    const updateStrength = () => {
+    updateStrengthFn = () => {
       const v = suPw.value || "";
       const hasLen = v.length >= 8;
       const hasCase = /[a-z]/.test(v) && /[A-Z]/.test(v);
@@ -187,7 +241,47 @@
         });
       }
     };
-    suPw.addEventListener("input", updateStrength);
+    suPw.addEventListener("input", updateStrengthFn);
+  }
+
+  // CSPRNG Strong Password Generator (never uses Math.random!)
+  const genBtn = document.getElementById("genStrongPwBtn");
+  if (genBtn && suPw) {
+    genBtn.addEventListener("click", () => {
+      const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+      const lower = "abcdefghijkmnopqrstuvwxyz";
+      const digits = "23456789";
+      const syms = "!@#$%&*-_=+";
+      const all = upper + lower + digits + syms;
+      const buf = new Uint32Array(18);
+      window.crypto.getRandomValues(buf);
+      const pick = (pool, n) => pool[n % pool.length];
+      const chars = [pick(upper, buf[0]), pick(lower, buf[1]), pick(digits, buf[2]), pick(syms, buf[3])];
+      for (let i = 4; i < 18; i++) chars.push(pick(all, buf[i]));
+      // Fisher-Yates shuffle with CSPRNG values
+      const shuf = new Uint32Array(chars.length);
+      window.crypto.getRandomValues(shuf);
+      for (let i = chars.length - 1; i > 0; i--) {
+        const j = shuf[i] % (i + 1);
+        const tmp = chars[i]; chars[i] = chars[j]; chars[j] = tmp;
+      }
+      const generated = chars.join("");
+      suPw.value = generated;
+      suPw.type = "text";
+      if (suPwConf) {
+        suPwConf.value = generated;
+        suPwConf.type = "text";
+      }
+      if (updateStrengthFn) updateStrengthFn();
+      const tBtn = document.querySelector('[data-toggle-pw="suPassword"]');
+      if (tBtn) { tBtn.innerHTML = EYE_OFF; tBtn.setAttribute("aria-pressed", "true"); }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(generated).catch(() => {});
+      }
+      const origTxt = genBtn.textContent;
+      genBtn.textContent = "✓ Generated & Copied";
+      setTimeout(() => { genBtn.textContent = origTxt; }, 1800);
+    });
   }
 
   if (signupForm) {
@@ -197,9 +291,43 @@
     const uErr = document.getElementById("suUsernameErr");
     const eErr = document.getElementById("suEmailErr");
     const pErr = document.getElementById("suPasswordErr");
+    const cErr = document.getElementById("suPasswordConfirmErr");
+    const uChip = document.getElementById("suUserCheck");
+    const eChip = document.getElementById("suEmailCheck");
+    const cChip = document.getElementById("suMatchCheck");
     bindLiveClear(uIn, uErr);
     bindLiveClear(eIn, eErr);
     bindLiveClear(pIn, pErr);
+    if (suPwConf) bindLiveClear(suPwConf, cErr);
+
+    if (uIn && uChip) {
+      uIn.addEventListener("input", () => {
+        const v = uIn.value.trim().toLowerCase();
+        if (!v) { uChip.textContent = "3–24 chars"; uChip.className = "ap-status-chip"; return; }
+        const ok = /^[a-z0-9_-]{3,24}$/.test(v);
+        uChip.textContent = ok ? "✓ Valid" : "a-z, 0-9, _ -";
+        uChip.className = "ap-status-chip " + (ok ? "ok" : "bad");
+      });
+    }
+    if (eIn && eChip) {
+      eIn.addEventListener("input", () => {
+        const v = eIn.value.trim().toLowerCase();
+        if (!v) { eChip.textContent = "Required"; eChip.className = "ap-status-chip"; return; }
+        const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+        eChip.textContent = ok ? "✓ Valid" : "Invalid email";
+        eChip.className = "ap-status-chip " + (ok ? "ok" : "bad");
+      });
+    }
+    if (suPwConf && cChip && pIn) {
+      const syncMatch = () => {
+        if (!suPwConf.value) { cChip.textContent = "Confirm"; cChip.className = "ap-status-chip"; return; }
+        const ok = suPwConf.value === pIn.value;
+        cChip.textContent = ok ? "✓ Matched" : "Mismatch";
+        cChip.className = "ap-status-chip " + (ok ? "ok" : "bad");
+      };
+      suPwConf.addEventListener("input", syncMatch);
+      pIn.addEventListener("input", syncMatch);
+    }
 
     signupForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -207,17 +335,24 @@
       setFieldError(uIn, uErr, "");
       setFieldError(eIn, eErr, "");
       setFieldError(pIn, pErr, "");
+      if (suPwConf) setFieldError(suPwConf, cErr, "");
 
       const username = uIn.value.trim().toLowerCase();
       const email = eIn.value.trim().toLowerCase();
       const password = pIn.value;
 
-      if (!/^[a-z0-9_-]{3,24}$/.test(username)) { setFieldError(uIn, uErr, "Username must be 3–24 chars (a-z, 0-9, _, -)."); uIn.focus(); return; }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFieldError(eIn, eErr, "Enter a valid email address."); eIn.focus(); return; }
-      if (password.length < 8) { setFieldError(pIn, pErr, "Password must be at least 8 characters."); pIn.focus(); return; }
+      if (!/^[a-z0-9_-]{3,24}$/.test(username)) { setFieldError(uIn, uErr, "Username must be 3–24 chars (a-z, 0-9, _, -)."); triggerShake(); uIn.focus(); return; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFieldError(eIn, eErr, "Enter a valid email address."); triggerShake(); eIn.focus(); return; }
+      if (password.length < 8) { setFieldError(pIn, pErr, "Password must be at least 8 characters."); triggerShake(); pIn.focus(); return; }
+      if (suPwConf && suPwConf.value && suPwConf.value !== password) {
+        setFieldError(suPwConf, cErr, "Passwords do not match.");
+        triggerShake();
+        suPwConf.focus();
+        return;
+      }
 
       const btn = document.getElementById("signupSubmitBtn");
-      setLoading(btn, true, "Create Account & Enter Console", "Creating account...");
+      setLoading(btn, true, "Create Account & Enter Console →", "Creating workspace...");
       try {
         const res = await fetch("/api/auth/signup", {
           method: "POST",
@@ -227,10 +362,11 @@
         });
         const data = await res.json().catch(() => ({ ok: false, error: "Signup failed." }));
         if (!res.ok || !data.ok) throw new Error(data.error || "Unable to create account.");
-        location.assign(safeNext);
+        showSuccessAndGo("Workspace Created!", "Launching your RedRelay Central Hub Console...");
       } catch (err) {
         showError(err.message || "Signup failed.");
-        setLoading(btn, false, "Create Account & Enter Console", "Creating account...");
+        triggerShake();
+        setLoading(btn, false, "Create Account & Enter Console →", "Creating workspace...");
       }
     });
   }

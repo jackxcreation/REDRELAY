@@ -59,7 +59,7 @@ class HubLeaseManager {
           $setOnInsert: { startedAt: now },
           $inc: { leaseEpoch: 1 }
         },
-        { upsert: true, new: true }
+        { upsert: true, returnDocument: "after" }
       );
       if (!doc || doc.holderId !== this.holderId) {
         this._markLost("LEASE_HELD_BY_PEER");
