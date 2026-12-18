@@ -497,8 +497,12 @@ function startSse() {
     es.addEventListener("failover_event", (ev) => {
       try {
         const d = JSON.parse(ev.data);
-        toast((d.mode === "failback_ready" ? "Primary back online! " : d.mode === "failback" ? "Safe Failback OK! " : "Failover Active -> " + (d.targetNodeName || "") + " (" + (d.keysRestored || 0) + " keys) "), d.mode !== "failback");
-        loadNodes(state.activeNodeId);
+        const okModes = ["failback", "seamless_switch_complete", "github_workflow_live", "blue_green_complete", "github_backup_live"];
+        const isOk = okModes.includes(d.mode);
+        const msg = d.message || (d.mode === "failback_ready" ? "Primary back online! " : d.mode === "failback" ? "Safe Failback OK! " : "Failover Active -> " + (d.targetNodeName || "") + " (" + (d.keysRestored || 0) + " keys)");
+        toast(msg, !isOk);
+        const nextNodeId = (d.mode === "seamless_switch_complete" && d.targetNodeId) ? d.targetNodeId : state.activeNodeId;
+        loadNodes(nextNodeId);
       } catch {}
     });
     es.addEventListener("audit", (ev) => {

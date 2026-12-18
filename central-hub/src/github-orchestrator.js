@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const crypto = require("crypto");
 const mongoose = require("mongoose");
@@ -272,7 +272,7 @@ function sanitizeRunnerMemory(raw) {
 function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId, profileId, runnerMemory }) {
   const profile = resolveWorkflowProfile(profileId, rotationIndex);
   const runTag = "rev-" + ((Number(rotationIndex) || 0) + 1) + "-" + randomHex(3);
-  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
   const cleanSlot = String(slotId || "a").toLowerCase() === "b" ? "b" : "a";
   const cleanMem = sanitizeRunnerMemory(runnerMemory);
   const secretName = getSlotSecretName(cleanSlot);
@@ -554,7 +554,7 @@ async function handleGithubRotationImminent(record) {
   }
 }
 
-// Called when a newly booted GitHub runner comes ONLINE — ALWAYS attaches to ONE permanent GitHub Cloud node!
+// Called when a newly booted GitHub runner comes ONLINE â€” ALWAYS attaches to ONE permanent GitHub Cloud node!
 async function autoAttachLiveGithubRunnerIfNeeded(ownerId) {
   try {
     const oId = String(ownerId || "");
@@ -641,7 +641,11 @@ async function onGithubNodeOnline(record) {
     if (prevRunnerId && activeNodes.has(prevRunnerId)) {
       const prevFenceAck = await sendToNode(prevRunnerId, record.ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextCanonEpoch, fenced: true }, 4000);
       if (!prevFenceAck || Number(prevFenceAck.epoch || 0) < nextCanonEpoch || prevFenceAck.writeFenced !== true || prevFenceAck.serverFenced !== true) {
-        throw Object.assign(new Error("Retiring runner " + prevRunnerId + " failed serverFenced=true confirmation — aborting unsafe handover"), { statusCode: 409, code: "PREV_RUNNER_FENCE_UNCONFIRMED" });
+        if (!rot) {
+          console.warn("[GitHubOrchestrator] manual_launch_fence_bypass: retiring runner " + prevRunnerId + " did not confirm serverFenced=true - proceeding with fresh runner " + record.nodeId);
+        } else {
+          throw Object.assign(new Error("Retiring runner " + prevRunnerId + " failed serverFenced=true confirmation - aborting unsafe handover"), { statusCode: 409, code: "PREV_RUNNER_FENCE_UNCONFIRMED" });
+        }
       }
       const fencePersistRes = await Node.updateOne(
         { nodeId: prevRunnerId, ownerId: record.ownerId },
@@ -654,7 +658,7 @@ async function onGithubNodeOnline(record) {
       ).catch(() => {});
       const cap = await captureNodeSnapshot(canon.nodeId, record.ownerId, { sourceNodeId: prevRunnerId, sourceFenced: true, silent: true });
       if (!cap || cap.skipped || cap.complete !== true || (cap.state !== "complete_verified_snapshot" && cap.state !== "verified_empty_snapshot")) {
-        throw new Error("Retiring runner snapshot incomplete/inconsistent (state=" + (cap && (cap.state || cap.reason)) + ") — keeping old runner active");
+        throw new Error("Retiring runner snapshot incomplete/inconsistent (state=" + (cap && (cap.state || cap.reason)) + ") â€” keeping old runner active");
       }
       syncedOutKeys = Number((cap && cap.totalKeys) || 0);
       for (const lid of routedLogicalIds) {
@@ -748,14 +752,14 @@ async function onGithubNodeOnline(record) {
       } else if (emerg && emerg.logicalNodeId && emerg.logicalNodeId !== canon.nodeId) {
         const emergRest = await restoreSnapshotToTarget(emerg.logicalNodeId, record.nodeId, record.ownerId, { strict: true });
         if (emergRest.snapshotState === "missing_snapshot") {
-          throw new Error("Missing verified Hub snapshot for emergency backup node " + emerg.logicalNodeId + " — refusing unsafe empty promotion");
+          throw new Error("Missing verified Hub snapshot for emergency backup node " + emerg.logicalNodeId + " â€” refusing unsafe empty promotion");
         }
         rest.keysRestored = Math.max(rest.keysRestored, emergRest.keysRestored);
         rest.dbsRestored = Math.max(rest.dbsRestored, emergRest.dbsRestored);
         rest.restoredDbMeta = Object.assign({}, rest.restoredDbMeta, emergRest.restoredDbMeta);
       }
       if (emerg && rest.snapshotState === "missing_snapshot" && rest.keysRestored === 0) {
-        throw new Error("Missing verified Hub snapshot for emergency GitHub handover — refusing empty promotion");
+        throw new Error("Missing verified Hub snapshot for emergency GitHub handover â€” refusing empty promotion");
       }
     }
 
@@ -921,7 +925,7 @@ async function handleGithubRunnerOffline(record, runnerDoc, reason) {
     { ownerId: record.ownerId, runnerNodeId: record.nodeId, status: { $in: ["active", "rotating", "dispatching", "running"] } },
     { $set: { status: "disconnected", disconnectedAt: now, terminationConfirmed: false, lastKeysCount: keysCount } }
   ).catch(() => {});
-  // Do NOT set revoked:true here — isEphemeralSlot already hides it from UI, and keeping revoked:false lets the runner reconnect cleanly after Hub restarts or network blips!
+  // Do NOT set revoked:true here â€” isEphemeralSlot already hides it from UI, and keeping revoked:false lets the runner reconnect cleanly after Hub restarts or network blips!
   await Node.updateOne({ nodeId: record.nodeId, isEphemeralSlot: true }, { $set: { status: "offline" } }).catch(() => {});
 
   const canon = await Node.findOne({ ownerId: record.ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean().catch(() => null);
@@ -973,7 +977,7 @@ async function triggerEmergencyGithubBackup(logicalNodeId, ownerId, reason) {
     const pingOut = await sendToNode(liveGh.nodeId, ownerId, { type: "redis_cmd", _directNode: true, db: 0, cmd: ["PING"], role: "admin", sourceTag: "GH_EMERGENCY_VERIFY" }, 5000);
     if (!pingOut || pingOut.result !== "PONG") throw new Error("Live GitHub Cloud runner failed PING verification");
     const rest = await restoreSnapshotToTarget(logicalNodeId, liveGh.nodeId, ownerId, { strict: true, cleanTargetDb: false });
-    if (rest.snapshotState === "missing_snapshot") throw new Error("Missing verified Hub snapshot — refusing unsafe emergency GitHub promotion");
+    if (rest.snapshotState === "missing_snapshot") throw new Error("Missing verified Hub snapshot â€” refusing unsafe emergency GitHub promotion");
     await Node.updateOne(
       { nodeId: logicalNodeId, ownerId },
       { $set: { "failover.activeTargetNodeId": canon.nodeId, "failover.writeFenced": true, "failover.lastFailoverAt": new Date().toISOString(), "failover.lastFailoverReason": "github_emergency_backup" }, $inc: { "failover.epoch": 1 } }
@@ -1013,7 +1017,7 @@ function attachGithubRoutes(app, deps) {
       const gh = (u && u.githubIntegration) || {};
       const oauthConfigured = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
       const oKey = String(req.user._id);
-      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
       const [activeCredsCount, dlqCount, bridgePendingOps] = await Promise.all([
         CloudCredential.countDocuments({ ownerId: req.user._id, provider: "github", status: "active" }).catch(() => 0),
         BridgeDeadLetter.countDocuments({ ownerId: oKey }).catch(() => 0),
@@ -1562,11 +1566,11 @@ function attachGithubRoutes(app, deps) {
       }
       const token = decryptSecret(gh.tokenEnc);
       if (!token) {
-        return res.json({ ok: true, connected: false, checks: [{ id: "auth", label: "GitHub Token", ok: false, detail: "Decrypt failed — reconnect GitHub" }] });
+        return res.json({ ok: true, connected: false, checks: [{ id: "auth", label: "GitHub Token", ok: false, detail: "Decrypt failed â€” reconnect GitHub" }] });
       }
       const owner = gh.repoOwner || gh.username;
       const repoName = gh.repoName || "redrelay-cloud-runner";
-      const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+      const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
       const checks = [];
       let rateLimit = null;
       let repoInfo = null;
@@ -1606,10 +1610,10 @@ function attachGithubRoutes(app, deps) {
           checks.push({
             id: "workflow", label: "Hardened Workflow YAML (v" + WORKFLOW_TEMPLATE_VERSION + ")",
             ok: workflowExists && versionOk,
-            detail: workflowExists ? (versionOk ? ("Synced (redrelay@" + pinnedPkg + ")") : ("Outdated (v" + (gh.workflowTemplateVersion || 0) + " / " + (gh.workflowTemplatePkgVersion || "?") + ") — click Sync YAML")) : "Missing — click Sync YAML"
+            detail: workflowExists ? (versionOk ? ("Synced (redrelay@" + pinnedPkg + ")") : ("Outdated (v" + (gh.workflowTemplateVersion || 0) + " / " + (gh.workflowTemplatePkgVersion || "?") + ") â€” click Sync YAML")) : "Missing â€” click Sync YAML"
           });
         } catch {
-          checks.push({ id: "workflow", label: "Hardened Workflow YAML", ok: false, detail: "Not installed yet — click Sync YAML" });
+          checks.push({ id: "workflow", label: "Hardened Workflow YAML", ok: false, detail: "Not installed yet â€” click Sync YAML" });
         }
 
         try {
@@ -1678,7 +1682,7 @@ function attachGithubRoutes(app, deps) {
       const gh = (user && user.githubIntegration) || {};
       if (!gh.connected || !gh.tokenEnc) return res.status(400).json({ ok: false, error: "GitHub is not connected" });
       const token = decryptSecret(gh.tokenEnc);
-      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable — reconnect" });
+      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable â€” reconnect" });
       const owner = gh.repoOwner || gh.username;
       const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
       const slot = gh.activeSlot === "b" ? "b" : "a";
@@ -1713,7 +1717,7 @@ function attachGithubRoutes(app, deps) {
       const gh = (user && user.githubIntegration) || {};
       if (!gh.connected || !gh.tokenEnc) return res.status(400).json({ ok: false, error: "GitHub is not connected" });
       const token = decryptSecret(gh.tokenEnc);
-      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable — reconnect" });
+      if (!token) return res.status(401).json({ ok: false, error: "GitHub token unreadable â€” reconnect" });
       const owner = gh.repoOwner || gh.username;
       const repoName = String(gh.repoName || "redrelay-cloud-runner").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 64);
 

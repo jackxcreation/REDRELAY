@@ -6,3 +6,7 @@
 apply-v*.js
 .DS_Store
 env.js
+*.bak
+redrelay-*.txt
+all-code.txt
+gh-fix.txt

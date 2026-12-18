@@ -37,7 +37,7 @@ const {
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, listLogicalNodesRoutedTo, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
 } = require("./relay");
 
@@ -1386,6 +1386,9 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
   const transferTokens = req.body && req.body.transferTokens !== false;
   const transferDbMeta = req.body && req.body.transferDbMeta !== false;
 
+  let bridgeActivatedBySwitch = false;
+  let cutoverDone = false;
+  let sourceLiveForRollback = null;
   try {
     if (!targetNodeId || targetNodeId === sourceNodeId) {
       return res.status(400).json({ ok: false, error: "Select a different target node to switch into." });
@@ -1394,7 +1397,8 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
     if (!targetDoc) return res.status(404).json({ ok: false, error: "Target node not found." });
 
     await autoAttachLiveGithubRunnerIfNeeded(ownerId).catch(() => {});
-    const targetLive = getActiveNodeForOwner(targetNodeId, ownerId);
+    const targetDirectOnly = targetDoc.runtimeType !== "github";
+    const targetLive = getActiveNodeForOwner(targetNodeId, ownerId, targetDirectOnly);
     if (!targetLive || !targetLive.ws || targetLive.ws.readyState !== 1) {
       return res.status(503).json({ ok: false, error: "Target node '" + targetDoc.nodeName + "' is currently offline. Bring it online first." });
     }
@@ -1405,6 +1409,7 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
     }
 
     const sourceLive = getActiveNodeForOwner(sourceNodeId, ownerId);
+    sourceLiveForRollback = sourceLive;
 
     // Step 1: Activate instant zero-drop memory bridge on source node during cutover
     if (!isBridging(sourceNodeId)) {
@@ -1415,7 +1420,7 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
         policy: "memory_only",
         reason: "seamless_switch_to_" + targetNodeId,
         seedFromSnapshot: false
-      }).catch(() => {});
+      }).then(() => { bridgeActivatedBySwitch = true; }).catch(() => {});
     }
 
     // Step 2: Capture fresh live snapshot from source node (if online)
@@ -1472,6 +1477,7 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
 
     // Step 6: Atomic cutover inside Bridge barrier - ZERO dropped client connections!
     let liveSocketsRepointed = 0;
+    const isSourceGithub = req.nodeDoc.runtimeType === "github";
     const performCutover = async () => {
       // Prevent routing loop if target was previously routed to source
       const revRoute = getNodeFailoverRoute(targetNodeId);
@@ -1479,18 +1485,37 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
         setNodeFailoverRoute(targetNodeId, null, ownerId);
         await Node.updateOne({ nodeId: targetNodeId, ownerId, "failover.activeTargetNodeId": sourceNodeId }, { $set: { "failover.activeTargetNodeId": null } }).catch(() => {});
       }
-      await Node.updateOne(
-        { nodeId: sourceNodeId, ownerId },
-        {
-          $set: {
-            "failover.activeTargetNodeId": targetNodeId,
-            "failover.lastFailoverAt": new Date().toISOString(),
-            "failover.lastFailoverReason": "seamless_1click_switch"
+
+      // Re-route any other logical nodes that were pointing to sourceNodeId -> targetNodeId
+      const dependentNodes = typeof listLogicalNodesRoutedTo === "function"
+        ? listLogicalNodesRoutedTo(sourceNodeId, ownerId).filter((id) => id !== sourceNodeId && id !== targetNodeId)
+        : [];
+      for (const depId of dependentNodes) {
+        setNodeFailoverRoute(depId, targetNodeId, ownerId, "seamless_1click_switch_cascade");
+        await Node.updateOne({ nodeId: depId, ownerId }, { $set: { "failover.activeTargetNodeId": targetNodeId } }).catch(() => {});
+      }
+
+      // CRITICAL: Never overwrite GitHub canonical node's internal runner route (nd_gh_ -> nd_ghr_)!
+      // Scoped jrt_ tokens + migratedFromNodeIds + in-place socket repoint handle 100% of traffic cleanly.
+      if (!isSourceGithub) {
+        await Node.updateOne(
+          { nodeId: sourceNodeId, ownerId },
+          {
+            $set: {
+              "failover.activeTargetNodeId": targetNodeId,
+              "failover.lastFailoverAt": new Date().toISOString(),
+              "failover.lastFailoverReason": "seamless_1click_switch"
+            }
           }
-        }
-      );
-      setNodeFailoverRoute(sourceNodeId, targetNodeId, ownerId, "seamless_1click_switch");
+        );
+        setNodeFailoverRoute(sourceNodeId, targetNodeId, ownerId, "seamless_1click_switch");
+      }
+
       liveSocketsRepointed = repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId);
+      if (sourceLive && sourceLive.nodeId && sourceLive.nodeId !== sourceNodeId) {
+        liveSocketsRepointed += repointClientSocketsInPlace(sourceLive.nodeId, targetNodeId, ownerId);
+      }
+      cutoverDone = true;
       invalidateAuthCache();
     };
 
@@ -1532,6 +1557,9 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
       droppedConnections: 0
     });
   } catch (err) {
+    if (bridgeActivatedBySwitch && !cutoverDone && isBridging(sourceNodeId) && sourceLiveForRollback && sourceLiveForRollback.nodeId) {
+      await flushBridgeToTargetNode(sourceNodeId, sourceLiveForRollback.nodeId, ownerId).catch(() => {});
+    }
     safeError(res, err, "Seamless node transfer failed");
   }
 });
