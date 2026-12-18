@@ -14,7 +14,7 @@ const { HubUplink } = require("./uplink");
 const IS_SUPERVISED = process.env.REDRELAY_SUPERVISED === "1";
 let cfg = null;
 let redisMgr = null;
-if (require.main === module) {
+if (require.main === module || process.argv[2] === "_daemon") {
   ensureDirs();
   if (!IS_SUPERVISED) {
     if (!acquireDaemonLock()) {
@@ -166,7 +166,7 @@ async function main() {
   backupTimer.unref();
 }
 
-if (require.main === module) {
+if (require.main === module || process.argv[2] === "_daemon") {
   main().catch((err) => { console.error("[Daemon Boot Fatal]", err && err.message ? err.message : err); shutdown(1, "boot_fatal"); });
 }
 

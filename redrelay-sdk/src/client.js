@@ -5,7 +5,7 @@ const { performance } = require("perf_hooks");
 const WebSocket = require("ws");
 
 const { DEFAULT_CENTRAL_HUB_URL, parseRedRelayUri } = require("./uri");
-const SDK_VERSION = "3.0.0";
+const SDK_VERSION = require("../package.json").version;
 const SAFE_RETRY_READ_CMDS = new Set([
   "GET", "MGET", "PING", "TTL", "PTTL", "EXISTS", "TYPE", "STRLEN",
   "HGET", "HMGET", "HGETALL", "HKEYS", "HLEN", "LRANGE", "LLEN", "SMEMBERS", "SCARD", "ZRANGE", "ZCARD"
@@ -72,6 +72,8 @@ class RedRelayClient {
     this.missedPongs = 0;
     this.pending = new Map();
     this.connectPromise = null;
+    this._listeners = new Map();
+    this.lastNotice = null;
 
     // Auto-pipelining microtask batch queue
     this._batchQueue = [];
@@ -144,7 +146,21 @@ class RedRelayClient {
       ws.on("message", (raw) => {
         this.missedPongs = 0;
         let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
-        if (msg.type === "pong" || msg.type === "session_revoked" || msg.type === "session_disconnected") return;
+        if (msg.type === "pong") return;
+        if (msg.type === "hub_notice") {
+          this.lastNotice = { nodeId: msg.nodeId || this.nodeId, message: String(msg.message || ""), ts: msg.ts || new Date().toISOString() };
+          this._emit("notice", this.lastNotice);
+          return;
+        }
+        if (msg.type === "session_revoked") {
+          this._fatalAuthError = true;
+          this._emit("revoked", { reason: msg.reason || "Token revoked by Hub" });
+          return;
+        }
+        if (msg.type === "session_disconnected") {
+          this._emit("disconnected", { reason: msg.reason || "Disconnected by Hub" });
+          return;
+        }
         if (msg.type === "reconnect" && msg.afterMs) { this.reconnectDelayMs = Math.max(300, Math.min(15000, Number(msg.afterMs))); return; }
 
         const req = this.pending.get(msg.id); if (!req) return;
@@ -249,6 +265,26 @@ class RedRelayClient {
       req.reject(Object.assign(new Error(reason), { transient: true }));
     }
     this.pending.clear();
+  }
+
+  on(event, fn) {
+    if (typeof fn !== "function") return this;
+    const key = String(event || "");
+    if (!this._listeners.has(key)) this._listeners.set(key, new Set());
+    this._listeners.get(key).add(fn);
+    return this;
+  }
+
+  off(event, fn) {
+    const set = this._listeners.get(String(event || ""));
+    if (set) set.delete(fn);
+    return this;
+  }
+
+  _emit(event, payload) {
+    const set = this._listeners.get(String(event || ""));
+    if (!set || !set.size) return;
+    for (const fn of set) { try { fn(payload); } catch {} }
   }
 
   close() {

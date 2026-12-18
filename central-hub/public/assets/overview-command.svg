@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 185" fill="none">
+  <defs>
+    <linearGradient id="ocBg" x1="0" y1="0" x2="840" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070d1c"/>
+      <stop offset="50%" stop-color="#0d1226"/>
+      <stop offset="100%" stop-color="#140c1e"/>
+    </linearGradient>
+    <linearGradient id="ocL1" x1="214" y1="92" x2="318" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="ocL2" x1="522" y1="92" x2="626" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="ocGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="185" rx="16" fill="url(#ocBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 46H840M0 92H840M0 138H840M105 0V185M210 0V185M315 0V185M420 0V185M525 0V185M630 0V185M735 0V185"/>
+  </g>
+  <circle cx="118" cy="92" r="62" fill="#38bdf8" opacity="0.12" filter="url(#ocGlow)"/>
+  <circle cx="420" cy="92" r="78" fill="#ff405e" opacity="0.13" filter="url(#ocGlow)"/>
+  <circle cx="722" cy="92" r="62" fill="#10b981" opacity="0.12" filter="url(#ocGlow)"/>
+
+  <path d="M214 78 H318" stroke="url(#ocL1)" stroke-width="2.4" stroke-dasharray="6 5"><animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/></path>
+  <path d="M318 108 H214" stroke="#7dd3fc" stroke-width="2" stroke-dasharray="5 5" opacity="0.75"><animate attributeName="stroke-dashoffset" from="20" to="0" dur="1.2s" repeatCount="indefinite"/></path>
+  <path d="M522 78 H626" stroke="url(#ocL2)" stroke-width="2.4" stroke-dasharray="6 5"><animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/></path>
+  <path d="M626 108 H522" stroke="#34d399" stroke-width="2" stroke-dasharray="5 5" opacity="0.75"><animate attributeName="stroke-dashoffset" from="20" to="0" dur="1.2s" repeatCount="indefinite"/></path>
+
+  <circle r="4" fill="#38bdf8" filter="url(#ocGlow)"><animateMotion dur="1.3s" repeatCount="indefinite" path="M214 78 L318 78"/></circle>
+  <circle r="3.6" fill="#7dd3fc" filter="url(#ocGlow)"><animateMotion dur="1.5s" repeatCount="indefinite" path="M318 108 L214 108"/></circle>
+  <circle r="4" fill="#ff405e" filter="url(#ocGlow)"><animateMotion dur="1.3s" repeatCount="indefinite" path="M522 78 L626 78"/></circle>
+  <circle r="3.6" fill="#10b981" filter="url(#ocGlow)"><animateMotion dur="1.5s" repeatCount="indefinite" path="M626 108 L522 108"/></circle>
+
+  <text x="266" y="68" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">REDRELAY_URI</text>
+  <text x="574" y="68" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">REVERSE WSS</text>
+
+  <!-- Node 1: Your Apps -->
+  <rect x="20" y="24" width="194" height="136" rx="15" fill="#0b1526" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="34" y="38" width="108" height="18" rx="5" fill="#38bdf8" fill-opacity="0.2"/>
+  <text x="42" y="50" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">YOUR BACKENDS</text>
+  <text x="34" y="79" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">SDK · REST · WS</text>
+  <text x="34" y="99" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">Drop-in ioredis API</text>
+  <text x="34" y="116" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">Vercel · Render · Node</text>
+  <text x="34" y="135" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.1">Scoped jrt_ + IP Lock</text>
+
+  <!-- Node 2: Central Hub -->
+  <rect x="318" y="16" width="204" height="152" rx="16" fill="#180e1f" stroke="#ff405e" stroke-opacity="0.7" stroke-width="1.8"/>
+  <rect x="336" y="30" width="168" height="18" rx="5" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="420" y="42" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">CENTRAL CONTROL PLANE</text>
+  <text x="420" y="73" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14.2" font-weight="800">RedRelay Hub v3</text>
+  <text x="420" y="93" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.4">HotCache · Mongo Atlas</text>
+  <text x="420" y="110" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.4">Auto-Failover · Bridge</text>
+  <rect x="350" y="124" width="140" height="24" rx="7" fill="#10b981" fill-opacity="0.16"/>
+  <circle cx="364" cy="136" r="3" fill="#10b981"><animate attributeName="opacity" values="1;0.3;1" dur="1.5s" repeatCount="indefinite"/></circle>
+  <text x="374" y="139" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">ZERO OPEN PORTS</text>
+
+  <!-- Node 3: Edge Redis Fleet -->
+  <rect x="626" y="24" width="194" height="136" rx="15" fill="#0b181f" stroke="#10b981" stroke-opacity="0.62" stroke-width="1.5"/>
+  <rect x="640" y="38" width="114" height="18" rx="5" fill="#10b981" fill-opacity="0.2"/>
+  <text x="648" y="50" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">EDGE REDIS FLEET</text>
+  <text x="640" y="79" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">Phone · PC · Cloud</text>
+  <text x="640" y="99" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">Termux · Render · GH</text>
+  <text x="640" y="116" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">32 DBs · AES-GCM RRB3</text>
+  <text x="640" y="135" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="8.1">Thermal + OOM Guard</text>
+</svg>

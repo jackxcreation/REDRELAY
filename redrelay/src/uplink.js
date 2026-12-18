@@ -1,7 +1,7 @@
 "use strict";
 
 const WebSocket = require("ws");
-const { AGENT_VERSION, initDeviceProfileAsync, saveConfig, validateHubUrl } = require("./config");
+const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDeviceProfileAsync, saveConfig, validateHubUrl } = require("./config");
 const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require("./security");
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
 
@@ -51,6 +51,17 @@ class HubUplink {
   }
 
   pushAuditLine(line) { if (this.connected) this.sendJson({ type: "audit_event", line }); }
+
+  getFlowDiagnostics() {
+    return {
+      connected: this.connected,
+      nodeId: this.cfg.nodeId,
+      platform: this.cfg.platformType || "termux",
+      activeRequests: this.activeRequests.size,
+      lastHubMsgAt: this.lastHubMsgAt,
+      lastError: this.lastError
+    };
+  }
 
   connect() {
     if (this.stopping) return;
@@ -207,7 +218,7 @@ class HubUplink {
         this.ws.send(encoded, (err) => { if (err) this.lastError = "WS send error: " + err.message; });
       }
     };
-    const replyErr = (err) => { if (reqId && !ctrl.signal.aborted) { reqRecord.state = "failed"; this.sendJson({ type: "response", reqId, correlationId, ok: false, code: (err && err.statusCode) || 500, lifecycle: reqRecord.state, error: (err && err.message) || "Agent execution error" }); } };
+    const replyErr = (err) => { if (reqId && !ctrl.signal.aborted) { reqRecord.state = "failed"; this.sendJson({ type: "response", reqId, correlationId, ok: false, code: (err && err.statusCode) || 500, errCode: (err && err.code) || undefined, lifecycle: reqRecord.state, error: (err && err.message) || "Agent execution error" }); } };
 
     try {
       if (msg.type === "redis_cmd") return replyOk(await this.redisMgr.execCommand(msg.db, msg.cmd, msg.role, msg.sourceTag, msg.isConsoleCli, execOpts));
@@ -221,14 +232,25 @@ class HubUplink {
           const p = msg.payload || {};
           for (const k of ["deviceInfo", "battery", "network", "networkDetails", "gps"]) if (typeof p[k] === "boolean") this.cfg.telemetry[k] = p[k];
           saveConfig(this.cfg); writeAudit("[PRIVACY_CFG] " + JSON.stringify(this.cfg.telemetry));
-          return replyOk({ telemetry: this.cfg.telemetry });
+          replyOk({ telemetry: this.cfg.telemetry });
+          setTimeout(() => { this.pushTelemetry(Boolean(this.cfg.telemetry.gps)).catch(() => {}); }, 80);
+          return;
         }
         if (msg.op === "power_override") {
-          const mode = String((msg.payload && msg.payload.override) || "auto");
+          const rawMode = String((msg.payload && msg.payload.override) || "auto").trim();
+          const mode = VALID_POWER_MODES.has(rawMode) ? rawMode : "auto";
           this.cfg.powerOverride = mode; saveConfig(this.cfg);
-          if (mode !== "auto") updateGuardPolicy(mode, null, mode, this.cfg.thermalHardCutoffC || 46);
+          updateGuardPolicy(mode === "auto" ? "performance" : mode, null, mode, this.cfg.thermalHardCutoffC || 46);
           writeAudit("[POWER_OVERRIDE] mode=" + mode);
-          return replyOk({ powerOverride: mode });
+          replyOk({ powerOverride: mode });
+          setTimeout(() => { this.pushTelemetry(false).catch(() => {}); }, 80);
+          return;
+        }
+        if (msg.op === "agent_config_get") {
+          return replyOk({ settings: this.getSafeConfigSnapshot() });
+        }
+        if (msg.op === "agent_config_update") {
+          return replyOk(await this.applyConfigPatch(msg.payload || {}));
         }
         return replyOk(await this.redisMgr.handleAdminOp(msg.op, msg.payload, execOpts));
       }
@@ -237,11 +259,222 @@ class HubUplink {
           const updated = await this.redisMgr.setFencingEpochEnforced(msg.epoch, typeof msg.fenced === "boolean" ? msg.fenced : undefined);
           return replyOk(updated);
         }
-        if (msg.action === "restart_redis") { writeAudit("[CONTROL] Restarting local redis-server"); await this.redisMgr.stopServer(); await this.redisMgr.startServer(); return replyOk({ restarted: true }); }
+        if (msg.action === "restart_redis") {
+          writeAudit("[CONTROL] Restarting local redis-server");
+          await this.redisMgr.stopServer();
+          await this.redisMgr.startServer();
+          replyOk({ restarted: true });
+          setTimeout(() => { this.pushTelemetry(false).catch(() => {}); }, 250);
+          return;
+        }
+        if (msg.action === "github_retire") {
+          writeAudit("[CONTROL] Retire requested by Hub");
+          replyOk({ retiring: true });
+          setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Retired by Hub"); } catch {} }, 250);
+          return;
+        }
         if (msg.action === "graceful_disconnect") { writeAudit("[CONTROL] Graceful disconnect requested"); replyOk({ disconnecting: true }); setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Requested by dashboard"); } catch {} }, 200); return; }
       }
     } catch (err) { return replyErr(err); }
     finally { if (reqId) this.activeRequests.delete(reqId); }
+  }
+
+  getSafeConfigSnapshot() {
+    const c = this.cfg || {};
+    const ob = (c.offsiteBackup && typeof c.offsiteBackup === "object") ? c.offsiteBackup : {};
+    const tel = (c.telemetry && typeof c.telemetry === "object") ? c.telemetry : {};
+    return {
+      redisMaxMemory: c.redisMaxMemory || "384mb",
+      redisEvictionPolicy: c.redisEvictionPolicy || "noeviction",
+      aofEnabled: c.aofEnabled !== false,
+      maxPipelineSize: Number(c.maxPipelineSize || 100),
+      maxResponseBytes: Number(c.maxResponseBytes || DEFAULT_MAX_RESPONSE_BYTES),
+      redisUseUnixSocket: Boolean(c.redisUseUnixSocket),
+      redisBackend: c.redisBackend || "auto",
+      auditLogWrites: c.auditLogWrites !== false,
+      auditLogReads: Boolean(c.auditLogReads),
+      powerOverride: c.powerOverride || "auto",
+      thermalEcoOn: Number(c.thermalEcoOn || 39),
+      thermalEcoOff: Number(c.thermalEcoOff || 36),
+      thermalThrottleOn: Number(c.thermalThrottleOn || 43),
+      thermalThrottleOff: Number(c.thermalThrottleOff || 39),
+      thermalHardCutoffC: Number(c.thermalHardCutoffC || 46),
+      telemetryIntervalMs: Number(c.telemetryIntervalMs || 15000),
+      gpsIntervalMs: Number(c.gpsIntervalMs || 60000),
+      backupIntervalMin: Number(c.backupIntervalMin || 60),
+      backupRetentionCount: Number(c.backupRetentionCount || 10),
+      backupEncrypt: c.backupEncrypt !== false,
+      backupKeyId: c.backupKeyId || "bk_v1",
+      telemetry: {
+        deviceInfo: tel.deviceInfo !== false,
+        battery: tel.battery !== false,
+        network: tel.network !== false,
+        networkDetails: Boolean(tel.networkDetails),
+        gps: Boolean(tel.gps)
+      },
+      offsiteBackup: {
+        enabled: Boolean(ob.enabled),
+        endpoint: String(ob.endpoint || ""),
+        bucket: String(ob.bucket || ""),
+        region: String(ob.region || "auto"),
+        prefix: String(ob.prefix || "redrelay-backups/"),
+        accessKeyId: String(ob.accessKeyId || ""),
+        hasSecret: Boolean(ob.secretAccessKey)
+      }
+    };
+  }
+
+  async applyConfigPatch(rawPatch) {
+    const p = (rawPatch && typeof rawPatch === "object") ? rawPatch : {};
+    const appliedFields = [];
+    let redisConfDirty = false;
+    let guardDirty = false;
+    let loopDirty = false;
+    let restartRequired = false;
+
+    const adminClient = (this.redisMgr && typeof this.redisMgr.getAdminClient === "function")
+      ? this.redisMgr.getAdminClient(0)
+      : null;
+
+    if (p.redisMaxMemory !== undefined) {
+      const mm = String(p.redisMaxMemory).trim().toLowerCase();
+      if (!/^\d+(mb|gb|m|g|kb|k)$/.test(mm)) throw Object.assign(new Error("Invalid redisMaxMemory format (e.g. 256mb, 512mb, 1gb)"), { statusCode: 400 });
+      if (adminClient && typeof adminClient.call === "function") await adminClient.call("CONFIG", "SET", "maxmemory", mm);
+      this.cfg.redisMaxMemory = mm;
+      redisConfDirty = true;
+      appliedFields.push("redisMaxMemory");
+    }
+
+    if (p.redisEvictionPolicy !== undefined) {
+      const pol = String(p.redisEvictionPolicy).trim();
+      if (!VALID_EVICTION_POLICIES.has(pol)) throw Object.assign(new Error("Invalid eviction policy: " + pol), { statusCode: 400 });
+      if (adminClient && typeof adminClient.call === "function") await adminClient.call("CONFIG", "SET", "maxmemory-policy", pol);
+      this.cfg.redisEvictionPolicy = pol;
+      redisConfDirty = true;
+      appliedFields.push("redisEvictionPolicy");
+    }
+
+    if (typeof p.aofEnabled === "boolean") {
+      if (adminClient && typeof adminClient.call === "function") {
+        await adminClient.call("CONFIG", "SET", "appendonly", p.aofEnabled ? "yes" : "no");
+      }
+      this.cfg.aofEnabled = p.aofEnabled;
+      redisConfDirty = true;
+      appliedFields.push("aofEnabled");
+    }
+
+    if (p.maxPipelineSize !== undefined) {
+      const n = Math.round(Number(p.maxPipelineSize));
+      if (!Number.isFinite(n) || n < 10 || n > 500) throw Object.assign(new Error("maxPipelineSize must be between 10 and 500"), { statusCode: 400 });
+      this.cfg.maxPipelineSize = n;
+      appliedFields.push("maxPipelineSize");
+    }
+
+    if (p.maxResponseBytes !== undefined) {
+      const n = Math.round(Number(p.maxResponseBytes));
+      if (!Number.isFinite(n) || n < 262144 || n > 6 * 1024 * 1024) throw Object.assign(new Error("maxResponseBytes must be between 256KB and 6MB"), { statusCode: 400 });
+      this.cfg.maxResponseBytes = n;
+      appliedFields.push("maxResponseBytes");
+    }
+
+    if (typeof p.redisUseUnixSocket === "boolean" && p.redisUseUnixSocket !== Boolean(this.cfg.redisUseUnixSocket)) {
+      this.cfg.redisUseUnixSocket = p.redisUseUnixSocket;
+      redisConfDirty = true;
+      restartRequired = true;
+      appliedFields.push("redisUseUnixSocket");
+    }
+
+    if (typeof p.auditLogWrites === "boolean") { this.cfg.auditLogWrites = p.auditLogWrites; appliedFields.push("auditLogWrites"); }
+    if (typeof p.auditLogReads === "boolean") { this.cfg.auditLogReads = p.auditLogReads; appliedFields.push("auditLogReads"); }
+
+    if (p.powerOverride !== undefined) {
+      const mode = String(p.powerOverride).trim();
+      if (!VALID_POWER_MODES.has(mode)) throw Object.assign(new Error("Invalid powerOverride: " + mode), { statusCode: 400 });
+      this.cfg.powerOverride = mode;
+      guardDirty = true;
+      appliedFields.push("powerOverride");
+    }
+
+    if (p.thermalEcoOn !== undefined) {
+      const n = Math.max(30, Math.min(65, Math.round(Number(p.thermalEcoOn))));
+      if (Number.isFinite(n)) { this.cfg.thermalEcoOn = n; this.cfg.thermalEcoOff = Math.max(28, n - 3); appliedFields.push("thermalEcoOn"); }
+    }
+    if (p.thermalThrottleOn !== undefined) {
+      const n = Math.max(32, Math.min(75, Math.round(Number(p.thermalThrottleOn))));
+      if (Number.isFinite(n)) { this.cfg.thermalThrottleOn = n; this.cfg.thermalThrottleOff = Math.max(30, n - 4); appliedFields.push("thermalThrottleOn"); }
+    }
+    if (p.thermalHardCutoffC !== undefined) {
+      const n = Math.max(36, Math.min(85, Math.round(Number(p.thermalHardCutoffC))));
+      if (Number.isFinite(n)) { this.cfg.thermalHardCutoffC = n; guardDirty = true; appliedFields.push("thermalHardCutoffC"); }
+    }
+
+    if (p.telemetryIntervalMs !== undefined) {
+      const n = Math.round(Number(p.telemetryIntervalMs));
+      if (!Number.isFinite(n) || n < 5000 || n > 300000) throw Object.assign(new Error("telemetryIntervalMs must be 5000..300000ms"), { statusCode: 400 });
+      if (n !== Number(this.cfg.telemetryIntervalMs || 15000)) loopDirty = true;
+      this.cfg.telemetryIntervalMs = n;
+      appliedFields.push("telemetryIntervalMs");
+    }
+
+    if (p.gpsIntervalMs !== undefined) {
+      const n = Math.round(Number(p.gpsIntervalMs));
+      if (!Number.isFinite(n) || n < 30000 || n > 3600000) throw Object.assign(new Error("gpsIntervalMs must be 30000..3600000ms"), { statusCode: 400 });
+      this.cfg.gpsIntervalMs = n;
+      appliedFields.push("gpsIntervalMs");
+    }
+
+    if (p.backupIntervalMin !== undefined) {
+      const n = Math.round(Number(p.backupIntervalMin));
+      if (!Number.isFinite(n) || n < 5 || n > 1440) throw Object.assign(new Error("backupIntervalMin must be 5..1440m"), { statusCode: 400 });
+      this.cfg.backupIntervalMin = n;
+      appliedFields.push("backupIntervalMin");
+    }
+    if (p.backupRetentionCount !== undefined) {
+      const n = Math.round(Number(p.backupRetentionCount));
+      if (!Number.isFinite(n) || n < 1 || n > 50) throw Object.assign(new Error("backupRetentionCount must be 1..50"), { statusCode: 400 });
+      this.cfg.backupRetentionCount = n;
+      appliedFields.push("backupRetentionCount");
+    }
+    if (typeof p.backupEncrypt === "boolean") {
+      this.cfg.backupEncrypt = p.backupEncrypt;
+      appliedFields.push("backupEncrypt");
+    }
+
+    if (p.offsiteBackup && typeof p.offsiteBackup === "object") {
+      const ob = p.offsiteBackup;
+      const prev = (this.cfg.offsiteBackup && typeof this.cfg.offsiteBackup === "object") ? this.cfg.offsiteBackup : {};
+      const nextEndpoint = ob.endpoint !== undefined ? String(ob.endpoint || "").trim().slice(0, 260) : String(prev.endpoint || "");
+      if (nextEndpoint && !/^https:\/\//i.test(nextEndpoint)) {
+        throw Object.assign(new Error("Offsite S3 endpoint must use https://"), { statusCode: 400 });
+      }
+      const nextSecret = (typeof ob.secretAccessKey === "string" && ob.secretAccessKey.trim())
+        ? ob.secretAccessKey.trim().slice(0, 200)
+        : (prev.secretAccessKey || "");
+      this.cfg.offsiteBackup = {
+        enabled: typeof ob.enabled === "boolean" ? ob.enabled : Boolean(prev.enabled),
+        endpoint: nextEndpoint,
+        bucket: ob.bucket !== undefined ? String(ob.bucket || "").trim().slice(0, 120) : String(prev.bucket || ""),
+        region: ob.region !== undefined ? String(ob.region || "auto").trim().slice(0, 48) : String(prev.region || "auto"),
+        prefix: ob.prefix !== undefined ? String(ob.prefix || "redrelay-backups/").trim().slice(0, 120) : String(prev.prefix || "redrelay-backups/"),
+        accessKeyId: ob.accessKeyId !== undefined ? String(ob.accessKeyId || "").trim().slice(0, 160) : String(prev.accessKeyId || ""),
+        secretAccessKey: nextSecret
+      };
+      appliedFields.push("offsiteBackup");
+    }
+
+    saveConfig(this.cfg);
+    if (redisConfDirty && this.redisMgr && typeof this.redisMgr.writeRedisConfigFile === "function") {
+      try { this.redisMgr.writeRedisConfigFile(); } catch {}
+    }
+    if (guardDirty) {
+      const mode = this.cfg.powerOverride || "auto";
+      updateGuardPolicy(mode === "auto" ? "performance" : mode, null, mode, this.cfg.thermalHardCutoffC || 46);
+    }
+    if (loopDirty && this.connected) {
+      this.startLoops();
+    }
+    writeAudit("[SETTINGS_SYNC] Updated fields: " + (appliedFields.join(", ") || "none"));
+    return { updated: true, appliedFields, restartRequired, settings: this.getSafeConfigSnapshot() };
   }
 
   getStatus() {

@@ -61,12 +61,14 @@ async function handleBackupCli(args) {
     }
     if (sub === "restore") {
       if (!args[1]) { console.log(C.r + "Usage: redrelay backup restore <backupId>" + C.n); process.exit(1); }
+      await rm.attachToRunningServer();
       const res = await rm.backupMgr.restoreBackup(args[1]);
       console.log(C.g + "Backup restored cleanly: " + res.backupId + " (pre-restore copy: " + (res.preRestoreSnapshot || "none") + ")" + C.n); return;
     }
+    await rm.attachToRunningServer();
     const entry = await rm.backupMgr.createBackup({ trigger: "cli" });
     console.log(C.g + "Local verified backup created: " + entry.id + " (" + fmtBytes(entry.storedSizeBytes) + ")" + C.n);
-  } finally { for (const c of rm.clients.values()) { try { c.disconnect(); } catch {} } }
+  } finally { rm.closeClients(); }
 }
 
 async function showStatus() {
@@ -90,8 +92,13 @@ async function showStats() {
   await new Promise((r) => setTimeout(r, 600));
   const hw = await collectTelemetry({ cfg, force: true, forceGps: Boolean(cfg.telemetry && cfg.telemetry.gps) });
   const rm = new RedisManager(cfg);
-  const redis = (await rm.isLocalPingOk()) ? await rm.getRedisSummary() : null;
-  for (const c of rm.clients.values()) { try { c.disconnect(); } catch {} }
+  let redis = null;
+  try {
+    await rm.attachToRunningServer();
+    if (await rm.isLocalPingOk()) redis = await rm.getRedisSummary();
+  } finally {
+    rm.closeClients();
+  }
   console.log("\n" + C.m + "================= REDRELAY LIVE TELEMETRY =================" + C.n);
   console.log("  Device      : " + C.b + (hw.device.deviceName || "Hidden") + C.n);
   console.log("  Battery     : " + (hw.battery.redacted ? "Hidden" : ((hw.battery.percentage ?? "N/A") + "% | " + (hw.battery.charging ? "CHARGING" : "BATTERY"))));
@@ -183,9 +190,28 @@ function tailLogs(which) {
   return watcher;
 }
 
+function redactConfigForDisplay(cfg) {
+  const out = { ...(cfg || {}) };
+  for (const secretKey of ["nodeSecret", "redisPassword", "agentAclPassword", "runtimeAclPassword", "backupKey"]) {
+    if (out[secretKey]) out[secretKey] = "***hidden***";
+  }
+  if (out.backupKeyRing && typeof out.backupKeyRing === "object") {
+    const maskedRing = {};
+    for (const k of Object.keys(out.backupKeyRing)) maskedRing[k] = "***hidden***";
+    out.backupKeyRing = maskedRing;
+  }
+  for (const nestedKey of ["offsiteBackup", "s3"]) {
+    if (out[nestedKey] && typeof out[nestedKey] === "object") {
+      out[nestedKey] = { ...out[nestedKey] };
+      if (out[nestedKey].secretAccessKey) out[nestedKey].secretAccessKey = "***hidden***";
+    }
+  }
+  return out;
+}
+
 function handleConfig(args) {
   const cfg = loadConfig(), sub = args[0] || "show";
-  if (sub === "show") { console.log(JSON.stringify({ ...cfg, nodeSecret: cfg.nodeSecret ? "***hidden***" : null, redisPassword: "***hidden***" }, null, 2)); return; }
+  if (sub === "show") { console.log(JSON.stringify(redactConfigForDisplay(cfg), null, 2)); return; }
   if (sub === "set" && args[1] && args[2] !== undefined) {
     const key = args[1], validated = validateConfigPatch(key, args[2]);
     if (["gps", "deviceInfo", "battery", "network", "networkDetails"].includes(key)) {
@@ -226,7 +252,7 @@ async function runCli(argv) {
     case "unlink": return unlinkDevice();
     case "logs": return tailLogs(rest[0]);
     case "backup": return handleBackupCli(rest);
-    case "bench": { const rm = new RedisManager(loadConfig()); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops: Number(rest[0] || 150) }); for (const c of rm.clients.values()) try { c.disconnect(); } catch {} console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); return; }
+    case "bench": { const rm = new RedisManager(loadConfig()); try { await rm.attachToRunningServer(); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops: Number(rest[0] || 150) }); console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); } finally { rm.closeClients(); } return; }
     case "doctor": return runDoctor(rest);
     case "config": return handleConfig(rest);
     case "update": { const res = spawnSync("npm", ["install", "-g", "redrelay@latest"], { stdio: "inherit", env: { ...process.env, REDRELAY_SKIP_POSTINSTALL: "1" } }); if (res.status === 0 && isDaemonRunning()) { stopDaemon(); console.log(C.g + "Updated & restarted (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
@@ -234,4 +260,4 @@ async function runCli(argv) {
   }
 }
 
-module.exports = { runCli };
+module.exports = { runCli, redactConfigForDisplay };

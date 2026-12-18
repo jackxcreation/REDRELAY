@@ -249,6 +249,36 @@ test("LIVE REDIS FI: real Redis 7 enforces ACL rr_runtime/default NOPERM fencing
     assert.equal(ufSt.writeFenced, false);
     const okWrite = await rmRestarted.execCommand(0, ["SET", "after_unfence", "yes"], "readwrite", "live", false, { epoch: 3 });
     assert.equal(okWrite.result, "OK");
+
+    // 6. P0-1 & P0-2 Live Verification:
+    //    rr_runtime MUST be rejected with NOPERM on BGSAVE & CONFIG, while fresh CLI RedisManager
+    //    using attachToRunningServer() + BackupManager.createBackup() MUST succeed via rr_admin!
+    await assert.rejects(() => rmRestarted.getClient(0).call("BGSAVE"), /NOPERM/i);
+    await assert.rejects(() => rmRestarted.getClient(0).call("CONFIG", "GET", "appendonly"), /NOPERM/i);
+    const cliRm = new RedisManager({ ...rmRestarted.cfg, _saveConfigFn() {} });
+    try {
+      const attached = await cliRm.attachToRunningServer();
+      assert.equal(attached, true);
+      assert.equal(cliRm.aclUserActive, true);
+      const summary = await cliRm.getRedisSummary();
+      assert.ok(summary.usedMemoryBytes > 0);
+      const liveBkpMgr = new BackupManager(
+        { ...rmRestarted.cfg, backupKeyId: "bk_v1", backupKey: "a".repeat(64), backupKeyRing: { bk_v1: "a".repeat(64) }, backupEncrypt: true, aofEnabled: false },
+        cliRm,
+        { dataDir: tmpDir, backupDir: path.join(tmpDir, "live-bkps"), historyFile: path.join(tmpDir, "live-bkp-hist.json") }
+      );
+      const liveBkp = await liveBkpMgr.createBackup({ trigger: "live_ci", encrypt: true });
+      assert.equal(liveBkp.verified, true);
+      // Verify db_flush & Web CLI SLOWLOG GET / LASTSAVE succeed via rr_admin without NOPERM!
+      const slowRes = await cliRm.execCommand(0, ["SLOWLOG", "GET", "5"], "readwrite", "cli", true, { epoch: 3 });
+      assert.ok(Array.isArray(slowRes.result));
+      const lsRes = await cliRm.execCommand(0, ["LASTSAVE"], "readwrite", "cli", true, { epoch: 3 });
+      assert.ok(Number(lsRes.result) > 0);
+      const flRes = await cliRm.handleAdminOp("db_flush", { db: 1, confirm: "FLUSH" }, { epoch: 3 });
+      assert.equal(flRes.flushed, true);
+    } finally {
+      cliRm.closeClients();
+    }
   } finally {
     probe.disconnect();
     if (rm) {

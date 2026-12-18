@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 180" fill="none">
+  <defs>
+    <linearGradient id="tvBg" x1="0" y1="0" x2="840" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1022"/>
+      <stop offset="50%" stop-color="#111026"/>
+      <stop offset="100%" stop-color="#091620"/>
+    </linearGradient>
+    <linearGradient id="tvL1" x1="214" y1="90" x2="318" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="tvL2" x1="522" y1="90" x2="626" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="tvGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="180" rx="16" fill="url(#tvBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 45H840M0 90H840M0 135H840M105 0V180M210 0V180M315 0V180M420 0V180M525 0V180M630 0V180M735 0V180"/>
+  </g>
+  <circle cx="118" cy="90" r="62" fill="#f59e0b" opacity="0.11" filter="url(#tvGlow)"/>
+  <circle cx="420" cy="90" r="76" fill="#ff405e" opacity="0.12" filter="url(#tvGlow)"/>
+  <circle cx="722" cy="90" r="62" fill="#10b981" opacity="0.12" filter="url(#tvGlow)"/>
+
+  <path d="M214 90 H318" stroke="url(#tvL1)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M522 90 H626" stroke="url(#tvL2)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4.2" fill="#f59e0b" filter="url(#tvGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M214 90 L318 90"/>
+  </circle>
+  <circle r="4.2" fill="#10b981" filter="url(#tvGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M522 90 L626 90"/>
+  </circle>
+
+  <rect x="20" y="24" width="194" height="132" rx="15" fill="#17131e" stroke="#f59e0b" stroke-opacity="0.58" stroke-width="1.5"/>
+  <rect x="34" y="38" width="118" height="18" rx="5" fill="#f59e0b" fill-opacity="0.2"/>
+  <text x="42" y="50" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="7.8" font-weight="700">1-LINE CREDENTIAL</text>
+  <text x="34" y="78" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">REDRELAY_URI</text>
+  <text x="34" y="97" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.4">redrelay://jrt_***@hub</text>
+  <text x="34" y="114" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">HMAC-SHA256 + Pepper</text>
+  <text x="34" y="132" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">Shown Once · Zero Plain</text>
+
+  <rect x="318" y="16" width="204" height="148" rx="16" fill="#180f1f" stroke="#ff405e" stroke-opacity="0.68" stroke-width="1.8"/>
+  <rect x="336" y="30" width="168" height="18" rx="5" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="420" y="42" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="7.8" font-weight="700">ZERO-TRUST POLICY GATE</text>
+  <text x="420" y="72" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">5-Layer Token Firewall</text>
+  <text x="420" y="92" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.4">IP / CIDR · Expiry · Freeze</text>
+  <text x="420" y="109" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.4">KeyPrefix · Rate Bucket</text>
+  <rect x="350" y="122" width="140" height="23" rx="6" fill="#10b981" fill-opacity="0.16"/>
+  <circle cx="364" cy="133" r="3" fill="#10b981">
+    <animate attributeName="opacity" values="1;0.3;1" dur="1.5s" repeatCount="indefinite"/>
+  </circle>
+  <text x="374" y="136" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">INSTANT WS REVOKE</text>
+
+  <rect x="626" y="24" width="194" height="132" rx="15" fill="#0b181f" stroke="#10b981" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="640" y="38" width="118" height="18" rx="5" fill="#10b981" fill-opacity="0.2"/>
+  <text x="648" y="50" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.8" font-weight="700">32 LOGICAL DBS</text>
+  <text x="640" y="78" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">DB 0 – DB 31</text>
+  <text x="640" y="97" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">ReadWrite / ReadOnly</text>
+  <text x="640" y="114" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">Multi-Key Scope Guard</text>
+  <text x="640" y="132" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.2">Drop-in ioredis SDK</text>
+</svg>

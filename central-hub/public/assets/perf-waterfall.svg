@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 185" fill="none">
+  <defs>
+    <linearGradient id="pwBg" x1="0" y1="0" x2="840" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070f1f"/>
+      <stop offset="50%" stop-color="#0b1328"/>
+      <stop offset="100%" stop-color="#110d24"/>
+    </linearGradient>
+    <linearGradient id="pwBar1" x1="172" y1="92" x2="232" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="pwBar2" x1="398" y1="92" x2="458" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="pwBar3" x1="624" y1="92" x2="672" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="pwGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="185" rx="16" fill="url(#pwBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 46H840M0 92H840M0 138H840M105 0V185M210 0V185M315 0V185M420 0V185M525 0V185M630 0V185M735 0V185"/>
+  </g>
+
+  <path d="M172 92 H232" stroke="url(#pwBar1)" stroke-width="2.4" stroke-dasharray="5 5"><animate attributeName="stroke-dashoffset" from="20" to="0" dur="1s" repeatCount="indefinite"/></path>
+  <path d="M398 92 H458" stroke="url(#pwBar2)" stroke-width="2.4" stroke-dasharray="5 5"><animate attributeName="stroke-dashoffset" from="20" to="0" dur="1s" repeatCount="indefinite"/></path>
+  <path d="M624 92 H672" stroke="url(#pwBar3)" stroke-width="2.4" stroke-dasharray="5 5"><animate attributeName="stroke-dashoffset" from="20" to="0" dur="1s" repeatCount="indefinite"/></path>
+  <circle r="4" fill="#a78bfa" filter="url(#pwGlow)"><animateMotion dur="1.3s" repeatCount="indefinite" path="M172 92 L232 92"/></circle>
+  <circle r="4" fill="#38bdf8" filter="url(#pwGlow)"><animateMotion dur="1.4s" repeatCount="indefinite" path="M398 92 L458 92"/></circle>
+  <circle r="4" fill="#10b981" filter="url(#pwGlow)"><animateMotion dur="1.2s" repeatCount="indefinite" path="M624 92 L672 92"/></circle>
+
+  <!-- Stage 1 -->
+  <rect x="18" y="26" width="154" height="132" rx="14" fill="#131026" stroke="#a78bfa" stroke-opacity="0.6" stroke-width="1.4"/>
+  <rect x="30" y="38" width="90" height="16" rx="5" fill="#a78bfa" fill-opacity="0.2"/>
+  <text x="38" y="49" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">STAGE 1 · HUB</text>
+  <text x="30" y="75" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">HotCache Gate</text>
+  <text x="30" y="94" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.2">~0.4ms Auth+LRU</text>
+  <text x="30" y="111" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">fast Read &lt;5ms</text>
+  <text x="30" y="130" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8">Token Bucket</text>
+
+  <!-- Stage 2 -->
+  <rect x="232" y="26" width="166" height="132" rx="14" fill="#0b1526" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.4"/>
+  <rect x="244" y="38" width="102" height="16" rx="5" fill="#38bdf8" fill-opacity="0.2"/>
+  <text x="252" y="49" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">STAGE 2 · WSS</text>
+  <text x="244" y="75" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Network RTT</text>
+  <text x="244" y="94" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">Warm TLS Socket</text>
+  <text x="244" y="111" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.2">TCP_NODELAY On</text>
+  <text x="244" y="130" fill="#34d399" font-family="ui-monospace,monospace" font-size="8">EWMA + P50/P95</text>
+
+  <!-- Stage 3 -->
+  <rect x="458" y="26" width="166" height="132" rx="14" fill="#17121b" stroke="#f59e0b" stroke-opacity="0.6" stroke-width="1.4"/>
+  <rect x="470" y="38" width="104" height="16" rx="5" fill="#f59e0b" fill-opacity="0.2"/>
+  <text x="478" y="49" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">STAGE 3 · AGENT</text>
+  <text x="470" y="75" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Edge Dispatch</text>
+  <text x="470" y="94" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.2">~0.6ms Dispatch</text>
+  <text x="470" y="111" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="8.2">Unix Socket Pipe</text>
+  <text x="470" y="130" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8">Thermal Guard</text>
+
+  <!-- Stage 4 -->
+  <rect x="672" y="26" width="150" height="132" rx="14" fill="#0b181f" stroke="#10b981" stroke-opacity="0.64" stroke-width="1.5"/>
+  <rect x="684" y="38" width="96" height="16" rx="5" fill="#10b981" fill-opacity="0.2"/>
+  <text x="692" y="49" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.4" font-weight="700">STAGE 4 · REDIS</text>
+  <text x="684" y="75" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Local Engine</text>
+  <text x="684" y="94" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">~0.3ms In-Memory</text>
+  <text x="684" y="111" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">Slowlog + Stats</text>
+  <text x="684" y="130" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8">32 Isolated DBs</text>
+</svg>

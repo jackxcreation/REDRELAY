@@ -1,0 +1,39 @@
+/* RedRelay v5.5 Final UI Polish · ATP Animations · Swipe & Select Physics · Strict CSP */
+.rr-v55-atp-bar {
+  position: fixed;
+  top: 0; left: 0;
+  height: 2.5px; width: 0%;
+  z-index: 340;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, #ff405e, #38bdf8, #10b981, #f59e0b);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.8);
+  transition: width 260ms ease, opacity 200ms ease;
+}
+.rr-v55-atp-bar.active { opacity: 1; }
+
+.rr-v55-swipe-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--cyan);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+.rr-v55-select-pop {
+  animation: rrV55Pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes rrV55Pop {
+  0% { transform: scale(0.95); }
+  60% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rr-v55-atp-bar, .rr-v55-select-pop { animation: none !important; transition: none !important; }
+}

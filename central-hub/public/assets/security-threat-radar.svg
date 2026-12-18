@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 135" fill="none">
+  <defs>
+    <linearGradient id="stBg" x1="0" y1="0" x2="420" y2="135" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#07111f"/>
+      <stop offset="55%" stop-color="#0c1326"/>
+      <stop offset="100%" stop-color="#170c1c"/>
+    </linearGradient>
+    <filter id="stGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="420" height="135" rx="14" fill="url(#stBg)"/>
+  <g opacity="0.09" stroke="#94a3b8" stroke-width="0.6">
+    <path d="M0 45H420M0 90H420M105 0V135M210 0V135M315 0V135"/>
+  </g>
+  <circle cx="72" cy="67" r="46" stroke="#10b981" stroke-opacity="0.24" stroke-width="1"/>
+  <circle cx="72" cy="67" r="30" stroke="#38bdf8" stroke-opacity="0.34" stroke-width="1"/>
+  <circle cx="72" cy="67" r="14" stroke="#10b981" stroke-opacity="0.5" stroke-width="1.2"/>
+  <line x1="72" y1="67" x2="112" y2="48" stroke="#10b981" stroke-width="2" stroke-linecap="round" filter="url(#stGlow)">
+    <animateTransform attributeName="transform" type="rotate" from="0 72 67" to="360 72 67" dur="3.4s" repeatCount="indefinite"/>
+  </line>
+  <circle cx="72" cy="67" r="4" fill="#10b981"/>
+  <circle cx="96" cy="54" r="3" fill="#38bdf8"><animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/></circle>
+
+  <text x="142" y="34" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2" font-weight="700">ZERO-TRUST THREAT RADAR</text>
+  <text x="142" y="57" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800">Active Edge Defense</text>
+  <text x="142" y="77" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.6">CIDR Firewall · Rate-Limit · HMAC</text>
+  <text x="142" y="95" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.6">ACL -@write Fencing · AES-GCM</text>
+  <rect x="142" y="105" width="166" height="19" rx="5" fill="#10b981" fill-opacity="0.16"/>
+  <text x="151" y="117" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">● LIVE TELEGRAM + HOOK ARMED</text>
+</svg>

@@ -75,6 +75,7 @@
     {
       id: "system", label: "System",
       items: [
+        { id: "nav-profile", tab: "profile", label: "Profile & Accounts", icon: "user" },
         { id: "nav-guide", tab: "guide", label: "Setup Guides", icon: "book" },
         { id: "nav-settings", tab: "settings", label: "Settings & Security", icon: "settings" }
       ]
@@ -95,7 +96,8 @@
     backups: { crumb: "Reliability / Backups", title: "Backup & Restore", desc: "Create, verify SHA-256 checksums, and restore AES-256-GCM encrypted RDB snapshots." },
     logs: { crumb: "Reliability / Logs", title: "Activity & Error Logs", desc: "Audit persisted MongoDB records, inspect Hub error logs, and monitor the live SSE node stream." },
     guide: { crumb: "System / Setup Guides", title: "Setup & Architecture Guides", desc: "Step-by-step illustrated setup instructions for Android Termux, Render Cloud, GitHub Actions, PC, and App SDK." },
-    settings: { crumb: "System / Settings", title: "Settings & Security", desc: "Configure Redis memory/eviction policies, power guard, telemetry privacy, account password, and sessions." }
+    settings: { crumb: "System / Settings", title: "Settings & Security", desc: "Configure Redis memory/eviction policies, power guard, telemetry privacy, account password, and sessions." },
+    profile: { crumb: "System / Profile", title: "Operator Profile & Accounts", desc: "Manage your identity, connected GitHub, Render, Telegram & Webhook integrations, sessions, appearance, and account exports." }
   };
 
   let activeNavId = "nav-overview";
@@ -739,6 +741,7 @@
       '<div id="v5ProfilePanel" class="popover-panel sm hidden">' +
         '<div class="popover-head"><span id="v5ProfileName">Workspace</span><span class="badge b-green">ACTIVE</span></div>' +
         '<div class="popover-body">' +
+          '<button type="button" class="popover-item" data-prof-act="profile">' + SVG.user + "<span>My Profile &amp; Accounts</span></button>" +
           '<button type="button" class="popover-item" data-prof-act="redis">' + SVG.settings + "<span>Redis Configuration</span></button>" +
           '<button type="button" class="popover-item" data-prof-act="privacy">' + SVG.shield + "<span>Privacy Controls</span></button>" +
           '<button type="button" class="popover-item" data-prof-act="account">' + SVG.lock + "<span>Account Security</span></button>" +
@@ -790,7 +793,8 @@
       if (!btn) return;
       document.getElementById("v5ProfilePanel").classList.add("hidden");
       const a = btn.getAttribute("data-prof-act");
-      if (a === "redis") navigateToTab("settings", "setSecRedis", true);
+      if (a === "profile") navigateToTab("profile", null, true);
+      else if (a === "redis") navigateToTab("settings", "setSecRedis", true);
       else if (a === "privacy") navigateToTab("settings", "setSecPrivacy", true);
       else if (a === "account") navigateToTab("settings", "setSecAccount", true);
       else if (a === "sessions") navigateToTab("settings", "setSecSessions", true);
@@ -1092,6 +1096,7 @@
       } catch {}
     }
     if (typeof window.renderOnboardingChecklist === "function") window.renderOnboardingChecklist();
+    if (tab === "dbs" && typeof window.onTokensStudioNavAnchor === "function") window.onTokensStudioNavAnchor(anchorId);
     if (anchorId) highlightAnchor(anchorId);
     syncAllCustomSelects();
   }
@@ -1245,6 +1250,8 @@
     }
 
     [
+      { label: "Open Operator Profile & Connected Accounts", run: () => navigateToTab("profile", null, true) },
+      { label: "Configure Telegram & Webhook Alerts", run: () => navigateToTab("profile", null, true) },
       { label: "Link a New Device (Android / PC / Render)", run: () => window.openModal("linkGuideModal") },
       { label: "Generate REDRELAY_URI / Create API Token", run: () => { navigateToTab("dbs", "tokensDirectoryCard", true); window.openModal("newTokenModal"); } },
       { label: "Run Connection Doctor", run: () => { navigateToTab("overview", null, true); if (typeof window.runConnectionDoctor === "function") window.runConnectionDoctor(); } },

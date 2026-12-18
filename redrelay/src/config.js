@@ -28,7 +28,7 @@ const BOOT_DIR = path.join(HOME, ".termux", "boot");
 const BOOT_SCRIPT = path.join(BOOT_DIR, "01-redrelay.sh");
 
 const DEFAULT_HUB_URL = process.env.REDRELAY_HUB_URL || "https://redrelay.onrender.com";
-const AGENT_VERSION = "3.0.0";
+const AGENT_VERSION = require("../package.json").version;
 
 const VALID_EVICTION_POLICIES = new Set([
   "noeviction", "allkeys-lru", "volatile-lru", "allkeys-lfu", "volatile-lfu", "volatile-ttl", "allkeys-random"

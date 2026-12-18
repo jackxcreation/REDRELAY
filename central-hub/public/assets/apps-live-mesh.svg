@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 180" fill="none">
+  <defs>
+    <linearGradient id="amBg" x1="0" y1="0" x2="840" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#081121"/>
+      <stop offset="50%" stop-color="#0e1226"/>
+      <stop offset="100%" stop-color="#0b181f"/>
+    </linearGradient>
+    <linearGradient id="amB1" x1="212" y1="90" x2="318" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="amB2" x1="522" y1="90" x2="628" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <filter id="amGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="180" rx="16" fill="url(#amBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 45H840M0 90H840M0 135H840M105 0V180M210 0V180M315 0V180M420 0V180M525 0V180M630 0V180M735 0V180"/>
+  </g>
+  <circle cx="116" cy="90" r="62" fill="#38bdf8" opacity="0.12" filter="url(#amGlow)"/>
+  <circle cx="420" cy="90" r="74" fill="#ff405e" opacity="0.12" filter="url(#amGlow)"/>
+  <circle cx="724" cy="90" r="62" fill="#10b981" opacity="0.12" filter="url(#amGlow)"/>
+
+  <path d="M212 76 H318" stroke="url(#amB1)" stroke-width="2.4" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M318 106 H212" stroke="#34d399" stroke-width="2" stroke-dasharray="5 5" opacity="0.8">
+    <animate attributeName="stroke-dashoffset" from="20" to="0" dur="1.2s" repeatCount="indefinite"/>
+  </path>
+  <path d="M522 90 H628" stroke="url(#amB2)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4" fill="#38bdf8" filter="url(#amGlow)"><animateMotion dur="1.3s" repeatCount="indefinite" path="M212 76 L318 76"/></circle>
+  <circle r="3.6" fill="#10b981" filter="url(#amGlow)"><animateMotion dur="1.5s" repeatCount="indefinite" path="M318 106 L212 106"/></circle>
+  <circle r="4" fill="#a78bfa" filter="url(#amGlow)"><animateMotion dur="1.4s" repeatCount="indefinite" path="M522 90 L628 90"/></circle>
+
+  <text x="265" y="66" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">WS PING RTT</text>
+  <text x="265" y="122" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.5" font-weight="700">EXACT PONG ms</text>
+
+  <rect x="20" y="24" width="192" height="132" rx="15" fill="#0b1526" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="34" y="38" width="112" height="18" rx="5" fill="#38bdf8" fill-opacity="0.2"/>
+  <text x="42" y="50" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">CONNECTED APPS</text>
+  <text x="34" y="78" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">SDK &amp; WS Fleet</text>
+  <text x="34" y="97" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">redrelay-sdk · ioredis</text>
+  <text x="34" y="114" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">Live Bytes &amp; P95 RTT</text>
+  <text x="34" y="132" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="8.2">1-Click Ping &amp; Notice</text>
+
+  <rect x="318" y="16" width="204" height="148" rx="16" fill="#180f1f" stroke="#ff405e" stroke-opacity="0.68" stroke-width="1.8"/>
+  <rect x="336" y="30" width="168" height="18" rx="5" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="420" y="42" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">SECURE IP FIREWALL</text>
+  <text x="420" y="72" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">CIDR Block &amp; Allow</text>
+  <text x="420" y="92" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.4">Instant 403 + Kick</text>
+  <text x="420" y="109" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.4">HTTP + WSS Guard</text>
+  <rect x="348" y="122" width="144" height="23" rx="6" fill="#10b981" fill-opacity="0.16"/>
+  <text x="420" y="136" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">ZERO-TRUST EDGE GATE</text>
+
+  <rect x="628" y="24" width="192" height="132" rx="15" fill="#0b181f" stroke="#10b981" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="642" y="38" width="122" height="18" rx="5" fill="#10b981" fill-opacity="0.2"/>
+  <text x="650" y="50" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">LIVE SYNCED DBS</text>
+  <text x="642" y="78" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">32-Slot Heatmap</text>
+  <text x="642" y="97" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.4">Swipe Deck · Clone DB</text>
+  <text x="642" y="114" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.4">Flush-Lock · Quick App</text>
+  <text x="642" y="132" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.2">Delta Low-Ping Sync</text>
+</svg>

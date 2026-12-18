@@ -1,6 +1,6 @@
 {
   "name": "redrelay",
-  "version": "3.2.1",
+  "version": "3.2.2",
   "description": "Hardened 24x7 self-hosted Android Termux Redis edge node via reverse WebSocket uplink.",
   "main": "src/index.js",
   "bin": {

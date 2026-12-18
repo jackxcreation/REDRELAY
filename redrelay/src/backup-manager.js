@@ -65,7 +65,7 @@ class BackupManager {
       try { this.redisMgr.writeRedisConfigFile(); } catch (e) { errors.push("conf_write:" + e.message); }
       try {
         await this.redisMgr.startServer();
-        const c = typeof this.redisMgr.getClient === "function" ? this.redisMgr.getClient(0) : null;
+        const c = typeof this.redisMgr.getAdminClient === "function" ? this.redisMgr.getAdminClient(0) : (typeof this.redisMgr.getClient === "function" ? this.redisMgr.getClient(0) : null);
         if (c && typeof c.ping === "function") {
           const pong = await c.ping();
           if (pong !== "PONG") errors.push("redis_ping:unexpected_" + String(pong));
@@ -441,7 +441,7 @@ class BackupManager {
       this.ensurePaths();
       hist = this.readHistory();
       if (this.redisMgr && !options.skipBgsave) {
-        const r = this.redisMgr.getClient(0);
+        const r = typeof this.redisMgr.getAdminClient === "function" ? this.redisMgr.getAdminClient(0) : this.redisMgr.getClient(0);
         await this.waitForBgsaveDone(r);
       }
 
@@ -757,7 +757,7 @@ class BackupManager {
         this.cfg.aofEnabled = false;
         await this.redisMgr.startServer();
         this.writeRestoreState({ phase: "redis_started", backupId: target.id, preRestoreCopy, preRestoreAofStage, wasAofEnabled });
-        const c = this.redisMgr.getClient(0);
+        const c = typeof this.redisMgr.getAdminClient === "function" ? this.redisMgr.getAdminClient(0) : this.redisMgr.getClient(0);
         const pong = await c.ping();
         if (pong !== "PONG") throw new Error("Restored Redis failed post-boot PING verification");
 
@@ -818,7 +818,7 @@ class BackupManager {
         try { this.redisMgr.writeRedisConfigFile(); } catch (e) { rollbackErrors.push("conf:" + e.message); }
         try {
           await this.redisMgr.startServer();
-          const rc = typeof this.redisMgr.getClient === "function" ? this.redisMgr.getClient(0) : null;
+          const rc = typeof this.redisMgr.getAdminClient === "function" ? this.redisMgr.getAdminClient(0) : (typeof this.redisMgr.getClient === "function" ? this.redisMgr.getClient(0) : null);
           if (rc && typeof rc.ping === "function") {
             const rpong = await rc.ping();
             if (rpong !== "PONG") rollbackErrors.push("ping:unexpected_" + String(rpong));

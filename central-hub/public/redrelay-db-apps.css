@@ -1,0 +1,317 @@
+/* ============================================================================
+   REDRELAY DATABASES STUDIO PRO & CONNECTED APPS FIREWALL (v4.9)
+   32-Slot Interactive Heatmap · Animated DB Swipe Deck · Cryptographic Token Reveal
+   Click Ripple Wave · Connected Apps Exact Ping · Secure IP Firewall · Strict CSP
+============================================================================ */
+
+/* Hide legacy basic Apps table once v4.9 Apps Studio mounts */
+#tab-apps.rr-apps-upgraded > .card { display: none !important; }
+
+/* Tactile Click Ripple Wave (shared across DB Studio & Connected Apps) */
+.rr-ripple-host { position: relative; overflow: hidden; }
+.rr-ripple-wave {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.45) 0%, rgba(56, 189, 248, 0.25) 45%, transparent 72%);
+  transform: scale(0);
+  animation: rrRippleExpand 520ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes rrRippleExpand {
+  to { transform: scale(2.8); opacity: 0; }
+}
+
+/* Crisp Inline SVG Icons inside buttons & cards */
+.rr-ic {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+.rr-ic-lg { width: 18px; height: 18px; }
+
+/* ============================================================================
+   PART A: ADVANCED 32-DB HEATMAP, LIVE SYNC BAR & SWIPE DECK
+============================================================================ */
+.rr-db-pro-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 15px;
+  border-radius: 15px;
+  margin-bottom: 14px;
+  background:
+    radial-gradient(360px circle at 10% 0%, rgba(16, 185, 129, 0.16), transparent 65%),
+    var(--glass-bg, rgba(15, 21, 35, 0.6));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 30px -14px rgba(0, 0, 0, 0.6);
+}
+.rr-live-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: var(--green);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+}
+.rr-live-sync-pill i {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green);
+  animation: rrDbPulse 1.6s infinite;
+}
+@keyframes rrDbPulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+  70% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+/* 32-Slot Visual Heatmap Strip */
+.rr-db-heatmap-card {
+  border-radius: 16px;
+  padding: 13px 15px;
+  margin-bottom: 14px;
+  background: var(--glass-bg, rgba(16, 21, 33, 0.56));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.11));
+}
+.rr-db-heatmap {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 8px;
+}
+.rr-hm-cell {
+  position: relative;
+  padding: 7px 3px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(8, 12, 22, 0.65);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 780;
+  text-align: center;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 150ms ease, background-color 160ms ease, box-shadow 160ms ease;
+}
+.rr-hm-cell:hover { transform: translate3d(0, -2px, 0) scale(1.04); border-color: var(--cyan); color: var(--text); }
+.rr-hm-cell.is-cfg { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.36); color: #e2e8f0; }
+.rr-hm-cell.has-keys { background: rgba(16, 185, 129, 0.22); border-color: rgba(16, 185, 129, 0.52); color: #6ee7b7; }
+.rr-hm-cell.is-focus {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55), 0 8px 18px -6px rgba(56, 189, 248, 0.6);
+  transform: translate3d(0, -2px, 0);
+}
+.rr-hm-cell small { display: block; font-size: 8.5px; opacity: 0.78; margin-top: 1px; }
+
+/* Animated DB Swipe Carousel Deck */
+.rr-db-swipe-stage {
+  position: relative;
+  border-radius: 20px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+  background:
+    radial-gradient(480px circle at 85% 15%, rgba(56, 189, 248, 0.16), transparent 62%),
+    var(--glass-bg, rgba(15, 21, 35, 0.66));
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 20px 48px -14px rgba(0, 0, 0, 0.68);
+  overflow: hidden;
+}
+.rr-db-swipe-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.rr-db-swipe-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.95fr);
+  gap: 16px;
+  align-items: center;
+}
+.rr-db-swipe-card.slide-left { animation: rrSwipeLeft 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.rr-db-swipe-card.slide-right { animation: rrSwipeRight 300ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes rrSwipeLeft {
+  from { opacity: 0; transform: translate3d(42px, 0, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes rrSwipeRight {
+  from { opacity: 0; transform: translate3d(-42px, 0, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+
+.rr-db-metrics-mini {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.rr-db-metric-tile {
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(6, 10, 19, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-family: var(--mono);
+}
+.rr-db-metric-tile span { display: block; font-size: 9.5px; color: var(--muted); text-transform: uppercase; }
+.rr-db-metric-tile strong { display: block; font-size: 16px; font-weight: 850; color: var(--text); margin-top: 3px; }
+
+/* Quick Provision Template Pills */
+.rr-db-tpl-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.rr-db-tpl-btn {
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--glass-bg-inset, rgba(8, 12, 22, 0.58));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1));
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 160ms ease;
+}
+.rr-db-tpl-btn:hover { transform: translate3d(0, -2px, 0); border-color: rgba(56, 189, 248, 0.48); }
+.rr-db-tpl-btn strong { display: block; font-size: 11.5px; font-weight: 800; }
+.rr-db-tpl-btn span { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+
+/* Cryptographic Token Reveal Modal Animation */
+.rr-tok-reveal-glow {
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(4, 10, 18, 0.94);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 32px -6px rgba(16, 185, 129, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #6ee7b7;
+  word-break: break-all;
+  animation: rrTokDecrypt 450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes rrTokDecrypt {
+  0% { filter: blur(4px); transform: scale(0.96); opacity: 0.4; }
+  100% { filter: blur(0); transform: scale(1); opacity: 1; }
+}
+
+/* ============================================================================
+   PART B: CONNECTED APPLICATIONS & SECURE IP FIREWALL STUDIO (#tab-apps)
+============================================================================ */
+.rr-apps-hero {
+  position: relative;
+  border-radius: 20px;
+  padding: 20px 24px;
+  margin-bottom: 16px;
+  overflow: hidden;
+  background:
+    radial-gradient(520px circle at 8% 0%, rgba(56, 189, 248, 0.22), transparent 62%),
+    radial-gradient(480px circle at 92% 20%, rgba(16, 185, 129, 0.18), transparent 62%),
+    var(--glass-bg, rgba(15, 21, 35, 0.62));
+  backdrop-filter: blur(26px) saturate(195%);
+  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 18px 46px -14px rgba(0, 0, 0, 0.68);
+}
+.rr-apps-hero::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 26px; right: 26px;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(56, 189, 248, 0.85), rgba(16, 185, 129, 0.85), rgba(255, 64, 94, 0.75), transparent);
+  pointer-events: none;
+}
+
+.rr-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.rr-app-card {
+  position: relative;
+  border-radius: 17px;
+  padding: 16px 18px;
+  background: var(--glass-bg, rgba(15, 21, 35, 0.62));
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13), 0 14px 36px -14px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+.rr-app-card:hover { transform: translate3d(0, -2px, 0); border-color: rgba(56, 189, 248, 0.5); }
+
+/* Animated Signal Strength Bars for Exact App Ping */
+.rr-sig-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+}
+.rr-sig-bars i {
+  display: block;
+  width: 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.25);
+}
+.rr-sig-bars i:nth-child(1) { height: 4px; }
+.rr-sig-bars i:nth-child(2) { height: 7px; }
+.rr-sig-bars i:nth-child(3) { height: 10px; }
+.rr-sig-bars i:nth-child(4) { height: 14px; }
+.rr-sig-bars.sig-4 i { background: #10b981; }
+.rr-sig-bars.sig-3 i:nth-child(-n+3) { background: #38bdf8; }
+.rr-sig-bars.sig-2 i:nth-child(-n+2) { background: #f59e0b; }
+.rr-sig-bars.sig-1 i:nth-child(1) { background: #ef4444; }
+
+.rr-app-ip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(5, 8, 16, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.rr-fw-pill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--glass-bg-inset, rgba(8, 12, 22, 0.58));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1));
+  margin-bottom: 7px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+@media (max-width: 1200px) {
+  .rr-db-heatmap { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .rr-db-tpl-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rr-db-swipe-card { grid-template-columns: 1fr; }
+}
+@media (max-width: 860px) {
+  .rr-apps-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .rr-db-heatmap { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .rr-db-tpl-strip { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rr-ripple-wave, .rr-live-sync-pill i, .rr-db-swipe-card, .rr-tok-reveal-glow, .rr-hm-cell { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 185" fill="none">
+  <defs>
+    <linearGradient id="arBg" x1="0" y1="0" x2="840" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#140b16"/>
+      <stop offset="50%" stop-color="#0d1124"/>
+      <stop offset="100%" stop-color="#0a1624"/>
+    </linearGradient>
+    <linearGradient id="arBeam1" x1="216" y1="92" x2="326" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="arBeam2" x1="514" y1="92" x2="624" y2="92" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <filter id="arGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="185" rx="16" fill="url(#arBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 46H840M0 92H840M0 138H840M105 0V185M210 0V185M315 0V185M420 0V185M525 0V185M630 0V185M735 0V185"/>
+  </g>
+  <circle cx="118" cy="92" r="64" fill="#f59e0b" opacity="0.11" filter="url(#arGlow)"/>
+  <circle cx="420" cy="92" r="76" fill="#ff405e" opacity="0.13" filter="url(#arGlow)"/>
+  <circle cx="722" cy="92" r="64" fill="#38bdf8" opacity="0.12" filter="url(#arGlow)"/>
+
+  <path d="M216 92 H326" stroke="url(#arBeam1)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M514 92 H624" stroke="url(#arBeam2)" stroke-width="2.5" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4.2" fill="#f59e0b" filter="url(#arGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M216 92 L326 92"/>
+  </circle>
+  <circle r="4.2" fill="#38bdf8" filter="url(#arGlow)">
+    <animateMotion dur="1.6s" repeatCount="indefinite" path="M514 92 L624 92"/>
+  </circle>
+
+  <!-- Left: Live Telemetry Sensors -->
+  <rect x="22" y="26" width="194" height="132" rx="15" fill="#17121b" stroke="#f59e0b" stroke-opacity="0.58" stroke-width="1.5"/>
+  <rect x="36" y="40" width="108" height="18" rx="5" fill="#f59e0b" fill-opacity="0.2"/>
+  <text x="44" y="52" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="8" font-weight="700">10 LIVE SENSORS</text>
+  <text x="36" y="80" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">Edge Telemetry</text>
+  <text x="36" y="99" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.5">P95 RTT · Error Rate %</text>
+  <text x="36" y="115" fill="#fcd34d" font-family="ui-monospace,monospace" font-size="8.5">CPU · RAM · Temp · Bat</text>
+  <text x="36" y="133" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">RDB / AOF Health Gate</text>
+
+  <!-- Center: Radar Threshold Evaluator -->
+  <rect x="326" y="18" width="188" height="148" rx="16" fill="#180e1d" stroke="#ff405e" stroke-opacity="0.68" stroke-width="1.8"/>
+  <circle cx="420" cy="78" r="36" stroke="#ff405e" stroke-opacity="0.28" stroke-width="1.2"/>
+  <circle cx="420" cy="78" r="22" stroke="#ff405e" stroke-opacity="0.4" stroke-width="1"/>
+  <line x1="420" y1="78" x2="452" y2="62" stroke="#ff405e" stroke-width="2" stroke-linecap="round">
+    <animateTransform attributeName="transform" type="rotate" from="0 420 78" to="360 420 78" dur="4s" repeatCount="indefinite"/>
+  </line>
+  <circle cx="420" cy="78" r="4" fill="#ff405e"/>
+  <text x="420" y="134" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="12.5" font-weight="800">Rule Engine + Snooze</text>
+  <text x="420" y="150" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="7.8">60s Dedup · Auto-Resolve</text>
+
+  <!-- Right: HMAC Webhook & SSE Push -->
+  <rect x="624" y="26" width="194" height="132" rx="15" fill="#0c1526" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.5"/>
+  <rect x="638" y="40" width="124" height="18" rx="5" fill="#38bdf8" fill-opacity="0.18"/>
+  <text x="646" y="52" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8" font-weight="700">DISPATCH &amp; NOTIFY</text>
+  <text x="638" y="80" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.8" font-weight="800">Signed Webhooks</text>
+  <text x="638" y="99" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.5">X-RedRelay-Signature</text>
+  <text x="638" y="115" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.5">SSRF-Protected HTTPS</text>
+  <text x="638" y="133" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8.2">Live SSE Bell + Toast</text>
+</svg>

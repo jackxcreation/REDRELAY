@@ -38,8 +38,16 @@ export interface ExecOptions {
 export function parseRedRelayUri(rawUri: string): ParsedRedRelayUri;
 export function buildRedRelayUri(opts: { baseUrl?: string; token: string; db?: number; nodeId?: string; app?: string; consistency?: "strong" | "fast" }): string;
 export function maskRedRelayUri(rawUri: string): string;
+export interface RedRelayHubNotice {
+  nodeId: string | null;
+  message: string;
+  ts: string;
+}
 export class RedRelayClient {
+  lastNotice: RedRelayHubNotice | null;
   constructor(opts?: string | RedRelayClientOptions);
+  on(event: "notice" | "revoked" | "disconnected", listener: (payload: any) => void): this;
+  off(event: "notice" | "revoked" | "disconnected", listener: (payload: any) => void): this;
   connect(): Promise<this>;
   connectWithTicket(): Promise<this>;
   fetchWsTicket(): Promise<string>;

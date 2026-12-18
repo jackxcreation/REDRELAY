@@ -47,14 +47,37 @@ function say(msg) {
 }
 const logStep = (s, t, m) => say(C.c + "[" + s + "/" + t + "]" + C.n + " " + C.b + m + C.n);
 
-function openUrlInBrowser(url) {
-  if (isTermuxEnv()) {
-    const chrome = spawnSync("am", [
-      "start", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-a", "android.intent.action.VIEW", "-d", url
-    ], { stdio: "ignore", timeout: 4000 });
-    if (chrome.status === 0) return true;
-    if (hasBin("termux-open-url") && spawnSync("termux-open-url", [url], { stdio: "ignore", timeout: 4000 }).status === 0) return true;
-    return spawnSync("am", ["start", "-a", "android.intent.action.VIEW", "-d", url], { stdio: "ignore", timeout: 4000 }).status === 0;
+function runTermuxLauncher(cmd, args, spawnFn) {
+  const sp = spawnFn || spawnSync;
+  try {
+    const r = sp(cmd, args, { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+    if (!r || r.error || r.status !== 0) return false;
+    const out = String((r.stdout || "") + "\n" + (r.stderr || ""));
+    if (/error:|exception|unable to resolve|permission denial|activity not started|not found|failed/i.test(out)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openUrlInBrowser(url, opts) {
+  const o = opts || {};
+  const sp = o.spawnFn || spawnSync;
+  const checkBin = o.hasBinFn || hasBin;
+  const termuxMode = o.isTermux !== undefined ? Boolean(o.isTermux) : isTermuxEnv();
+  if (termuxMode) {
+    // Also copy link to Android clipboard when termux-clipboard-set is present (helpful fallback if OEM blocks intents)
+    if (checkBin("termux-clipboard-set")) {
+      try { sp("termux-clipboard-set", [], { input: String(url), stdio: ["pipe", "ignore", "ignore"], timeout: 2000 }); } catch {}
+    }
+    // 1. Official Termux intent bridge (works reliably across Android 10-17!)
+    if (checkBin("termux-open-url") && runTermuxLauncher("termux-open-url", [url], sp)) return true;
+    if (checkBin("termux-open") && runTermuxLauncher("termux-open", [url], sp)) return true;
+    // 2. Generic Android VIEW intent (works with any default browser)
+    if (runTermuxLauncher("am", ["start", "--user", "0", "-a", "android.intent.action.VIEW", "-c", "android.intent.category.BROWSABLE", "-d", url], sp)) return true;
+    // 3. Explicit Chrome fallback
+    if (runTermuxLauncher("am", ["start", "--user", "0", "-n", "com.android.chrome/com.google.android.apps.chrome.Main", "-a", "android.intent.action.VIEW", "-d", url], sp)) return true;
+    return runTermuxLauncher("am", ["start", "-a", "android.intent.action.VIEW", "-d", url], sp);
   }
   if (process.platform === "win32") {
     spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
@@ -66,6 +89,25 @@ function openUrlInBrowser(url) {
   }
   spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
   return true;
+}
+
+function checkBinaryRunnable(bin, args, spawnFn) {
+  const sp = spawnFn || spawnSync;
+  try {
+    const r = sp(bin, args || ["--version"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+    const combined = String((r && r.stdout) || "") + "\n" + String((r && r.stderr) || "");
+    const linkerBroken = /CANNOT LINK EXECUTABLE|library .* not found|libssl\.so|libcrypto\.so|symbol lookup error/i.test(combined);
+    if (!r || r.error || r.status !== 0 || linkerBroken) {
+      return {
+        ok: false,
+        linkerBroken,
+        output: combined.trim() || (r && r.error ? r.error.message : ("exit " + (r ? r.status : "?")))
+      };
+    }
+    return { ok: true, linkerBroken: false, output: combined.trim().split(/\r?\n/)[0] || "" };
+  } catch (err) {
+    return { ok: false, linkerBroken: false, output: err && err.message ? err.message : String(err) };
+  }
 }
 
 // ==============================================================================
@@ -93,25 +135,84 @@ async function verifyFdroidTermux(options) {
   return { ok: false, info, download: dl };
 }
 
-async function installTermuxDeps() {
+async function installTermuxDeps(opts) {
+  const o = opts || {};
+  const sp = o.spawnFn || spawnSync;
+  const checkBin = o.hasBinFn || hasBin;
+  const outStdio = ttyFd !== null ? ["ignore", ttyFd, ttyFd] : "inherit";
+  const nonIntEnv = { ...process.env, DEBIAN_FRONTEND: "noninteractive" };
+  const dpkgOpts = ["-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"];
   const required = [
-    ["redis-server", "redis"],
-    ["termux-battery-status", "termux-api"],
-    ["curl", "curl"],
-    ["pkill", "procps"],
-    ["ip", "iproute2"]
+    ["redis-server", "redis", ["--version"]],
+    ["openssl", "openssl", ["version"]],
+    ["termux-battery-status", "termux-api", null],
+    ["curl", "curl", ["--version"]],
+    ["pkill", "procps", null],
+    ["ip", "iproute2", null]
   ];
-  const missing = required.filter(([bin]) => !hasBin(bin)).map(([, pkg]) => pkg);
-  if (!missing.length) {
-    say(C.g + "  OK: All Termux CLI packages already installed." + C.n);
-    return;
+
+  const missing = [];
+  const broken = [];
+  let hasAbiMismatch = false;
+  for (const [bin, pkg, probeArgs] of required) {
+    if (!checkBin(bin)) {
+      missing.push(pkg);
+      continue;
+    }
+    if (probeArgs) {
+      const probe = checkBinaryRunnable(bin, probeArgs, sp);
+      if (!probe.ok) {
+        broken.push({ bin, pkg, reason: probe.output });
+        if (probe.linkerBroken) hasAbiMismatch = true;
+      }
+    }
   }
-  say(C.y + "  Installing missing CLI packages: " + missing.join(", ") + "..." + C.n);
-  spawnSync("pkg", ["update", "-y"], { stdio: "ignore" });
-  for (const pkg of missing) {
-    spawnSync("pkg", ["install", "-y", pkg], { stdio: ttyFd !== null ? ["ignore", ttyFd, ttyFd] : "inherit" });
+
+  // Check if core packages (openssl, redis, termux-api) have outdated versions available
+  let upgradableCore = [];
+  try {
+    sp("pkg", ["update", "-y"], { stdio: "ignore", env: nonIntEnv, timeout: 60000 });
+    const up = sp("apt", ["list", "--upgradable"], { encoding: "utf8", env: nonIntEnv, timeout: 15000, stdio: ["ignore", "pipe", "ignore"] });
+    const upText = String((up && up.stdout) || "");
+    for (const corePkg of ["openssl", "redis", "termux-api", "curl"]) {
+      if (new RegExp("^" + corePkg + "/", "m").test(upText)) upgradableCore.push(corePkg);
+    }
+  } catch {}
+
+  if (!missing.length && !broken.length && !upgradableCore.length) {
+    const rVer = checkBinaryRunnable("redis-server", ["--version"], sp);
+    say(C.g + "  OK: All Termux CLI packages installed & up-to-date" + (rVer.ok && rVer.output ? (" (" + rVer.output.split(" ").slice(0, 3).join(" ") + ")") : "") + "." + C.n);
+    return { status: "ok", installed: [], upgraded: [], healedAbi: false };
   }
-  say(C.g + "  OK: Termux CLI packages ready." + C.n);
+
+  if (hasAbiMismatch) {
+    say(C.y + "  AUTO-HEAL: Detected shared-library/OpenSSL ABI mismatch (" + broken.map((b) => b.bin).join(", ") + ") — upgrading Termux packages automatically..." + C.n);
+    sp("pkg", ["upgrade", "-y", ...dpkgOpts], { stdio: outStdio, env: nonIntEnv, timeout: 240000 });
+  } else if (upgradableCore.length) {
+    say(C.c + "  AUTO-UPDATE: Upgrading older Termux packages: " + upgradableCore.join(", ") + "..." + C.n);
+    sp("pkg", ["upgrade", "-y", ...dpkgOpts], { stdio: outStdio, env: nonIntEnv, timeout: 240000 });
+  }
+
+  const toInstall = Array.from(new Set([...missing, ...broken.map((b) => b.pkg), ...upgradableCore]));
+  if (toInstall.length) {
+    say(C.y + "  Installing/syncing Termux packages: " + toInstall.join(", ") + "..." + C.n);
+    sp("pkg", ["install", "-y", ...dpkgOpts, ...toInstall], { stdio: outStdio, env: nonIntEnv, timeout: 240000 });
+  }
+
+  // Final verification of redis-server binary; reinstall openssl + redis if still broken
+  let finalRedis = checkBinaryRunnable("redis-server", ["--version"], sp);
+  if (!finalRedis.ok) {
+    say(C.y + "  AUTO-HEAL: Reinstalling openssl & redis to resolve linker mismatch..." + C.n);
+    sp("pkg", ["reinstall", "-y", ...dpkgOpts, "openssl", "redis"], { stdio: outStdio, env: nonIntEnv, timeout: 240000 });
+    finalRedis = checkBinaryRunnable("redis-server", ["--version"], sp);
+  }
+
+  if (finalRedis.ok) {
+    say(C.g + "  OK: Termux CLI packages & Redis verified (" + finalRedis.output.split(" ").slice(0, 3).join(" ") + ")." + C.n);
+  } else {
+    say(C.r + "  WARN: redis-server still failed verification: " + finalRedis.output + C.n);
+  }
+  return { status: finalRedis.ok ? "ok" : "warn", installed: missing, upgraded: upgradableCore, healedAbi: hasAbiMismatch };
 }
 
 async function ensureCompanionAppsAndPermissions() {
@@ -377,7 +478,7 @@ async function runFullSetup(opts) {
     }
 
     if (plat.isTermux) {
-      say("\n" + C.g + C.b + "=== REDRELAY v2.6 ANDROID TERMUX AUTO SETUP ===" + C.n);
+      say("\n" + C.g + C.b + "=== REDRELAY ANDROID TERMUX AUTO SETUP ===" + C.n);
       say(C.c + "  Mode: PHONE (Android Termux) | Central Hub: " + cfg.hubUrl + C.n + "\n");
 
       logStep(1, 6, "Verifying Official F-Droid Termux build...");
@@ -401,8 +502,16 @@ async function runFullSetup(opts) {
       logStep(6, 6, "Starting detached background supervisor & connecting WSS...");
       if (cfg.linked) {
         const pid = launchDetachedDaemon();
-        await sleep(2500);
-        say(C.g + "\n  RedRelay v2.6 Phone Node is LIVE & CONNECTED (PID: " + pid + ")!" + C.n);
+        let alive = false;
+        for (let i = 0; i < 6; i++) {
+          await sleep(1000);
+          if (isDaemonRunning()) { alive = true; if (i >= 2) break; }
+        }
+        if (alive) {
+          say(C.g + "\n  RedRelay Phone Node is LIVE & RUNNING (PID: " + (isDaemonRunning() || pid) + ")!" + C.n);
+        } else {
+          say(C.y + "\n  Supervisor launched (PID: " + pid + ") — check 'redrelay status' or 'redrelay logs' if still starting." + C.n);
+        }
         say(C.c + "  Dashboard : " + cfg.hubUrl + C.n);
         say(C.c + "  Commands  : redrelay status | stats | backup | doctor --net | stop\n" + C.n);
       } else if (pairResult.status !== "deferred" && pairResult.status !== "rejected") {
@@ -412,7 +521,7 @@ async function runFullSetup(opts) {
     }
 
     // ==================== PC MODE (WINDOWS / LINUX / MACOS) ====================
-    say("\n" + C.g + C.b + "=== REDRELAY v2.6 DESKTOP / SERVER PC AUTO SETUP ===" + C.n);
+    say("\n" + C.g + C.b + "=== REDRELAY DESKTOP / SERVER PC AUTO SETUP ===" + C.n);
     say(C.c + "  Mode: PC (" + plat.osLabel + ") | Central Hub: " + cfg.hubUrl + C.n + "\n");
 
     logStep(1, 4, "Detecting / configuring local Redis engine for " + plat.osLabel + "...");
@@ -429,8 +538,16 @@ async function runFullSetup(opts) {
     logStep(4, 4, "Starting detached background PC supervisor & connecting WSS...");
     if (cfg.linked && redisReady.ok) {
       const pid = launchDetachedDaemon();
-      await sleep(2500);
-      say(C.g + "\n  RedRelay v2.6 PC Node is LIVE & CONNECTED (PID: " + pid + ")!" + C.n);
+      let alive = false;
+      for (let i = 0; i < 6; i++) {
+        await sleep(1000);
+        if (isDaemonRunning()) { alive = true; if (i >= 2) break; }
+      }
+      if (alive) {
+        say(C.g + "\n  RedRelay PC Node is LIVE & RUNNING (PID: " + (isDaemonRunning() || pid) + ")!" + C.n);
+      } else {
+        say(C.y + "\n  Supervisor launched (PID: " + pid + ") — check 'redrelay status' or 'redrelay logs' if still starting." + C.n);
+      }
       say(C.c + "  Dashboard : " + cfg.hubUrl + C.n);
       say(C.c + "  Commands  : redrelay status | stats | logs | doctor --net | stop\n" + C.n);
     } else if (cfg.linked && !redisReady.ok) {
@@ -450,6 +567,9 @@ module.exports = {
   launchDetachedDaemon,
   setupTermuxBoot,
   verifyFdroidTermux,
+  installTermuxDeps,
+  openUrlInBrowser,
+  checkBinaryRunnable,
   ensureCompanionAppsAndPermissions,
   ensurePcRedisEngine
 };

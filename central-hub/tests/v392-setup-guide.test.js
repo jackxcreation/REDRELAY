@@ -31,7 +31,7 @@ test("v3.9.2: Illustrated Setup Guides cover Termux, Render, GitHub & PC/SDK wit
 test("v3.9.2 P0-3 & P1-4: Setup Guides render for 0-node users & GitHub workflow resyncs on agent package version change", () => {
   const coreJs = fs.readFileSync(path.join(PUBLIC_DIR, "redrelay-core.js"), "utf8");
   const loadTabStart = coreJs.indexOf("function loadTab(tab)");
-  const loadTabBody = coreJs.slice(loadTabStart, loadTabStart + 900);
+  const loadTabBody = coreJs.slice(loadTabStart, loadTabStart + 1500);
   const guidePos = loadTabBody.indexOf('tab === "guide"');
   const guardPos = loadTabBody.indexOf("if (!state.activeNodeId) return;");
   assert.ok(guidePos > 0 && guardPos > 0 && guidePos < guardPos, "Setup Guides must render BEFORE activeNodeId guard for 0-node users");

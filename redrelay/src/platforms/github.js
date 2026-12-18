@@ -77,6 +77,10 @@ function ensureGithubRedisBinary() {
     spawnSync("sudo", ["apt-get", "update", "-qq"], { stdio: "inherit", timeout: 90000 });
     const inst = spawnSync("sudo", ["apt-get", "install", "-y", "-qq", "redis-server"], { stdio: "inherit", timeout: 120000 });
     if (inst.status === 0) {
+      // Stop unauthenticated default systemd redis-server so only RedRelay's ACL-hardened Redis runs
+      spawnSync("sudo", ["systemctl", "stop", "redis-server"], { stdio: "ignore", timeout: 10000 });
+      spawnSync("sudo", ["systemctl", "disable", "redis-server"], { stdio: "ignore", timeout: 10000 });
+      spawnSync("sudo", ["service", "redis-server", "stop"], { stdio: "ignore", timeout: 10000 });
       const check = spawnSync("which", ["redis-server"], { encoding: "utf8", timeout: 2000 });
       if (check.status === 0 && check.stdout && check.stdout.trim()) return check.stdout.trim();
     }
@@ -351,6 +355,9 @@ async function runStart(opts) {
   uplink.handleHubMessage = async (msg) => {
     if (msg && msg.type === "control" && msg.action === "github_retire") {
       writeAudit("[GITHUB_RETIRE] Replacement runner is live — draining & exiting cleanly (exit 0).");
+      if (msg.reqId) {
+        uplink.sendJson({ type: "response", reqId: msg.reqId, ok: true, data: { retiring: true } });
+      }
       setTimeout(() => gracefulStop("HUB_BLUE_GREEN_RETIRE"), 600);
       return;
     }

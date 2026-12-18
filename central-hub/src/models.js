@@ -48,6 +48,8 @@ const UserSchema = new Schema({
       autoCleanupFailedRuns: false
     })
   },
+  profileMeta: { type: Schema.Types.Mixed, default: () => ({}) },
+  integrations: { type: Schema.Types.Mixed, default: () => ({}) },
   preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
 }, { timestamps: true });
 
@@ -155,6 +157,14 @@ const ApiTokenSchema = new Schema({
   keyPrefix: { type: String, default: "" },
   rateLimitPerMin: { type: Number, default: 3000 },
   usageCount: { type: Number, default: 0 },
+  paused: { type: Boolean, default: false },
+  expiresAt: { type: Date, default: null },
+  allowedIps: { type: [String], default: [] },
+  description: { type: String, default: "" },
+  tags: { type: [String], default: [] },
+  rotatedCount: { type: Number, default: 0 },
+  lastRotatedAt: { type: Date, default: null },
+  lastIp: { type: String, default: "" },
   revoked: { type: Boolean, default: false },
   revokedAt: { type: Date, default: null },
   lastUsedAt: { type: Date, default: null }
@@ -163,7 +173,7 @@ const ApiTokenSchema = new Schema({
 const SystemConfigSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   nodeId: { type: String, default: null, index: true },
-  scope: { type: String, enum: ["node_redis", "node_power", "node_privacy", "node_alerts", "node_fleet", "hub_account"], required: true },
+  scope: { type: String, enum: ["node_redis", "node_power", "node_privacy", "node_alerts", "node_fleet", "node_settings", "backup_policy", "cli_snippets", "browser_bookmarks", "token_presets", "node_ip_firewall", "overview_prefs", "profile_hub", "hub_account"], required: true },
   config: { type: Schema.Types.Mixed, default: {} },
   updatedBy: { type: String, default: "system" }
 }, { timestamps: true });

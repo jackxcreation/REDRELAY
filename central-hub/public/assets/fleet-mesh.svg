@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 190" fill="none">
+  <defs>
+    <linearGradient id="fmBg" x1="0" y1="0" x2="840" y2="190" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#081020"/>
+      <stop offset="50%" stop-color="#0d1226"/>
+      <stop offset="100%" stop-color="#140d1d"/>
+    </linearGradient>
+    <linearGradient id="fmL1" x1="210" y1="52" x2="328" y2="95" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="fmL2" x1="210" y1="138" x2="328" y2="95" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#ff405e"/>
+    </linearGradient>
+    <linearGradient id="fmR1" x1="512" y1="95" x2="630" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="fmR2" x1="512" y1="95" x2="630" y2="138" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff405e"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <filter id="fmGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="190" rx="16" fill="url(#fmBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 47H840M0 95H840M0 142H840M105 0V190M210 0V190M315 0V190M420 0V190M525 0V190M630 0V190M735 0V190"/>
+  </g>
+  <circle cx="420" cy="95" r="80" fill="#ff405e" opacity="0.12" filter="url(#fmGlow)"/>
+
+  <!-- Animated Mesh Lasers -->
+  <path d="M206 52 C264 52, 268 88, 326 88" stroke="url(#fmL1)" stroke-width="2.2" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M206 138 C264 138, 268 102, 326 102" stroke="url(#fmL2)" stroke-width="2.2" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.2s" repeatCount="indefinite"/>
+  </path>
+  <path d="M514 88 C572 88, 576 52, 634 52" stroke="url(#fmR1)" stroke-width="2.2" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M514 102 C572 102, 576 138, 634 138" stroke="url(#fmR2)" stroke-width="2.2" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1.3s" repeatCount="indefinite"/>
+  </path>
+
+  <circle r="3.8" fill="#10b981" filter="url(#fmGlow)"><animateMotion dur="1.5s" repeatCount="indefinite" path="M206 52 C264 52, 268 88, 326 88"/></circle>
+  <circle r="3.8" fill="#38bdf8" filter="url(#fmGlow)"><animateMotion dur="1.7s" repeatCount="indefinite" path="M206 138 C264 138, 268 102, 326 102"/></circle>
+  <circle r="3.8" fill="#38bdf8" filter="url(#fmGlow)"><animateMotion dur="1.5s" repeatCount="indefinite" path="M514 88 C572 88, 576 52, 634 52"/></circle>
+  <circle r="3.8" fill="#a78bfa" filter="url(#fmGlow)"><animateMotion dur="1.8s" repeatCount="indefinite" path="M514 102 C572 102, 576 138, 634 138"/></circle>
+
+  <!-- Node 1: Android Termux -->
+  <rect x="20" y="18" width="186" height="68" rx="13" fill="#0b1820" stroke="#10b981" stroke-opacity="0.6" stroke-width="1.4"/>
+  <text x="34" y="39" fill="#34d399" font-family="ui-monospace,monospace" font-size="8" font-weight="700">TERMUX · 5G EDGE</text>
+  <text x="34" y="59" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Android Phones</text>
+  <text x="34" y="75" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8">Thermal + Battery Guard</text>
+
+  <!-- Node 2: Desktop PC / VPS -->
+  <rect x="20" y="104" width="186" height="68" rx="13" fill="#0c1527" stroke="#38bdf8" stroke-opacity="0.58" stroke-width="1.4"/>
+  <text x="34" y="125" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8" font-weight="700">DESKTOP · LINUX</text>
+  <text x="34" y="145" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">PC / WSL / Docker</text>
+  <text x="34" y="161" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8">Silent Autostart Daemon</text>
+
+  <!-- Center: Multi-Tenant Fleet Orchestrator -->
+  <rect x="326" y="24" width="188" height="142" rx="16" fill="#170e1d" stroke="#ff405e" stroke-opacity="0.7" stroke-width="1.8"/>
+  <rect x="342" y="38" width="156" height="18" rx="5" fill="#ff405e" fill-opacity="0.2"/>
+  <text x="420" y="50" text-anchor="middle" fill="#fda4af" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">FLEET ORCHESTRATOR</text>
+  <text x="420" y="79" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="14" font-weight="800">RedRelay Hub</text>
+  <text x="420" y="99" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.4">Health Scoring · HA Route</text>
+  <text x="420" y="116" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">Parallel Ping &amp; BGSAVE</text>
+  <rect x="354" y="130" width="132" height="22" rx="6" fill="#10b981" fill-opacity="0.16"/>
+  <circle cx="368" cy="141" r="3" fill="#10b981"><animate attributeName="opacity" values="1;0.3;1" dur="1.5s" repeatCount="indefinite"/></circle>
+  <text x="378" y="144" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">ZERO-PORT WSS MESH</text>
+
+  <!-- Node 3: Render Cloud -->
+  <rect x="634" y="18" width="186" height="68" rx="13" fill="#0b1526" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.4"/>
+  <text x="648" y="39" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8" font-weight="700">CLOUD STANDBY</text>
+  <text x="648" y="59" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Render Containers</text>
+  <text x="648" y="75" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8">5m Ping-Pong Anti-Sleep</text>
+
+  <!-- Node 4: GitHub Actions Pool -->
+  <rect x="634" y="104" width="186" height="68" rx="13" fill="#131026" stroke="#a78bfa" stroke-opacity="0.6" stroke-width="1.4"/>
+  <text x="648" y="125" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8" font-weight="700">BLUE-GREEN HA</text>
+  <text x="648" y="145" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">GitHub Pool A / B</text>
+  <text x="648" y="161" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8">OpLog Zero-Loss Bridge</text>
+</svg>

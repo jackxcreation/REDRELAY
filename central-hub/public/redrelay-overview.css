@@ -1,0 +1,373 @@
+/* ============================================================================
+   REDRELAY FLAGSHIP OVERVIEW COMMAND CENTER (v5.2)
+   Home-Page Scroll-Reveal Choreography · Neon Scroll Laser · Animated Alerts
+   Beginner + Pro Mode · Live Mini Redis Sandbox · 8-Point Doctor · Strict CSP
+============================================================================ */
+
+/* Hide legacy stacked blocks once v5.2 Overview Studio mounts (legacy #opsChart/#memChart stay in DOM!) */
+#tab-overview.rr-ov-upgraded > #v5FlowHero,
+#tab-overview.rr-ov-upgraded > #v5OnboardCard,
+#tab-overview.rr-ov-upgraded > .kpi-strip,
+#tab-overview.rr-ov-upgraded > .grid,
+#tab-overview.rr-ov-upgraded > .card { display: none !important; }
+
+/* 1. HOME-PAGE NEON SCROLL PROGRESS LASER */
+.rr-ov-scroll-progress {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: 2.5px;
+  z-index: 260;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.04);
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+.rr-ov-scroll-progress.active { opacity: 1; }
+.rr-ov-scroll-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--brand, #ff405e), var(--cyan, #38bdf8), var(--green, #10b981), #a78bfa);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.72);
+  transition: width 70ms linear;
+}
+
+/* 2. HOME-PAGE SCROLL-REVEAL CHOREOGRAPHY (matches landing.html!) */
+[data-ov-reveal] {
+  opacity: 0;
+  will-change: transform, opacity;
+  transition:
+    opacity 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 660ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-ov-reveal="up"] { transform: translate3d(0, 28px, 0); }
+[data-ov-reveal="left"] { transform: translate3d(-26px, 0, 0); }
+[data-ov-reveal="right"] { transform: translate3d(26px, 0, 0); }
+[data-ov-reveal="scale"] { transform: translate3d(0, 18px, 0) scale(0.965); }
+[data-ov-reveal].is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+/* 3. ENHANCED GLOBAL ANIMATED ALERT TOASTS (Pop-In + Glow Drain + Radar Pulse) */
+#toastStack .toast {
+  position: relative;
+  overflow: hidden;
+  backdrop-filter: blur(22px) saturate(190%);
+  -webkit-backdrop-filter: blur(22px) saturate(190%);
+  animation: rrToastPop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  box-shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+#toastStack .toast.closing {
+  animation: rrToastOut 200ms ease forwards;
+}
+#toastStack .toast.critical {
+  border-color: rgba(239, 68, 68, 0.72) !important;
+  box-shadow: 0 0 28px -4px rgba(239, 68, 68, 0.55), 0 18px 44px -10px rgba(0, 0, 0, 0.78);
+  animation: rrToastPop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both, rrCritGlow 1.9s ease-in-out infinite 380ms;
+}
+#toastStack .toast.warning {
+  border-color: rgba(245, 158, 11, 0.58) !important;
+}
+#toastStack .toast .toast-ic {
+  animation: rrToastIconPop 420ms cubic-bezier(0.34, 1.56, 0.64, 1) 80ms both;
+}
+@keyframes rrToastPop {
+  0% { opacity: 0; transform: translate3d(44px, 8px, 0) scale(0.92); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes rrToastOut {
+  to { opacity: 0; transform: translate3d(40px, 0, 0) scale(0.94); }
+}
+@keyframes rrToastIconPop {
+  0% { transform: scale(0.5) rotate(-14deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes rrCritGlow {
+  0%, 100% { box-shadow: 0 0 20px -4px rgba(239, 68, 68, 0.45), 0 18px 42px -10px rgba(0, 0, 0, 0.78); }
+  50% { box-shadow: 0 0 36px 0px rgba(239, 68, 68, 0.78), 0 18px 42px -10px rgba(0, 0, 0, 0.78); }
+}
+
+/* 4. FLOATING SECTION JUMP PILLS */
+.rr-ov-jump-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 14px;
+  margin-bottom: 14px;
+  background: var(--glass-bg-inset, rgba(8, 12, 22, 0.6));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.11));
+}
+.rr-ov-jump-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.rr-ov-jpill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 680;
+  padding: 5px 10px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: all 160ms ease;
+}
+.rr-ov-jpill:hover,
+.rr-ov-jpill.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: var(--text);
+}
+
+/* Mode Switcher (Beginner | Hybrid | Pro) */
+.rr-ov-mode-seg {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(4, 7, 15, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.rr-ov-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+.rr-ov-mode-btn.active {
+  background: linear-gradient(135deg, rgba(255, 64, 94, 0.28), rgba(56, 189, 248, 0.25));
+  color: #fff;
+}
+
+/* 5. HERO EXECUTIVE BANNER */
+.rr-ov-hero {
+  position: relative;
+  border-radius: 22px;
+  padding: 22px 24px;
+  margin-bottom: 16px;
+  overflow: hidden;
+  background:
+    radial-gradient(560px circle at 6% 0%, rgba(255, 64, 94, 0.22), transparent 62%),
+    radial-gradient(520px circle at 94% 20%, rgba(56, 189, 248, 0.22), transparent 62%),
+    var(--glass-bg, rgba(15, 21, 35, 0.64));
+  backdrop-filter: blur(26px) saturate(195%);
+  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  border: 1px solid rgba(255, 64, 94, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 20px 50px -14px rgba(0, 0, 0, 0.72);
+}
+.rr-ov-hero::after {
+  content: "";
+  position: absolute;
+  top: 0; left: 26px; right: 26px;
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, rgba(255, 64, 94, 0.9), rgba(56, 189, 248, 0.9), rgba(16, 185, 129, 0.85), transparent);
+  pointer-events: none;
+}
+.rr-ov-hero h3 {
+  font-size: 22px;
+  font-weight: 880;
+  letter-spacing: -0.03em;
+  margin: 6px 0 3px;
+  color: var(--text);
+}
+.rr-ov-hero p { font-size: 13px; color: var(--muted); max-width: 620px; }
+
+/* Tactile Spring Buttons */
+#rrOvProRoot .btn {
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 200ms ease, border-color 180ms ease;
+}
+#rrOvProRoot .btn:hover:not(:disabled) {
+  transform: translate3d(0, -1.5px, 0);
+  box-shadow: 0 8px 24px -8px rgba(56, 189, 248, 0.48);
+}
+#rrOvProRoot .btn:active:not(:disabled) { transform: scale(0.95); }
+
+/* 6. ANIMATED LIVE ALERT TICKER STRIP (Inside Overview!) */
+.rr-ov-alert-strip {
+  position: relative;
+  border-radius: 16px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  overflow: hidden;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.13), rgba(56, 189, 248, 0.1));
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  transition: border-color 240ms ease, box-shadow 240ms ease;
+}
+.rr-ov-alert-strip.has-crit {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.18), rgba(245, 158, 11, 0.12));
+  border-color: rgba(239, 68, 68, 0.56);
+  animation: rrOvAlertShake 460ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+.rr-ov-alert-strip.has-warn {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(56, 189, 248, 0.1));
+  border-color: rgba(245, 158, 11, 0.48);
+}
+@keyframes rrOvAlertShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-4px, 0, 0); }
+  45% { transform: translate3d(4px, 0, 0); }
+  70% { transform: translate3d(-2px, 0, 0); }
+}
+.rr-ov-alert-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: rgba(5, 8, 16, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  margin-top: 8px;
+  animation: rrOvSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes rrOvSlideIn {
+  from { opacity: 0; transform: translate3d(-14px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+/* 7. 8-CELL EXECUTIVE KPI MATRIX */
+.rr-ov-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 11px;
+  margin-bottom: 16px;
+}
+.rr-ov-kpi {
+  padding: 14px 16px;
+  border-radius: 15px;
+  background: var(--glass-bg, rgba(16, 21, 33, 0.58));
+  backdrop-filter: blur(20px) saturate(185%);
+  -webkit-backdrop-filter: blur(20px) saturate(185%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.11));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 12px 28px -14px rgba(0, 0, 0, 0.56);
+  min-width: 0;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
+}
+.rr-ov-kpi:hover { transform: translate3d(0, -3px, 0); border-color: rgba(56, 189, 248, 0.42); }
+.rr-ov-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.rr-ov-kpi-val {
+  font-family: var(--mono);
+  font-size: 21px;
+  font-weight: 860;
+  margin-top: 6px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rr-ov-kpi-sub {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--cyan);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 8. INTERACTIVE ONBOARDING STEP GRID */
+.rr-ov-onb-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.rr-ov-onb-step {
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: rgba(6, 10, 19, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  transition: border-color 180ms ease, transform 180ms ease;
+}
+.rr-ov-onb-step:hover { transform: translate3d(0, -2px, 0); border-color: rgba(56, 189, 248, 0.36); }
+.rr-ov-onb-step.done {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.36);
+}
+
+/* 9. MINI REDIS SANDBOX & LAUNCHPAD TILES */
+.rr-ov-launchpad {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.rr-ov-tile {
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: 13px;
+  background: var(--glass-bg-inset, rgba(8, 12, 22, 0.58));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.1));
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 160ms ease, background-color 160ms ease;
+}
+.rr-ov-tile:hover {
+  transform: translate3d(0, -3px, 0);
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.11);
+}
+.rr-ov-tile strong { display: block; font-size: 12.5px; font-weight: 800; margin-top: 5px; }
+.rr-ov-tile span { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+.rr-ov-chart-box {
+  position: relative;
+  height: 188px;
+  width: 100%;
+  border-radius: 13px;
+  background: rgba(5, 8, 15, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  padding: 8px;
+}
+[data-theme="light"] .rr-ov-chart-box {
+  background: rgba(242, 246, 254, 0.92);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+.rr-ov-chart-box canvas { width: 100%; height: 100%; display: block; }
+
+.rr-ov-arch-box {
+  border-radius: 18px;
+  padding: 12px;
+  margin-bottom: 16px;
+  background: var(--glass-bg, rgba(16, 21, 33, 0.56));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
+}
+.rr-ov-arch-box img { width: 100%; height: auto; display: block; border-radius: 12px; }
+
+@media (max-width: 1280px) {
+  .rr-ov-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rr-ov-onb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rr-ov-launchpad { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .rr-ov-onb-grid, .rr-ov-launchpad { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .rr-ov-kpi-grid { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-ov-reveal], .rr-ov-alert-strip, .rr-ov-alert-item, #toastStack .toast, #rrOvProRoot .btn {
+    animation: none !important; transition: none !important; opacity: 1 !important; transform: none !important;
+  }
+}

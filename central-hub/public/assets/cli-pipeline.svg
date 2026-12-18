@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 165" fill="none">
+  <defs>
+    <linearGradient id="cpBg" x1="0" y1="0" x2="840" y2="165" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070e1d"/>
+      <stop offset="50%" stop-color="#0b1326"/>
+      <stop offset="100%" stop-color="#110e22"/>
+    </linearGradient>
+    <linearGradient id="cpBeam1" x1="214" y1="82" x2="322" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="cpBeam2" x1="518" y1="82" x2="626" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+    <filter id="cpGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="4.5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="840" height="165" rx="14" fill="url(#cpBg)"/>
+  <g opacity="0.08" stroke="#94a3b8" stroke-width="0.7">
+    <path d="M0 41H840M0 82H840M0 123H840M105 0V165M210 0V165M315 0V165M420 0V165M525 0V165M630 0V165M735 0V165"/>
+  </g>
+  <path d="M214 82 H322" stroke="url(#cpBeam1)" stroke-width="2.4" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/>
+  </path>
+  <path d="M518 82 H626" stroke="url(#cpBeam2)" stroke-width="2.4" stroke-dasharray="6 5">
+    <animate attributeName="stroke-dashoffset" from="22" to="0" dur="1s" repeatCount="indefinite"/>
+  </path>
+  <circle r="4" fill="#38bdf8" filter="url(#cpGlow)">
+    <animateMotion dur="1.4s" repeatCount="indefinite" path="M214 82 L322 82"/>
+  </circle>
+  <circle r="4" fill="#a78bfa" filter="url(#cpGlow)">
+    <animateMotion dur="1.5s" repeatCount="indefinite" path="M518 82 L626 82"/>
+  </circle>
+
+  <rect x="20" y="22" width="194" height="120" rx="13" fill="#0b1526" stroke="#38bdf8" stroke-opacity="0.58" stroke-width="1.4"/>
+  <rect x="32" y="34" width="96" height="16" rx="5" fill="#38bdf8" fill-opacity="0.18"/>
+  <text x="40" y="45" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">WEB CLI STUDIO</text>
+  <text x="32" y="70" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">Multi-Tab Terminal</text>
+  <text x="32" y="88" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.2">Safe Read-Only Guard</text>
+  <text x="32" y="104" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">70+ Fuzzy Autocomplete</text>
+  <text x="32" y="120" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="8">Cloud Macros &amp; Bench</text>
+
+  <rect x="322" y="16" width="196" height="132" rx="14" fill="#0c1922" stroke="#10b981" stroke-opacity="0.65" stroke-width="1.6"/>
+  <rect x="338" y="28" width="164" height="17" rx="5" fill="#10b981" fill-opacity="0.2"/>
+  <text x="420" y="39" text-anchor="middle" fill="#34d399" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">TLS WSS REVERSE PIPE</text>
+  <text x="420" y="67" text-anchor="middle" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13.5" font-weight="800">Zero-Port Relay</text>
+  <text x="420" y="86" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="8.2">4-Stage RTT Waterfall</text>
+  <text x="420" y="103" text-anchor="middle" fill="#cbd5e1" font-family="ui-monospace,monospace" font-size="8.2">Atomic MULTI / EXEC</text>
+  <rect x="352" y="114" width="136" height="22" rx="6" fill="#38bdf8" fill-opacity="0.16"/>
+  <text x="420" y="128" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">AUDIT TRAIL LOGGED</text>
+
+  <rect x="626" y="22" width="194" height="120" rx="13" fill="#131026" stroke="#a78bfa" stroke-opacity="0.58" stroke-width="1.4"/>
+  <rect x="638" y="34" width="110" height="16" rx="5" fill="#a78bfa" fill-opacity="0.2"/>
+  <text x="646" y="45" fill="#c4b5fd" font-family="ui-monospace,monospace" font-size="7.6" font-weight="700">EDGE REDIS 7 / 8</text>
+  <text x="638" y="70" fill="#f8fafc" font-family="Inter,system-ui,sans-serif" font-size="13" font-weight="800">ACL Sandboxed</text>
+  <text x="638" y="88" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="8.2">rr_runtime / rr_admin</text>
+  <text x="638" y="104" fill="#34d399" font-family="ui-monospace,monospace" font-size="8.2">32 Isolated DBs (0–31)</text>
+  <text x="638" y="120" fill="#fda4af" font-family="ui-monospace,monospace" font-size="8">Dangerous Cmds Blocked</text>
+</svg>

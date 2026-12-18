@@ -39,9 +39,27 @@ class RedRelayBatchBuilder {
   hget(k, f) { return this.call("HGET", k, f); }
   hset(k, f, v) { return this.call("HSET", k, f, v); }
   hincrby(k, f, n) { return this.call("HINCRBY", k, f, n); }
+  ttl(k) { return this.call("TTL", k); }
+  pttl(k) { return this.call("PTTL", k); }
+  persist(k) { return this.call("PERSIST", k); }
+  exists(...keys) { return this.call("EXISTS", ...keys); }
+  type(k) { return this.call("TYPE", k); }
+  mget(...keys) { return this.call("MGET", ...keys); }
+  hdel(k, ...fields) { return this.call("HDEL", k, ...fields); }
+  hgetall(k) { return this.call("HGETALL", k); }
+  hlen(k) { return this.call("HLEN", k); }
   lpush(k, ...vals) { return this.call("LPUSH", k, ...vals); }
   rpush(k, ...vals) { return this.call("RPUSH", k, ...vals); }
+  lrange(k, start, stop) { return this.call("LRANGE", k, start, stop); }
+  llen(k) { return this.call("LLEN", k); }
   sadd(k, ...members) { return this.call("SADD", k, ...members); }
+  srem(k, ...members) { return this.call("SREM", k, ...members); }
+  smembers(k) { return this.call("SMEMBERS", k); }
+  scard(k) { return this.call("SCARD", k); }
+  zadd(k, ...args) { return this.call("ZADD", k, ...args); }
+  zrange(k, start, stop, ...rest) { return this.call("ZRANGE", k, start, stop, ...rest); }
+  zrem(k, ...members) { return this.call("ZREM", k, ...members); }
+  zcard(k) { return this.call("ZCARD", k); }
 
   async exec() {
     await this.adapter._ensureConnected();
@@ -68,6 +86,11 @@ class RedRelayIORedis extends EventEmitter {
       this.client = new RedRelayClient(opts);
     }
     this._readyPromise = null;
+    if (typeof this.client.on === "function") {
+      this.client.on("notice", (n) => this.emit("notice", n));
+      this.client.on("revoked", (r) => this.emit("revoked", r));
+      this.client.on("disconnected", (d) => this.emit("disconnected", d));
+    }
   }
 
   async _ensureConnected() {

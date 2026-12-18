@@ -1,15 +1,31 @@
 "use strict";
 
-const { Alert } = require("./models");
-const { assertSafeWebhookUrl, signWebhookPayload } = require("./utils/crypto");
+const { Alert, User } = require("./models");
+const { assertSafeWebhookUrl, signWebhookPayload, decryptSecret } = require("./utils/crypto");
 
 const DEFAULT_ALERT_CONFIG = {
   latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85,
-  tempC: 44, batteryLowPct: 15, queueDepth: 64, webhookUrl: ""
+  tempC: 44, batteryLowPct: 15, queueDepth: 64, webhookUrl: "",
+  mutedUntil: null, autoResolveEnabled: true, presetName: "balanced"
+};
+
+const ALERT_PRESETS = {
+  balanced: { label: "Balanced Default", latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85, tempC: 44, batteryLowPct: 15, queueDepth: 64 },
+  strict: { label: "Strict Production", latencyP95Ms: 60, errorRatePct: 1.5, cpuPct: 75, memoryPct: 78, tempC: 41, batteryLowPct: 25, queueDepth: 32 },
+  battery_saver: { label: "Termux Battery Guard", latencyP95Ms: 180, errorRatePct: 5, cpuPct: 80, memoryPct: 82, tempC: 40, batteryLowPct: 25, queueDepth: 48 },
+  cloud_ha: { label: "Cloud HA (Render/GH)", latencyP95Ms: 90, errorRatePct: 2, cpuPct: 85, memoryPct: 80, tempC: 55, batteryLowPct: 10, queueDepth: 96 }
 };
 
 function mergeAlertConfig(raw) {
   const src = (raw && typeof raw === "object") ? raw : {};
+  let mutedUntil = null;
+  if (src.mutedUntil) {
+    const dt = new Date(src.mutedUntil);
+    if (Number.isFinite(dt.getTime()) && dt.getTime() > Date.now()) mutedUntil = dt.toISOString();
+  }
+  const presetName = typeof src.presetName === "string" && ["balanced", "strict", "battery_saver", "cloud_ha", "custom"].includes(src.presetName.trim())
+    ? src.presetName.trim()
+    : "balanced";
   return {
     latencyP95Ms: Math.max(10, Math.min(10000, Number(src.latencyP95Ms || DEFAULT_ALERT_CONFIG.latencyP95Ms))),
     errorRatePct: Math.max(0.5, Math.min(100, Number(src.errorRatePct || DEFAULT_ALERT_CONFIG.errorRatePct))),
@@ -18,7 +34,10 @@ function mergeAlertConfig(raw) {
     tempC: Math.max(30, Math.min(60, Number(src.tempC || DEFAULT_ALERT_CONFIG.tempC))),
     batteryLowPct: Math.max(5, Math.min(50, Number(src.batteryLowPct || DEFAULT_ALERT_CONFIG.batteryLowPct))),
     queueDepth: Math.max(5, Math.min(256, Number(src.queueDepth || DEFAULT_ALERT_CONFIG.queueDepth))),
-    webhookUrl: typeof src.webhookUrl === "string" ? src.webhookUrl.trim().slice(0, 300) : ""
+    webhookUrl: typeof src.webhookUrl === "string" ? src.webhookUrl.trim().slice(0, 300) : "",
+    mutedUntil,
+    autoResolveEnabled: src.autoResolveEnabled !== false,
+    presetName
   };
 }
 
@@ -106,6 +125,77 @@ async function dispatchWebhook(webhookUrl, alertObj) {
   } catch { return false; }
 }
 
+function shouldSendForEventFilter(events, alertObj) {
+  const ev = (events && typeof events === "object") ? events : {};
+  const code = String((alertObj && alertObj.code) || "").toUpperCase();
+  const sev = String((alertObj && alertObj.severity) || "warn").toLowerCase();
+  if (code === "NODE_OFFLINE") return ev.nodeOffline !== false;
+  if (code.startsWith("FAILOVER") || code.startsWith("FAILBACK")) return ev.failover !== false;
+  if (code.startsWith("BACKUP")) return Boolean(ev.backup);
+  if (code.startsWith("SECURITY") || code.startsWith("AUTH") || code.startsWith("TOKEN")) return ev.security !== false;
+  if (sev === "critical") return ev.critical !== false;
+  return ev.critical !== false;
+}
+
+async function dispatchUserIntegrations(ownerId, alertObj) {
+  if (!ownerId || !alertObj) return { telegram: false, webhook: false };
+  const out = { telegram: false, webhook: false };
+  try {
+    const userDoc = await User.findById(ownerId).select("username integrations").lean();
+    const integ = userDoc && userDoc.integrations;
+    if (!integ || typeof integ !== "object") return out;
+
+    const tg = integ.telegram;
+    if (tg && tg.connected && tg.enabled !== false && tg.botTokenEnc && tg.chatId && shouldSendForEventFilter(tg.events, alertObj)) {
+      const rawToken = decryptSecret(tg.botTokenEnc);
+      if (rawToken) {
+        const icon = alertObj.severity === "critical" ? "🚨" : alertObj.severity === "info" ? "ℹ️" : "⚠️";
+        const text =
+          icon + " RedRelay Hub Alert (" + String(alertObj.severity || "warn").toUpperCase() + ")\n" +
+          "Title: " + String(alertObj.title || alertObj.code || "Alert") + "\n" +
+          "Node: " + String(alertObj.nodeId || "fleet") + "\n" +
+          "Detail: " + String(alertObj.message || "") + "\n" +
+          "Time: " + new Date().toISOString();
+        try {
+          const resp = await fetch("https://api.telegram.org/bot" + encodeURIComponent(rawToken) + "/sendMessage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chat_id: tg.chatId, text }),
+            signal: AbortSignal.timeout(5000)
+          });
+          out.telegram = Boolean(resp && resp.ok);
+        } catch {}
+      }
+    }
+
+    const wh = integ.webhook;
+    if (wh && wh.connected && wh.enabled !== false && wh.urlEnc && shouldSendForEventFilter(wh.events, alertObj)) {
+      const rawUrl = decryptSecret(wh.urlEnc);
+      if (rawUrl) {
+        try {
+          const safeUrl = await assertSafeWebhookUrl(rawUrl);
+          const msgLine = "[" + String(alertObj.severity || "warn").toUpperCase() + "] " + String(alertObj.title || alertObj.code) + " (" + String(alertObj.nodeId || "fleet") + "): " + String(alertObj.message || "");
+          const payloadObj = wh.provider === "discord"
+            ? { content: msgLine }
+            : wh.provider === "slack"
+              ? { text: msgLine }
+              : { event: "redrelay_alert", nodeId: alertObj.nodeId, code: alertObj.code, severity: alertObj.severity, title: alertObj.title, message: alertObj.message, at: new Date().toISOString() };
+          const body = JSON.stringify(payloadObj);
+          const resp = await fetch(safeUrl, {
+            method: "POST",
+            redirect: "error",
+            headers: { "Content-Type": "application/json", "User-Agent": "RedRelay-Alert-Engine/3.0", "X-RedRelay-Signature": signWebhookPayload(body) },
+            body,
+            signal: AbortSignal.timeout(5000)
+          });
+          out.webhook = Boolean(resp && resp.ok);
+        } catch {}
+      }
+    }
+  } catch {}
+  return out;
+}
+
 // Throttle alert DB writes per (nodeId:code) to max 1 update per 60s to prevent Mongo write storms
 const alertWriteThrottle = new Map();
 
@@ -131,6 +221,7 @@ async function raiseOrUpdateAlert(ownerId, nodeId, alertSpec, webhookUrl, onBroa
     if (webhookUrl) {
       dispatchWebhook(webhookUrl, created).catch(() => {});
     }
+    dispatchUserIntegrations(ownerId, created).catch(() => {});
     if (typeof onBroadcast === "function") onBroadcast(created);
     return created;
   } catch { return null; }
@@ -151,4 +242,4 @@ async function autoResolveClearedAlerts(ownerId, nodeId, activeCodes) {
   } catch { return 0; }
 }
 
-module.exports = { DEFAULT_ALERT_CONFIG, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, dispatchWebhook };
+module.exports = { DEFAULT_ALERT_CONFIG, ALERT_PRESETS, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, dispatchWebhook, dispatchUserIntegrations, shouldSendForEventFilter };

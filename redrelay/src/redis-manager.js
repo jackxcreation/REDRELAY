@@ -112,6 +112,33 @@ class RedisManager {
     pool.clear();
   }
 
+  closeClients() {
+    this._resetPool(this.clients);
+    this._resetPool(this.adminClients);
+  }
+
+  async attachToRunningServer() {
+    this._ensureAclPasswords();
+    if (this.customClientFactory || this.customAdminClientFactory) return this.aclUserActive;
+    this.aclUserActive = true;
+    this._resetPool(this.adminClients);
+    try {
+      const adminConn = this.getAdminClient(0);
+      const who = await Promise.race([
+        adminConn.call("ACL", "WHOAMI"),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("acl whoami timeout")), 2500))
+      ]);
+      if (String(who || "") === "rr_admin") {
+        this._resetPool(this.clients);
+        return true;
+      }
+    } catch {}
+    this.aclUserActive = false;
+    this._resetPool(this.adminClients);
+    this._resetPool(this.clients);
+    return false;
+  }
+
   // v3.8 P0: Lockout-free Redis 6+ ACL provisioning:
   // 1. If Redis is already running with `rr_admin` (agent restart), authenticate directly as `rr_admin` first.
   // 2. Otherwise bootstrap `rr_admin` on the initial `default` connection, THEN switch to a fresh verified `rr_admin` connection (`ACL WHOAMI === "rr_admin"`).
@@ -468,12 +495,32 @@ class RedisManager {
       const plat = detectPlatform();
       if (plat.isTermux) {
         try {
-          spawnSync("pkg", ["install", "-y", "redis"], { stdio: "inherit", timeout: 120000 });
+          const nonIntEnv = { ...process.env, DEBIAN_FRONTEND: "noninteractive" };
+          spawnSync("pkg", ["update", "-y"], { stdio: "ignore", env: nonIntEnv, timeout: 60000 });
+          spawnSync("pkg", ["install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "openssl", "redis"], { stdio: "inherit", env: nonIntEnv, timeout: 180000 });
           const retried = this.resolveBackend();
           if (retried && retried.type !== "missing") {
             backend.type = retried.type;
             backend.binary = retried.binary;
             this.activeBackend = retried.type;
+          }
+        } catch {}
+      }
+    }
+
+    // Auto-heal Termux OpenSSL/Redis shared-library ABI mismatch (e.g. libssl.so.4 not found) before spawning!
+    if (backend.type === "native") {
+      const plat = detectPlatform();
+      if (plat.isTermux) {
+        try {
+          const probe = spawnSync(backend.binary || "redis-server", ["--version"], { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "pipe"] });
+          const out = String((probe && probe.stdout) || "") + "\n" + String((probe && probe.stderr) || "");
+          if (!probe || probe.status !== 0 || /CANNOT LINK EXECUTABLE|libssl\.so|libcrypto\.so/i.test(out)) {
+            writeAudit("[REDIS_AUTO_HEAL] Detected Termux Redis/OpenSSL mismatch — upgrading openssl & redis...");
+            const nonIntEnv = { ...process.env, DEBIAN_FRONTEND: "noninteractive" };
+            spawnSync("pkg", ["update", "-y"], { stdio: "ignore", env: nonIntEnv, timeout: 60000 });
+            spawnSync("pkg", ["upgrade", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"], { stdio: "ignore", env: nonIntEnv, timeout: 180000 });
+            spawnSync("pkg", ["install", "-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "openssl", "redis"], { stdio: "ignore", env: nonIntEnv, timeout: 180000 });
           }
         } catch {}
       }
@@ -646,7 +693,9 @@ class RedisManager {
         if (isWrite) this.assertWriteEpochAllowed(o, cmdUpper);
         const tRed0 = performance.now();
         queueWaitMs = Number((tRed0 - tAgent0).toFixed(2));
-        const val = await this.getClient(dbNum).call(cmdUpper, ...args);
+        const useCliDiagAdmin = Boolean(isConsoleCli) && (cmdUpper === "LASTSAVE" || (cmdUpper === "SLOWLOG" && ["GET", "LEN"].includes(String(args[0] || "").toUpperCase())));
+        const execClient = useCliDiagAdmin ? this.getAdminClient(dbNum) : this.getClient(dbNum);
+        const val = await execClient.call(cmdUpper, ...args);
         redisMs = Number((performance.now() - tRed0).toFixed(2));
         return val;
       }, { isWrite, signal: o.signal, deadlineMs: o.deadlineMs, onState: o.onState });
@@ -838,7 +887,7 @@ class RedisManager {
       }
       // v3.7 P0: Internal privileged ops (`db_import`, `bridge_replay_op`, `config_set`, `bgsave`, `slowlog_reset`, `overview`)
       // execute via the dedicated `rr_admin` ACL connection — ZERO global temporary unfencing!
-      const privilegedOps = new Set(["overview", "db_import", "bridge_replay_op", "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"]);
+      const privilegedOps = new Set(["overview", "db_flush", "db_import", "bridge_replay_op", "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"]);
       const r = privilegedOps.has(op) ? this.getAdminClient(db) : this.getClient(db);
       if (op === "overview") return this.getRedisSummary();
       if (op === "backup_list") return this.backupMgr.getStatus();

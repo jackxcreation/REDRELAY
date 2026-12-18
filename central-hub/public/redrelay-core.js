@@ -54,7 +54,8 @@ const TITLES = {
   cli: "Interactive Web CLI & Batch",
   logs: "Live Audit Stream (SSE)",
   settings: "Settings, Privacy & Security",
-  guide: "Setup & Architecture Guides"
+  guide: "Setup & Architecture Guides",
+  profile: "Operator Profile & Connected Accounts"
 };
 
 function esc(s) {
@@ -384,7 +385,7 @@ async function loadNodes(preferredId) {
 
     if (!state.nodes.length) {
       sel.innerHTML = '<option value="">No phones linked</option>';
-      $("emptyBanner").classList.toggle("hidden", state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render");
+      $("emptyBanner").classList.toggle("hidden", state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile");
       state.activeNodeId = null;
       populateDbSelects({});
       renderTopbarAndViews();
@@ -446,6 +447,7 @@ function startSse() {
             pushChartSample(d.nodeId, d.redis);
           }
           if (d.nodeId === state.activeNodeId) renderTopbarAndViews();
+          if (typeof window.onRedRelayLiveSync === "function") window.onRedRelayLiveSync("telemetry", d);
           if (state.tab === "devices") renderDevicesGrid();
         }
       } catch {}
@@ -458,8 +460,12 @@ function startSse() {
           node.online = d.status === "online";
           const opt = $("nodeSelect").querySelector('option[value="' + d.nodeId + '"]');
           if (opt) opt.textContent = (node.online ? "● " : "○ ") + node.nodeName;
+          if (typeof window.syncAllCustomSelects === "function") window.syncAllCustomSelects();
           if (d.nodeId === state.activeNodeId) renderTopbarAndViews();
+          if (typeof window.onRedRelayLiveSync === "function") window.onRedRelayLiveSync("node_status", d);
           if (state.tab === "devices") renderDevicesGrid();
+          else if (state.tab === "overview") refreshOverviewLive();
+          else if (state.tab === "perf") loadPerfCenter();
         }
       } catch {}
     });
@@ -484,6 +490,7 @@ function startSse() {
           toast(a.message || a.title, a.severity === "critical"
             ? { type: "critical", title: a.title, duration: 0, action: { label: "Open Alerts", onClick: () => switchTab("alerts") } }
             : { type: "warning", title: a.title, duration: 5500 });
+          if (typeof window.onOverviewLiveAlert === "function") window.onOverviewLiveAlert(a);
         }
       } catch {}
     });
@@ -501,6 +508,7 @@ function startSse() {
           state.logLines.unshift(d.line);
           if (state.logLines.length > 350) state.logLines.pop();
           if (state.tab === "logs") renderLogs();
+          if (typeof window.onRedRelayAuditLine === "function") window.onRedRelayAuditLine(d.line, d.nodeId);
         }
       } catch {}
     });
@@ -579,7 +587,7 @@ function switchTab(tab) {
   $("pageTitle").textContent = TITLES[tab] || "Console";
   Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
   if ($("emptyBanner")) {
-    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "guide" || tab === "github" || tab === "settings" || tab === "render");
+    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile");
   }
   $("sidebar").classList.remove("open");
   loadTab(tab);
@@ -589,9 +597,13 @@ function loadTab(tab) {
   renderTopbarAndViews();
   // Tabs that work even before linking a first device (0-node onboarding!)
   if (tab === "guide" && typeof window.renderSetupGuidesTab === "function") { window.renderSetupGuidesTab(); return; }
+  if (tab === "profile" && typeof window.loadProfileHubTab === "function") { window.loadProfileHubTab(); return; }
   if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") { window.loadGithubWorkflowsTab(); return; }
   if (tab === "render" && typeof window.loadRenderCloudTab === "function") { window.loadRenderCloudTab(); return; }
+  if (tab === "logs") { loadLogs(); return; }
   if (tab === "settings" && !state.activeNodeId) { loadSettings(); return; }
+  if (tab === "overview" && !state.activeNodeId) { refreshOverviewLive(); return; }
+  if (tab === "devices" && !state.activeNodeId) { renderDevicesGrid(); return; }
   if (!state.activeNodeId) return;
   if (tab === "overview") refreshOverviewLive();
   else if (tab === "perf") loadPerfCenter();
@@ -601,6 +613,7 @@ function loadTab(tab) {
   else if (tab === "devices") renderDevicesGrid();
   else if (tab === "dbs") loadDbsAndTokens();
   else if (tab === "browser") loadKeys(false);
+  else if (tab === "cli" && typeof window.loadCliStudioTab === "function") window.loadCliStudioTab();
   else if (tab === "logs") loadLogs();
   else if (tab === "settings") loadSettings();
 }

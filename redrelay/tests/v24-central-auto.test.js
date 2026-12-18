@@ -6,7 +6,7 @@ const { DEFAULT_HUB_URL, AGENT_VERSION } = require("../src/config");
 const { shouldAutoRunSetup } = require("../scripts/postinstall");
 
 test("v2.6: Unified Central Hub default URL is https://redrelay.onrender.com", () => {
-  assert.equal(AGENT_VERSION, "3.0.0");
+  assert.equal(AGENT_VERSION, require("../package.json").version);
   if (!process.env.REDRELAY_HUB_URL) {
     assert.equal(DEFAULT_HUB_URL, "https://redrelay.onrender.com");
   }

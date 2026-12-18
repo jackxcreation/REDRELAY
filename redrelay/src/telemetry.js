@@ -357,11 +357,22 @@ function readThermalZones(force) {
   return cache.thermal.data;
 }
 
+function computeEffectiveThermalC(batteryC, cpuC) {
+  const bat = typeof batteryC === "number" && !isNaN(batteryC) ? batteryC : null;
+  const cpu = typeof cpuC === "number" && !isNaN(cpuC) ? cpuC : null;
+  // Modern Android SoC/CPU sensors sit at 48-60C under normal 5G load while battery stays cool (30-36C).
+  // Use battery temp for mobile thermal safety (44-46C), escalating on CPU only when genuinely critical (>= 75C).
+  if (cpu !== null && cpu >= 75) {
+    return bat !== null ? Math.max(bat, cpu) : cpu;
+  }
+  if (bat !== null) return bat;
+  return null;
+}
+
 async function getThermalSnapshot(force) {
   const battery = await getBatteryOnly(force);
   const tz = readThermalZones(force);
-  const candidates = [battery.tempC, tz.cpuC].filter((v) => typeof v === "number" && !isNaN(v));
-  const highestReliableC = candidates.length ? Math.max.apply(null, candidates) : null;
+  const highestReliableC = computeEffectiveThermalC(battery.tempC, tz.cpuC);
   return {
     battery,
     temperature: {
@@ -620,4 +631,4 @@ async function collectTelemetry(opts) {
   try { return await task; } finally { if (inFlightCollection === task) inFlightCollection = null; }
 }
 
-module.exports = { collectTelemetry, recordAgentTraffic, persistUsage, getThermalSnapshot };
+module.exports = { collectTelemetry, recordAgentTraffic, persistUsage, getThermalSnapshot, computeEffectiveThermalC };

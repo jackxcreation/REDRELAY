@@ -397,6 +397,42 @@ function untrackClientSocket(ws) {
   if (connId) clientSocketsByConnId.delete(connId);
 }
 
+const nodeIpFirewallRules = new Map(); // nodeId -> { blocklist: [], allowlist: [], strictAllowlist: false }
+
+function setNodeIpFirewall(nodeId, rules) {
+  if (!nodeId) return;
+  const r = (rules && typeof rules === "object") ? rules : {};
+  nodeIpFirewallRules.set(String(nodeId), {
+    blocklist: Array.isArray(r.blocklist) ? r.blocklist.slice(0, 50) : [],
+    allowlist: Array.isArray(r.allowlist) ? r.allowlist.slice(0, 50) : [],
+    strictAllowlist: Boolean(r.strictAllowlist)
+  });
+}
+
+function getNodeIpFirewall(nodeId) {
+  return nodeIpFirewallRules.get(String(nodeId)) || { blocklist: [], allowlist: [], strictAllowlist: false };
+}
+
+function evaluateNodeIpFirewall(nodeId, clientIp) {
+  const fw = nodeIpFirewallRules.get(String(nodeId));
+  if (!fw) return { allowed: true, reason: "open" };
+  if (fw.blocklist.length && isIpAllowedForToken(clientIp, fw.blocklist)) {
+    return { allowed: false, reason: "IP matched node blocklist" };
+  }
+  if (fw.strictAllowlist && fw.allowlist.length && !isIpAllowedForToken(clientIp, fw.allowlist)) {
+    return { allowed: false, reason: "IP not in strict node allowlist" };
+  }
+  return { allowed: true, reason: fw.allowlist.length && isIpAllowedForToken(clientIp, fw.allowlist) ? "allowlisted" : "open" };
+}
+
+function classifyClientIp(rawIp) {
+  const ip = normalizeIpStr(rawIp);
+  if (!ip) return "unknown";
+  if (ip === "127.0.0.1" || ip === "::1") return "loopback";
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|fc|fd)/.test(ip)) return "private";
+  return "public";
+}
+
 function listClientConnections(nodeId, ownerId) {
   const effTarget = resolveEffectiveNodeId(nodeId, ownerId);
   const targetNodeIds = new Set([nodeId, effTarget]);
@@ -426,7 +462,20 @@ function listClientConnections(nodeId, ownerId) {
         ip: m.ip, connectedAt: m.connectedAt, uptimeSec: Math.floor((Date.now() - m.connectedAtMs) / 1000),
         lastActivityAt: m.lastActivityAt, reqCount: m.reqCount || 0, getCount: m.getCount || 0, setCount: m.setCount || 0,
         errorCount: m.errorCount || 0, errorRatePct: m.reqCount ? Number(((m.errorCount / m.reqCount) * 100).toFixed(2)) : 0,
-        p95Ms: lat ? lat.p95 : null, inFlight: m.inFlight || 0
+        p50Ms: lat ? lat.p50 : null,
+        p95Ms: lat ? lat.p95 : null,
+        inFlight: m.inFlight || 0,
+        ipClass: classifyClientIp(m.ip),
+        wsPingMs: m.lastWsPingMs != null ? m.lastWsPingMs : null,
+        avgWsPingMs: (Array.isArray(m.pingHistory) && m.pingHistory.length)
+          ? Number((m.pingHistory.reduce((a, x) => a + x.ms, 0) / m.pingHistory.length).toFixed(1))
+          : null,
+        pingCount: m.pingCount || 0,
+        lastPingAt: m.lastPingAt || null,
+        pingHistory: Array.isArray(m.pingHistory) ? m.pingHistory.slice(0, 12) : [],
+        bytesIn: m.bytesIn || 0,
+        bytesOut: m.bytesOut || 0,
+        lastCmd: m.lastCmd || ""
       });
     }
   }
@@ -443,6 +492,82 @@ function disconnectClientConnection(connId, ownerId, reason) {
   } catch {}
   untrackClientSocket(ws);
   return true;
+}
+
+function disconnectMatchingClientConnections(nodeId, ownerId, filterFn, reason) {
+  const set = clientSocketsByNodeId.get(nodeId);
+  if (!set || !set.size) return 0;
+  let closed = 0;
+  for (const ws of Array.from(set)) {
+    const m = ws.tokenMeta;
+    if (!m || String(m.ownerId) !== String(ownerId)) continue;
+    if (typeof filterFn === "function" && !filterFn(m)) continue;
+    try {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_disconnected", reason: reason || "Disconnected by firewall/admin" }));
+      ws.close(4408, reason || "Disconnected by admin");
+      closed++;
+    } catch {}
+    untrackClientSocket(ws);
+  }
+  return closed;
+}
+
+function pingClientConnection(connId, ownerId, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const ws = clientSocketsByConnId.get(connId);
+    if (!ws || !ws.tokenMeta || String(ws.tokenMeta.ownerId) !== String(ownerId)) {
+      return reject(Object.assign(new Error("Connected app session not found"), { statusCode: 404 }));
+    }
+    if (ws.readyState !== 1) {
+      return reject(Object.assign(new Error("Client WebSocket is not open"), { statusCode: 409 }));
+    }
+    const meta = ws.tokenMeta;
+    const t0 = performance.now();
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      try { ws.removeListener("pong", onPong); } catch {}
+      reject(Object.assign(new Error("Client WS pong timeout"), { statusCode: 504 }));
+    }, Math.max(500, Math.min(5000, Number(timeoutMs || 3000))));
+
+    const onPong = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const ms = Number((performance.now() - t0).toFixed(2));
+      const ts = new Date().toISOString();
+      meta.lastWsPingMs = ms;
+      meta.lastPingAt = ts;
+      meta.pingCount = (meta.pingCount || 0) + 1;
+      if (!Array.isArray(meta.pingHistory)) meta.pingHistory = [];
+      meta.pingHistory.unshift({ ts, ms });
+      if (meta.pingHistory.length > 16) meta.pingHistory.length = 16;
+      resolve({ connId, app: meta.app, ip: meta.ip, ms, pingCount: meta.pingCount, ts });
+    };
+
+    try {
+      ws.once("pong", onPong);
+      ws.ping(Buffer.from("rr"));
+    } catch (err) {
+      clearTimeout(timer);
+      try { ws.removeListener("pong", onPong); } catch {}
+      reject(err);
+    }
+  });
+}
+
+function broadcastNoticeToNodeClients(nodeId, ownerId, message) {
+  const set = clientSocketsByNodeId.get(nodeId);
+  if (!set || !set.size) return 0;
+  let sent = 0;
+  const payload = JSON.stringify({ type: "hub_notice", nodeId, message: String(message || "").slice(0, 240), ts: new Date().toISOString() });
+  for (const ws of set) {
+    const m = ws.tokenMeta;
+    if (!m || String(m.ownerId) !== String(ownerId) || ws.readyState !== 1) continue;
+    try { ws.send(payload); sent++; } catch {}
+  }
+  return sent;
 }
 
 function revokeTokenSessions(tokenHash, reason, closeCode) {
@@ -490,17 +615,62 @@ function noteTokenUsageInMemory(tokenHash) {
 // ============================================================================
 // Refresh-Ahead Non-Blocking Auth Cache (Zero Per-Refresh Mongo Write Storms!)
 // ============================================================================
+function normalizeIpStr(rawIp) {
+  let s = String(rawIp || "").trim().toLowerCase();
+  if (s.startsWith("::ffff:")) s = s.slice(7);
+  return s;
+}
+
+function ipv4ToInt(ip) {
+  const parts = String(ip || "").split(".");
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 255) return null;
+    num = (num * 256) + n;
+  }
+  return num >>> 0;
+}
+
+function isIpAllowedForToken(clientIp, allowedIps) {
+  if (!Array.isArray(allowedIps) || !allowedIps.length) return true;
+  const clean = normalizeIpStr(clientIp);
+  if (!clean) return false;
+  const clientV4 = ipv4ToInt(clean);
+  for (const rawRule of allowedIps) {
+    const rule = normalizeIpStr(rawRule);
+    if (!rule) continue;
+    if (rule === "*" || rule === clean) return true;
+    if (rule.includes("/") && clientV4 !== null) {
+      const [netStr, bitsStr] = rule.split("/");
+      const netV4 = ipv4ToInt(netStr);
+      const bits = Number(bitsStr);
+      if (netV4 !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
+        const mask = bits === 0 ? 0 : ((0xffffffff << (32 - bits)) >>> 0);
+        if (((clientV4 & mask) >>> 0) === ((netV4 & mask) >>> 0)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function fetchPrincipalFromDb(candidateHashes) {
   const hashes = Array.isArray(candidateHashes) ? candidateHashes : [candidateHashes];
   const tokDoc = await ApiToken.findOne({ tokenHash: { $in: hashes }, revoked: false }).lean();
   if (tokDoc) {
+    if (tokDoc.paused) return null;
+    if (tokDoc.expiresAt && new Date(tokDoc.expiresAt).getTime() <= Date.now()) return null;
     return {
-      isAdmin: false, cacheKey: tokDoc.tokenHash, tokenPrefix: tokDoc.tokenPrefix,
+      isAdmin: false, cacheKey: tokDoc.tokenHash, tokenId: String(tokDoc._id), tokenPrefix: tokDoc.tokenPrefix,
       ownerId: String(tokDoc.ownerId), nodeId: tokDoc.nodeId,
       migratedFromNodeIds: Array.isArray(tokDoc.migratedFromNodeIds) ? tokDoc.migratedFromNodeIds : [],
       name: tokDoc.name, role: tokDoc.role,
       keyPrefix: tokDoc.keyPrefix || "", rateLimitPerMin: tokDoc.rateLimitPerMin || DEFAULT_TOKEN_RATE_PER_MIN,
-      allowedDbs: Array.isArray(tokDoc.allowedDbs) ? tokDoc.allowedDbs : [0]
+      allowedDbs: Array.isArray(tokDoc.allowedDbs) ? tokDoc.allowedDbs : [0],
+      allowedIps: Array.isArray(tokDoc.allowedIps) ? tokDoc.allowedIps : [],
+      expiresAtMs: tokDoc.expiresAt ? new Date(tokDoc.expiresAt).getTime() : null
     };
   }
   const nodeDoc = await Node.findOne({ masterPasswordHash: { $in: hashes }, revoked: false }).lean();
@@ -523,6 +693,10 @@ async function resolveGatewayBearer(rawToken) {
   for (const h of candidates) {
     const c = authCache.get(h);
     if (c && now < c.expiresAt) {
+      if (c.principal.expiresAtMs && now >= c.principal.expiresAtMs) {
+        authCache.delete(h);
+        continue;
+      }
       if (!c.principal.isAdmin) noteTokenUsageInMemory(c.principal.cacheKey);
       if (!c.refreshing && now >= c.refreshAt) {
         c.refreshing = true;
@@ -1207,6 +1381,15 @@ function attachWebSockets(httpServer) {
         if (!principal && rawToken) principal = await resolveGatewayBearer(rawToken);
         if (socketClosed || socket.destroyed) return;
         if (!principal) { recordGatewayAuthFail(ip); return safeFail("401 Unauthorized"); }
+        const fwRes = evaluateNodeIpFirewall(explicitNodeId || principal.nodeId, ip);
+        if (!fwRes.allowed) {
+          recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_FIREWALL_BLOCKED", message: "WS rejected by IP Firewall (" + fwRes.reason + ") for IP " + ip, path: urlObj.pathname, method: "WS", ip });
+          return safeFail("403 Forbidden");
+        }
+        if (!principal.isAdmin && !isIpAllowedForToken(ip, principal.allowedIps)) {
+          recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_IP_FORBIDDEN", message: "WS rejected: IP " + ip + " not in allowlist for token '" + principal.name + "'", path: urlObj.pathname, method: "WS", ip });
+          return safeFail("403 Forbidden");
+        }
         if (explicitNodeId && !isExplicitNodeAuthorizedForPrincipal(explicitNodeId, principal)) {
           recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, source: "ws", statusCode: 403, code: "WS_NODE_MISMATCH", message: "WS rejected: token belongs to " + principal.nodeId + " but client requested " + explicitNodeId, path: urlObj.pathname, method: "WS", ip });
           return safeFail("403 Forbidden");
@@ -1227,7 +1410,8 @@ function attachWebSockets(httpServer) {
             app: String(urlObj.searchParams.get("app") || principal.name).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "ws",
             sdkVersion: String(urlObj.searchParams.get("sdk") || req.headers["x-redrelay-sdk"] || "custom").slice(0, 24),
             ip, connectedAt: new Date(nowMs).toISOString(), connectedAtMs: nowMs, lastActivityAt: new Date(nowMs).toISOString(),
-            reqCount: 0, getCount: 0, setCount: 0, errorCount: 0, recentRtts: [], inFlight: 0, pendingAgentReqIds: new Set()
+            reqCount: 0, getCount: 0, setCount: 0, errorCount: 0, recentRtts: [], inFlight: 0, pendingAgentReqIds: new Set(),
+            lastWsPingMs: null, pingCount: 0, lastPingAt: null, pingHistory: [], bytesIn: 0, bytesOut: 0, lastCmd: ""
           };
           trackClientSocket(ws, principal.cacheKey, principal.nodeId);
           clientWss.emit("connection", ws, req);
@@ -1414,10 +1598,26 @@ function attachWebSockets(httpServer) {
     try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
     const meta = ws.tokenMeta;
     ws.on("message", async (raw) => {
-      let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return ws.send(JSON.stringify({ id: null, ok: false, error: "Invalid JSON" })); }
-      const { id, correlationId, idempotencyKey, consistency, type, cmd, pipeline, atomic, timeoutMs } = msg || {};
+      const rawStr = raw.toString("utf8");
+      meta.bytesIn = (meta.bytesIn || 0) + Buffer.byteLength(rawStr, "utf8");
+      let msg; try { msg = JSON.parse(rawStr); } catch { return ws.send(JSON.stringify({ id: null, ok: false, error: "Invalid JSON" })); }
+      const { id, correlationId, idempotencyKey, consistency, type, cmd, pipeline, atomic, timeoutMs, clientTs } = msg || {};
       meta.lastActivityAt = new Date().toISOString();
-      if (type === "ping") return ws.send(JSON.stringify({ id, ok: true, type: "pong", serverTs: Date.now() }));
+      if (type === "ping") {
+        const nowTs = Date.now();
+        meta.pingCount = (meta.pingCount || 0) + 1;
+        meta.lastPingAt = new Date(nowTs).toISOString();
+        if (Number.isFinite(Number(clientTs)) && nowTs >= Number(clientTs) && (nowTs - Number(clientTs)) < 15000) {
+          const oneWayMs = Number(Math.max(0.2, nowTs - Number(clientTs)).toFixed(1));
+          meta.lastWsPingMs = oneWayMs;
+          if (!Array.isArray(meta.pingHistory)) meta.pingHistory = [];
+          meta.pingHistory.unshift({ ts: meta.lastPingAt, ms: oneWayMs });
+          if (meta.pingHistory.length > 16) meta.pingHistory.length = 16;
+        }
+        const pongFrame = JSON.stringify({ id, ok: true, type: "pong", serverTs: nowTs, receivedPingMs: meta.lastWsPingMs });
+        meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(pongFrame, "utf8");
+        return ws.send(pongFrame);
+      }
       if (type === "cancel_req" && id) {
         if (meta.clientToAgentReqId && meta.clientToAgentReqId.has(String(id))) {
           const agReqId = meta.clientToAgentReqId.get(String(id));
@@ -1461,6 +1661,7 @@ function attachWebSockets(httpServer) {
 
         if (Array.isArray(cmd) && cmd.length) {
           const cu = String(cmd[0]).toUpperCase();
+          meta.lastCmd = cu;
           if (cu === "GET" || cu === "MGET") meta.getCount++; else if (cu === "SET" || cu === "MSET" || cu === "SETEX") meta.setCount++;
           if (!checkKeyPrefixScope(meta.principal, cmd)) throw Object.assign(new Error("Command violates token keyPrefix policy or invalid args"), { statusCode: 403 });
           const rng = checkCommandRangeSafety(cmd); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
@@ -1474,7 +1675,11 @@ function attachWebSockets(httpServer) {
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
-          if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId: out.correlationId, ok: true, result: out.result, cached: Boolean(out.cached), idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings }));
+          if (ws.readyState === 1) {
+            const respStr = JSON.stringify({ id, correlationId: out.correlationId, ok: true, result: out.result, cached: Boolean(out.cached), idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings });
+            meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
+            ws.send(respStr);
+          }
           return;
         }
         meta.errorCount++;
@@ -1550,8 +1755,8 @@ function attachWebSockets(httpServer) {
 
 module.exports = {
   activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
-  listClientConnections, disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
-  resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, checkCommandRangeSafety,
+  listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
+  resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety,
   areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
   recordNodeMetric, getLatencyStats, resetMetricsForTest, renderPrometheusMetrics,

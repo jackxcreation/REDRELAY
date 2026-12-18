@@ -4,6 +4,7 @@ const { Node, DatabaseRecord, ApiToken, NodeSnapshot, NodeSnapshotChunk, NodeSna
 const { primaryHubLease } = require("./hub-lease");
 const { encryptSecret, decryptSecret, sha256, randomHex } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
+const { dispatchUserIntegrations } = require("./alerts");
 const {
   activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache, getActiveNodeForOwner,
   hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId,
@@ -753,6 +754,7 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     });
 
     broadcastToOwner(ownerId, "failover_event", summary);
+    dispatchUserIntegrations(ownerId, { nodeId: logicalNodeId, code: "FAILOVER_ACTIVATED", severity: "critical", title: migrateTokensPermanently ? "Device Migrated" : "HA Failover Activated", message: primary.nodeName + " -> " + targetDoc.nodeName + " (" + restoreRes.keysRestored + " keys verified)" }).catch(() => {});
     return summary;
   } finally {
     stopLockRenew();
@@ -857,6 +859,7 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
       message: "Safe failback verified & completed to " + primary.nodeName + " (epoch=" + nextEpoch + ", " + syncedKeys + " keys synced across " + syncedDbs + " DBs)"
     });
     broadcastToOwner(ownerId, "failover_event", { ...out, mode: "failback" });
+    dispatchUserIntegrations(ownerId, { nodeId: logicalNodeId, code: "FAILBACK_COMPLETED", severity: "info", title: "HA Safe Failback Completed", message: "Traffic restored to " + primary.nodeName + " (" + syncedKeys + " keys synced)" }).catch(() => {});
     return out;
   } finally {
     stopLockRenew();

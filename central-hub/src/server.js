@@ -19,12 +19,22 @@ const { mergeAlertConfig } = require("./alerts");
 const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
 const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes } = require("./github-orchestrator");
 const { attachRenderRoutes } = require("./render-orchestrator");
+const { attachLogsRoutes } = require("./logs-orchestrator");
+const { attachReliabilityRoutes } = require("./reliability-orchestrator");
+const { attachCliRoutes } = require("./cli-orchestrator");
+const { attachBrowserRoutes } = require("./browser-orchestrator");
+const { attachTokensRoutes } = require("./tokens-orchestrator");
+const { attachDbAppsRoutes, rehydrateIpFirewallsOnStartup } = require("./db-apps-orchestrator");
+const { attachFleetRoutes } = require("./fleet-orchestrator");
+const { attachPerfRoutes } = require("./perf-orchestrator");
+const { attachOverviewRoutes } = require("./overview-orchestrator");
+const { attachProfileRoutes } = require("./profile-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
   activeNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
-  invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope,
+  invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
   issueWsTicket, getLatencyStats, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
   attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, getNodeFailoverRoute, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
@@ -213,7 +223,9 @@ app.get("/api/auth/me", async (req, res) => {
   try {
     const r = await resolveSessionUser(req);
     if (!r) return res.json({ ok: true, authenticated: false, user: null });
-    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email } });
+    const pm = (r.user.profileMeta && typeof r.user.profileMeta === "object") ? r.user.profileMeta : {};
+    const pr = (r.user.preferences && typeof r.user.preferences === "object") ? r.user.preferences : {};
+    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
   } catch (err) { safeError(res, err); }
 });
 
@@ -1509,6 +1521,15 @@ async function authenticateGateway(req, res, next) {
     if (!auth.startsWith("Bearer ")) { recordGatewayAuthFail(ip); return res.status(401).json({ ok: false, error: "Unauthorized" }); }
     const principal = await resolveGatewayBearer(auth.slice(7));
     if (!principal) { recordGatewayAuthFail(ip); return res.status(401).json({ ok: false, error: "Unauthorized" }); }
+    const fwCheck = evaluateNodeIpFirewall(req.params.nodeId || principal.nodeId, ip);
+    if (!fwCheck.allowed) {
+      recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, correlationId: req.correlationId, source: "gateway", statusCode: 403, code: "NODE_FIREWALL_BLOCKED", message: "Blocked HTTP gateway from IP " + ip + " (" + fwCheck.reason + ")", path: req.path, method: req.method, ip });
+      return res.status(403).json({ ok: false, error: "Blocked by node IP Firewall (" + fwCheck.reason + ")" });
+    }
+    if (!principal.isAdmin && !isIpAllowedForToken(ip, principal.allowedIps)) {
+      recordErrorLog({ ownerId: principal.ownerId, nodeId: principal.nodeId, correlationId: req.correlationId, source: "gateway", statusCode: 403, code: "IP_NOT_ALLOWLISTED", message: "Blocked gateway request from IP " + ip + " (not in token allowlist)", path: req.path, method: req.method, ip });
+      return res.status(403).json({ ok: false, error: "Client IP is not permitted by this token's IP allowlist" });
+    }
     if (!checkTokenRateLimit(principal.cacheKey, principal.rateLimitPerMin)) return res.status(429).json({ ok: false, error: "Token rate limit exceeded" });
     if (req.params.nodeId && !isExplicitNodeAuthorizedForPrincipal(req.params.nodeId, principal)) {
       return res.status(403).json({ ok: false, error: "Token does not match target node" });
@@ -1579,6 +1600,82 @@ app.get("/audit", authenticateGateway, async (req, res) => {
 
 attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp });
 attachRenderRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
+attachLogsRoutes(app, { requireAuth, safeError, extractClientIp });
+attachReliabilityRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
+attachCliRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
+attachBrowserRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
+attachTokensRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp, isHashAlreadyTaken });
+attachDbAppsRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
+attachFleetRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
+attachPerfRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
+attachOverviewRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
+attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp });
+
+// Real-Time Security Threat Shield Telemetry (Owner-Scoped)
+app.get("/api/security/threats", requireAuth, async (req, res) => {
+  try {
+    const uid = req.user._id;
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const soon7d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const [blocked24h, rateLimited24h, critAlerts, sessionsCnt, expiringToks, pausedToks, fwConfigs, recentThreats] = await Promise.all([
+      ErrorLog.countDocuments({ ownerId: uid, statusCode: { $in: [401, 403] }, timestamp: { $gte: since24h } }).catch(() => 0),
+      ErrorLog.countDocuments({ ownerId: uid, statusCode: 429, timestamp: { $gte: since24h } }).catch(() => 0),
+      Alert.countDocuments({ ownerId: uid, status: "open", severity: "critical" }).catch(() => 0),
+      Session.countDocuments({ userId: uid, expiresAt: { $gt: new Date() } }).catch(() => 0),
+      ApiToken.countDocuments({ ownerId: uid, revoked: false, expiresAt: { $ne: null, $lte: soon7d } }).catch(() => 0),
+      ApiToken.countDocuments({ ownerId: uid, revoked: false, paused: true }).catch(() => 0),
+      SystemConfig.find({ ownerId: uid, scope: "node_ip_firewall" }).lean().catch(() => []),
+      ErrorLog.find({ ownerId: uid, statusCode: { $in: [401, 403, 429] }, timestamp: { $gte: since24h } }).sort({ timestamp: -1 }).limit(8).select("source statusCode code ip path message timestamp").lean().catch(() => [])
+    ]);
+    let firewallRules = 0;
+    for (const f of fwConfigs) {
+      const c = (f && f.config) || {};
+      firewallRules += (Array.isArray(c.blocklist) ? c.blocklist.length : 0) + (Array.isArray(c.allowlist) ? c.allowlist.length : 0);
+    }
+    const threatScore = (critAlerts * 35) + (blocked24h * 4) + (rateLimited24h * 3) + (expiringToks * 5);
+    const level = (critAlerts > 0 || blocked24h >= 15 || threatScore >= 50) ? "HIGH" : (blocked24h >= 3 || rateLimited24h >= 5 || expiringToks > 0) ? "ELEVATED" : "SAFE";
+    res.json({
+      ok: true,
+      level,
+      threatScore: Math.min(100, threatScore),
+      metrics: { blocked24h, rateLimited24h, critAlerts, activeSessions: sessionsCnt, expiringToks, pausedToks, firewallRules },
+      recentThreats
+    });
+  } catch (err) { safeError(res, err, "Failed to load security threat shield"); }
+});
+
+// Pre-Publish Cross-Platform Readiness & Flow Verification Endpoint
+app.get("/api/release/verify", requireAuth, async (req, res) => {
+  try {
+    const uid = req.user._id;
+    const [userDoc, nodes] = await Promise.all([
+      User.findById(uid).select("username email githubIntegration.connected integrations.telegram.connected integrations.webhook.connected").lean(),
+      Node.find({ ownerId: uid, revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId nodeName runtimeType status lastSeenAt").lean()
+    ]);
+    const platforms = { termux: 0, pc: 0, render: 0, github: 0 };
+    let onlineCount = 0;
+    for (const n of nodes) {
+      const rt = String(n.runtimeType || "termux").toLowerCase();
+      const k = rt === "github" ? "github" : rt === "render" ? "render" : (rt === "pc" || rt === "desktop") ? "pc" : "termux";
+      platforms[k] = (platforms[k] || 0) + 1;
+      const live = activeNodes.get(n.nodeId);
+      if (live && live.ws && live.ws.readyState === 1) onlineCount++;
+    }
+    res.json({
+      ok: true,
+      version: "5.5.0-rc1",
+      dbConnected: mongoose.connection.readyState === 1,
+      nodesTotal: nodes.length,
+      nodesOnline: onlineCount,
+      platforms,
+      integrations: {
+        github: Boolean(userDoc && userDoc.githubIntegration && userDoc.githubIntegration.connected),
+        telegram: Boolean(userDoc && userDoc.integrations && userDoc.integrations.telegram && userDoc.integrations.telegram.connected),
+        webhook: Boolean(userDoc && userDoc.integrations && userDoc.integrations.webhook && userDoc.integrations.webhook.connected)
+      }
+    });
+  } catch (err) { safeError(res, err, "Release verification failed"); }
+});
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 
@@ -1705,6 +1802,7 @@ async function start() {
       hubReadiness.bridgeRehydrated = true;
       await initFailoverEngine();
       hubReadiness.failoverInitialized = true;
+      await rehydrateIpFirewallsOnStartup().catch(() => {});
       await initGithubOrchestrator();
       hubReadiness.githubInitialized = true;
       hubReadiness.primaryActivated = true;
