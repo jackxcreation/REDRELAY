@@ -346,7 +346,7 @@ async function ensureRepoAndSecret(token, owner, repoName, cloudKey, slotId) {
       method: "POST",
       body: {
         name: repoName,
-        private: true,
+        private: false,
         auto_init: true,
         description: "RedRelay CI Cache Verification & Cloud Runner"
       }
