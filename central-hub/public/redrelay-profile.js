@@ -237,21 +237,21 @@
               '<div class="flex items-center gap-6"><span class="badge b-amber" id="rrPfEmStageBadge">IN PRODUCTION</span><span class="badge b-purple" id="rrPfEmVerifyBadge">UNVERIFIED</span></div>' +
             "</div>" +
             '<div class="muted text-xs" id="rrPfEmHint">Dedicated Email Server bridge is currently <strong>In Production</strong>. Configure your alert email &amp; verification preferences now — delivery activates automatically once the Email Server goes live.</div>' +
-            '<div class="grid grid-2" style="gap:8px;">' +
+            '<div class="rr-pf-em-form-grid">' +
               '<div class="field" style="margin:0;"><label>Alert &amp; Verification Email</label><input id="rrPfEmAddrIn" type="email" class="mono" placeholder="you@domain.com" autocomplete="email" /></div>' +
-              '<div class="field" style="margin:0;"><label>6-Digit Verification Code</label><div class="flex gap-6"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" style="flex:1;min-width:90px;" /><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-xs" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
+              '<div class="field" style="margin:0;"><label>6-Digit Verification Code</label><div class="rr-pf-em-otp-row"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" /><button type="button" class="btn btn-ghost btn-sm" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-sm" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
             "</div>" +
-            '<div class="flex gap-10 wrap mt-6" style="font-size:11.5px;">' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEnableChk" /> Enable Alerts</label>' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvCrit" checked /> Critical</label>' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvOff" checked /> Node Offline</label>' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvFo" checked /> Failover</label>' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvBk" /> Backup</label>' +
-              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvSec" checked /> Security</label>' +
+            '<div class="rr-pf-em-chips">' +
+              '<label class="rr-pf-em-chip is-master"><input type="checkbox" id="rrPfEmEnableChk" /> Enable Alerts</label>' +
+              '<label class="rr-pf-em-chip"><input type="checkbox" id="rrPfEmEvCrit" checked /> Critical</label>' +
+              '<label class="rr-pf-em-chip"><input type="checkbox" id="rrPfEmEvOff" checked /> Node Offline</label>' +
+              '<label class="rr-pf-em-chip"><input type="checkbox" id="rrPfEmEvFo" checked /> Failover</label>' +
+              '<label class="rr-pf-em-chip"><input type="checkbox" id="rrPfEmEvBk" /> Backup</label>' +
+              '<label class="rr-pf-em-chip"><input type="checkbox" id="rrPfEmEvSec" checked /> Security</label>' +
             "</div>" +
-            '<div class="flex gap-6 wrap mt-6">' +
+            '<div class="rr-pf-em-actions">' +
               '<button type="button" class="btn btn-sm" id="rrPfEmSaveBtn">Save Email Config</button>' +
-              '<button type="button" class="btn btn-cyan btn-xs" id="rrPfEmTestBtn">' + IC.mail + ' Send Test Email</button>' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrPfEmTestBtn">' + IC.mail + ' Send Test Email</button>' +
             "</div>" +
           "</div>" +
         "</div>" +

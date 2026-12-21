@@ -301,3 +301,97 @@
     animation: none !important; transition: none !important; opacity: 1 !important; transform: none !important;
   }
 }
+
+/* Email Alerts & Verification Card Alignment Fix (Full-Width, Pill Chips & Aligned OTP) */
+#rrPfCardEmail {
+  grid-column: 1 / -1;
+}
+.rr-pf-em-form-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 12px;
+  align-items: end;
+}
+.rr-pf-em-otp-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.rr-pf-em-otp-row input {
+  flex: 1;
+  min-width: 100px;
+  min-height: 42px;
+}
+.rr-pf-em-otp-row .btn {
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rr-pf-em-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.rr-pf-em-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.rr-pf-em-chip:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+.rr-pf-em-chip.is-master {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.12);
+}
+.rr-pf-em-chip input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex-shrink: 0;
+}
+[data-theme="light"] .rr-pf-em-chip {
+  background: rgba(241, 245, 249, 0.9);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #0f172a;
+}
+[data-theme="light"] .rr-pf-em-chip.is-master {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.rr-pf-em-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+.rr-pf-em-actions .btn {
+  min-height: 38px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 760px) {
+  .rr-pf-em-form-grid { grid-template-columns: 1fr; }
+  .rr-pf-em-otp-row { flex-wrap: wrap; }
+  .rr-pf-em-otp-row input { flex: 1 1 100%; }
+  .rr-pf-em-otp-row .btn { flex: 1 1 calc(50% - 4px); }
+}
