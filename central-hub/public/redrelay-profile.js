@@ -217,6 +217,19 @@
               '<button type="button" class="btn btn-cyan btn-xs" id="rrPfTgTestBtn">' + IC.telegram + " Send Live Test</button>" +
               '<button type="button" class="btn btn-danger btn-xs hidden" id="rrPfTgDiscBtn">Disconnect</button>' +
             "</div>" +
+          '<div class="mt-8" id="rrPfTgBotPanel" style="padding:10px 12px;border-radius:12px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.22);">' +
+              '<div class="flex justify-between items-center gap-6 wrap mb-6"><strong style="font-size:12.5px;">Interactive Chat Commands</strong><span class="badge b-green">LIVE NOW</span></div>' +
+              '<div class="muted text-xs mono mb-8">/status &middot; /ping &middot; /keys &middot; /failover &middot; /panic_revoke</div>' +
+              '<div class="flex gap-8 wrap mb-8" style="font-size:12px;">' +
+                '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrTgIntEn" checked /> Enable Commands</label>' +
+                '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrTgIntFo" checked /> Allow /failover</label>' +
+                '<label class="flex items-center gap-4" style="cursor:pointer;color:#fca5a5;"><input type="checkbox" id="rrTgIntPanic" /> Allow /panic_revoke</label>' +
+              '</div>' +
+              '<div class="flex gap-6 wrap items-center">' +
+                '<button type="button" class="btn btn-cyan btn-xs" id="rrPfTgBotSaveBtn">Save Bot Permissions</button>' +
+                '<a id="rrPfTgOpenBotLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs hidden">Open Bot Chat</a>' +
+              '</div>' +
+            '</div>' +
           "</div>" +
 
           // Card 4: Discord / Slack / Custom Webhook
@@ -616,11 +629,17 @@
     const rGrid = document.getElementById("rrPfRoadGrid");
     if (rGrid) {
       rGrid.innerHTML = (profileCache.upcomingConnectors || []).map((c) => {
+        if (c.live) {
+          return '<div class="rr-pf-road-card voted">' +
+            '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:13px;">' + esc(c.name) + '</strong><span class="badge b-green">' + esc(c.badge) + '</span></div><div class="muted text-xs">' + esc(c.desc) + '</div></div>' +
+            '<button type="button" class="btn btn-cyan btn-xs" data-pf-jump-tg="1">Configure Interactive Bot</button>' +
+          '</div>';
+        }
         const v = votes.has(c.id);
         return '<div class="rr-pf-road-card' + (v ? " voted" : "") + '">' +
-          '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:13px;">' + esc(c.name) + '</strong><span class="badge b-purple">' + esc(c.badge) + '</span></div><div class="muted text-xs">' + esc(c.desc) + "</div></div>" +
-          '<button type="button" class="btn ' + (v ? "btn-cyan" : "btn-ghost") + ' btn-xs" data-pf-vote="' + esc(c.id) + '">' + (v ? "✓ Early Access Requested" : "+ Notify Me When Live") + "</button>" +
-        "</div>";
+          '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:13px;">' + esc(c.name) + '</strong><span class="badge b-purple">' + esc(c.badge) + '</span></div><div class="muted text-xs">' + esc(c.desc) + '</div></div>' +
+          '<button type="button" class="btn ' + (v ? "btn-cyan" : "btn-ghost") + ' btn-xs" data-pf-vote="' + esc(c.id) + '">' + (v ? "Early Access Requested" : "+ Notify Me When Live") + '</button>' +
+        '</div>';
       }).join("");
     }
 
@@ -863,6 +882,28 @@
         window.toast("Telegram Test Sent: " + (r.detail || "OK"), { type: "success" });
         refreshProfileHub();
       } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrPfTgBotSaveBtn", "click", async () => {
+      try {
+        await window.api("/api/profile/integrations/telegram/interactive", {
+          method: "POST",
+          body: {
+            enabled: Boolean(document.getElementById("rrTgIntEn") && document.getElementById("rrTgIntEn").checked),
+            allowFailover: Boolean(document.getElementById("rrTgIntFo") && document.getElementById("rrTgIntFo").checked),
+            allowPanicRevoke: Boolean(document.getElementById("rrTgIntPanic") && document.getElementById("rrTgIntPanic").checked)
+          }
+        });
+        window.toast("Telegram Interactive Bot permissions saved!", { type: "success" });
+        refreshProfileHub();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    root.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest("[data-pf-jump-tg]")) {
+        const card = document.getElementById("rrPfCardTg");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     });
 
     on("rrPfTgDiscBtn", "click", async () => {

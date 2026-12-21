@@ -25,7 +25,7 @@ const AVATAR_THEMES = [
 ];
 
 const UPCOMING_CONNECTORS = [
-  { id: "telegram_bot_commands", name: "Telegram Interactive Bot", badge: "NEXT RELEASE", desc: "Run /status, /ping, /keys, /failover and /panic_revoke straight from Telegram chat." },
+  { id: "telegram_bot_commands", name: "Telegram Interactive Bot", badge: "LIVE NOW", live: true, desc: "Run /status, /ping, /keys, /failover and /panic_revoke straight from your linked Official RedRelay Telegram Bot." },
   { id: "passkey_sso", name: "Passkeys & WebAuthn 2FA", badge: "SECURITY", desc: "Passwordless fingerprint / hardware key login with instant step-up approval." },
   { id: "s3_r2_backup", name: "Cloudflare R2 & AWS S3 Vault", badge: "STORAGE", desc: "Auto-ship encrypted RRB3 snapshots directly to zero-egress object storage." },
   { id: "vercel_env_sync", name: "Vercel & Netlify Auto-Env", badge: "DEVOPS", desc: "One-click sync of rotated REDRELAY_URI tokens straight into deployment envs." },
@@ -322,6 +322,11 @@ function attachProfileRoutes(app, deps) {
             tokenHint: tg.tokenHint || "",
             officialBotAvailable: getTelegramBridgeStatus().configured,
             events: tg.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true },
+            interactiveCommands: {
+              enabled: !(tg.interactiveCommands && tg.interactiveCommands.enabled === false),
+              allowFailover: !(tg.interactiveCommands && tg.interactiveCommands.allowFailover === false),
+              allowPanicRevoke: Boolean(tg.interactiveCommands && tg.interactiveCommands.allowPanicRevoke)
+            },
             lastTestAt: tg.lastTestAt || null,
             lastTestOk: tg.lastTestOk ?? null
           },
@@ -474,6 +479,37 @@ function attachProfileRoutes(app, deps) {
       });
       res.json({ ok: true, deepLink: out.deepLink, botUsername: out.botUsername, expiresInSec: out.expiresInSec });
     } catch (err) { safeError(res, err, "Could not generate Official Telegram Bot link"); }
+  });
+
+
+  // 3c. Update Interactive Telegram Bot Command Permissions (Official Bot)
+  app.post("/api/profile/integrations/telegram/interactive", requireAuth, async (req, res) => {
+    try {
+      const userDoc = await User.findById(req.user._id);
+      if (!userDoc) return res.status(404).json({ ok: false, error: "Account not found" });
+      const b = req.body || {};
+      const curInteg = Object.assign({}, userDoc.integrations || {});
+      const prevTg = Object.assign({}, curInteg.telegram || {});
+      const prevInt = (prevTg.interactiveCommands && typeof prevTg.interactiveCommands === "object") ? prevTg.interactiveCommands : {};
+      const nextInt = {
+        enabled: b.enabled !== undefined ? Boolean(b.enabled) : (prevInt.enabled !== false),
+        allowFailover: b.allowFailover !== undefined ? Boolean(b.allowFailover) : (prevInt.allowFailover !== false),
+        allowPanicRevoke: b.allowPanicRevoke !== undefined ? Boolean(b.allowPanicRevoke) : Boolean(prevInt.allowPanicRevoke)
+      };
+      prevTg.interactiveCommands = nextInt;
+      prevTg.updatedAt = new Date().toISOString();
+      curInteg.telegram = prevTg;
+      userDoc.integrations = curInteg;
+      userDoc.markModified("integrations");
+      await userDoc.save();
+
+      recordAuditLog({
+        ownerId: req.user._id, category: "CONFIG", action: "telegram_interactive_updated",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Updated Telegram Interactive Bot permissions (enabled=" + nextInt.enabled + ", failover=" + nextInt.allowFailover + ", panic=" + nextInt.allowPanicRevoke + ")"
+      });
+      res.json({ ok: true, interactiveCommands: nextInt });
+    } catch (err) { safeError(res, err, "Failed to save Telegram interactive command permissions"); }
   });
 
   // 4. Send Real Live Company-Grade Test Alert (Official Bot OR Custom Bot)

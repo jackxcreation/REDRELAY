@@ -36,6 +36,7 @@ const { attachSupportRoutes, isSupportAdmin } = require("./support-orchestrator"
 const { publishToScope, handlePubSubInfoCommand } = require("./pubsub-broker");
 const { initPlatformGuard, stopPlatformGuard } = require("./platform-guard");
 const { attachUserStorageRoutes } = require("./user-storage");
+const { attachTelegramBotRoutes } = require("./telegram-bot-orchestrator");
 const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest } = require("./admin-vault-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
@@ -2350,6 +2351,7 @@ attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp }
 attachSupportRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, hitRateLimit });
 attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp });
 attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
+attachTelegramBotRoutes(app, { extractClientIp, hitRateLimit, safeError, migrateOrFailoverNode, inspectStandbyCandidates });
 
 // Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
 app.post("/api/webhooks/telegram-link", async (req, res) => {
@@ -2378,6 +2380,7 @@ app.post("/api/webhooks/telegram-link", async (req, res) => {
       botTokenEnc: prevTg.botTokenEnc || null,
       tokenHint: "Official Bot",
       events: prevTg.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true },
+      interactiveCommands: prevTg.interactiveCommands || { enabled: true, allowFailover: true, allowPanicRevoke: false },
       updatedAt: new Date().toISOString(),
       lastTestAt: new Date().toISOString(),
       lastTestOk: true
