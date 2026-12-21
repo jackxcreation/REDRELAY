@@ -24,8 +24,43 @@ const {
   activeNodes, hotCache, clientSocketsByNodeId, listClientConnections,
   disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, sendToNode, disconnectNode, broadcastToOwner,
-  broadcastNoticeToNodeClients, getNodeFailoverRoute
+  broadcastNoticeToNodeClients, getNodeFailoverRoute, getActiveNodeForOwner, resolveEffectiveNodeId, getLatencyStats
 } = require("./relay");
+
+
+function resolveLiveNodeRecord(nodeDoc) {
+  if (!nodeDoc) return { live: null, online: false, effectiveNodeId: "", redis: null, telemetry: null };
+  const ownerId = nodeDoc.ownerId ? String(nodeDoc.ownerId) : "";
+  const isVirtual = String(nodeDoc.runtimeType || "").toLowerCase() === "github" || Boolean(getNodeFailoverRoute(nodeDoc.nodeId));
+  let live = isVirtual && ownerId ? getActiveNodeForOwner(nodeDoc.nodeId, ownerId) : activeNodes.get(nodeDoc.nodeId);
+  if ((!live || !live.ws || live.ws.readyState !== 1) && ownerId) {
+    live = getActiveNodeForOwner(nodeDoc.nodeId, ownerId);
+  }
+  const online = Boolean(live && live.ws && live.ws.readyState === 1);
+  const effectiveNodeId = ownerId ? resolveEffectiveNodeId(nodeDoc.nodeId, ownerId) : nodeDoc.nodeId;
+  const redis = (online && live.lastRedis) ? live.lastRedis : (nodeDoc.lastRedisSummary || nodeDoc.lastRedis || null);
+  const telemetry = (online && live.lastTelemetry) ? live.lastTelemetry : (nodeDoc.lastTelemetry || null);
+  return { live: online ? live : null, online, effectiveNodeId, redis, telemetry };
+}
+
+function countNodeWsClients(nodeId, effectiveNodeId) {
+  const seen = new Set();
+  for (const id of [nodeId, effectiveNodeId]) {
+    const s = id ? clientSocketsByNodeId.get(id) : null;
+    if (s) for (const ws of s) seen.add(ws);
+  }
+  return seen.size;
+}
+
+function tokenizeAdminCli(str) {
+  const out = [];
+  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(String(str || ""))) !== null) {
+    out.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
+  }
+  return out;
+}
 
 const VAULT_COOKIE_NAME = "rr_adm_vlt";
 const VAULT_TTL_MS = 30 * 60 * 1000;
@@ -559,7 +594,7 @@ function attachAdminVaultRoutes(app, deps) {
         User.countDocuments({ emailVerified: true }),
         User.countDocuments({ createdAt: { $gte: h24 } }),
         User.countDocuments({ createdAt: { $gte: d7 } }),
-        Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId runtimeType maintenance").lean(),
+        Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId ownerId runtimeType maintenance").lean(),
         Session.countDocuments({ status: { $ne: "revoked" }, expiresAt: { $gt: now } }),
         ApiToken.countDocuments({ revoked: false }),
         ApiToken.countDocuments({ revoked: false, paused: true }),
@@ -569,8 +604,8 @@ function attachAdminVaultRoutes(app, deps) {
         SponsorTip.find({ status: "verified" }).select("amount currency").lean(),
         ErrorLog.countDocuments({ timestamp: { $gte: h24 } }),
         ErrorLog.countDocuments({ resolved: false }),
-        Alert.countDocuments({ resolved: false }),
-        Alert.countDocuments({ resolved: false, severity: "critical" }),
+        Alert.countDocuments({ status: { $ne: "resolved" } }),
+        Alert.countDocuments({ status: { $ne: "resolved" }, severity: "critical" }),
         BridgeState.countDocuments({ status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] } }),
         BridgeDeadLetter.countDocuments({}),
         GithubWorkflowRun.countDocuments({ startedAt: { $gte: h24 } }),
@@ -588,8 +623,7 @@ function attachAdminVaultRoutes(app, deps) {
         else if (rt === "pc" || rt === "desktop") byRuntime.pc++;
         else byRuntime.termux++;
         if (n.maintenance) maintNodes++;
-        const live = activeNodes.get(n.nodeId);
-        if (live && live.ws && live.ws.readyState === 1) onlineNodesCount++;
+        if (resolveLiveNodeRecord(n).online) onlineNodesCount++;
       }
 
       let totalWsClients = 0;
@@ -718,22 +752,52 @@ function attachAdminVaultRoutes(app, deps) {
       const user = await User.findById(req.params.userId).select("-passwordHash -passwordSalt -githubIntegration.tokenEnc -githubIntegration.bridgeMongoUriEnc").lean();
       if (!user) return res.status(404).json({ ok: false, error: "User not found" });
       const [nodes, tokens, sessions, audits, recentErrors, openAlerts, tickets] = await Promise.all([
-        Node.find({ ownerId: user._id, revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId nodeName runtimeType status maintenance lastSeenAt").lean(),
+        Node.find({ ownerId: user._id, revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId ownerId nodeName runtimeType status maintenance lastSeenAt lastRedisSummary configSnapshot").lean(),
         ApiToken.find({ ownerId: user._id, revoked: false }).select("tokenPrefix name nodeId role allowedDbs usageCount paused createdAt").lean(),
         Session.find({ userId: user._id, status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } }).select("ip userAgent createdAt lastActiveAt expiresAt").sort({ createdAt: -1 }).lean(),
         AuditLog.find({ ownerId: user._id }).sort({ timestamp: -1 }).limit(25).lean(),
         ErrorLog.find({ ownerId: user._id }).sort({ timestamp: -1 }).limit(15).lean(),
-        Alert.find({ ownerId: user._id, resolved: false }).sort({ createdAt: -1 }).limit(10).lean(),
+        Alert.find({ ownerId: user._id, status: { $ne: "resolved" } }).sort({ createdAt: -1 }).limit(20).lean(),
         SupportTicket.find({ ownerId: user._id }).select("ticketCode subject category status priority createdAt").sort({ updatedAt: -1 }).limit(10).lean()
       ]);
       res.json({
         ok: true,
         user: { id: String(user._id), username: user.username, email: user.email, role: user.role, emailVerified: Boolean(user.emailVerified), suspended: Boolean(user.suspended), suspendedReason: user.suspendedReason || "", loginCount: user.loginCount || 0, lastLoginAt: user.lastLoginAt, lastLoginIp: user.lastLoginIp || "", createdAt: user.createdAt },
-        nodes: nodes.map((n) => Object.assign({}, n, { online: Boolean(activeNodes.get(n.nodeId) && activeNodes.get(n.nodeId).ws && activeNodes.get(n.nodeId).ws.readyState === 1) })),
+        nodes: nodes.map((n) => {
+          const st = resolveLiveNodeRecord(n);
+          return {
+            nodeId: n.nodeId, nodeName: n.nodeName, runtimeType: n.runtimeType || "termux",
+            online: st.online, effectiveNodeId: st.effectiveNodeId, maintenance: Boolean(n.maintenance),
+            wsClients: countNodeWsClients(n.nodeId, st.effectiveNodeId),
+            totalKeys: Number((st.redis && st.redis.totalKeys) || 0),
+            usedMemBytes: Number((st.redis && st.redis.usedMemoryBytes) || 0),
+            maxMemory: (st.redis && st.redis.maxMemoryHuman) || (n.configSnapshot && n.configSnapshot.maxmemory) || "--",
+            policy: (st.redis && st.redis.maxMemoryPolicy) || (n.configSnapshot && n.configSnapshot.policy) || "--",
+            lastSeenAt: n.lastSeenAt
+          };
+        }),
+        wsClients: (() => {
+          const list = [];
+          const uid = String(user._id);
+          for (const [nid, set] of clientSocketsByNodeId.entries()) {
+            for (const ws of set) {
+              const m = ws && ws.tokenMeta;
+              if (!m || String(m.ownerId) !== uid) continue;
+              list.push({
+                connId: m.connId || "", nodeId: nid, ownerId: uid,
+                appName: m.app || "sdk", tokenName: (m.principal && m.principal.name) || m.name || "token",
+                role: (m.principal && m.principal.role) || m.role || "readwrite", db: m.db || 0,
+                ip: m.ip || "", reqCount: m.reqCount || 0, errorCount: m.errorCount || 0,
+                lastCmd: m.lastCmd || "", lastWsPingMs: m.lastWsPingMs, connectedAt: m.connectedAt || null
+              });
+            }
+          }
+          return list;
+        })(),
         tokens, sessions: sessions.map((s) => ({ id: String(s._id), ip: s.ip, ua: s.userAgent, createdAt: s.createdAt, lastActiveAt: s.lastActiveAt })),
         byoMongo: { connected: Boolean(user.userStorage && user.userStorage.enabled && user.userStorage.mongoUriEnc), hint: (user.userStorage && user.userStorage.mongoHint) || "" },
         recentErrors: recentErrors.map((e) => ({ code: e.code, statusCode: e.statusCode, source: e.source, path: e.path, message: e.message, timestamp: e.timestamp })),
-        openAlerts: openAlerts.map((al) => ({ nodeId: al.nodeId, code: al.code, severity: al.severity, message: al.message, createdAt: al.createdAt })),
+        openAlerts: openAlerts.map((al) => ({ id: String(al._id), nodeId: al.nodeId, code: al.code, severity: al.severity, title: al.title || al.code, message: al.message, status: al.status || "open", createdAt: al.createdAt })),
         tickets,
         audits: audits.map((a) => ({ category: a.category, action: a.action, level: a.level, ip: a.ip, message: a.message, timestamp: a.timestamp }))
       });
@@ -830,7 +894,9 @@ function attachAdminVaultRoutes(app, deps) {
   // ==========================================================================
   app.get("/api/_sys/v/nodes", requireAdminVault, async (req, res) => {
     try {
-      const nodes = await Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).sort({ updatedAt: -1 }).limit(200).lean();
+      const q = { revoked: false, isEphemeralSlot: { $ne: true } };
+      if (req.query.userId && mongoose.Types.ObjectId.isValid(String(req.query.userId))) q.ownerId = req.query.userId;
+      const nodes = await Node.find(q).sort({ updatedAt: -1 }).limit(200).lean();
       const ownerIds = Array.from(new Set(nodes.map((n) => String(n.ownerId))));
       const owners = await User.find({ _id: { $in: ownerIds } }).select("username email").lean();
       const ownerMap = new Map(owners.map((o) => [String(o._id), o.username]));
@@ -838,20 +904,24 @@ function attachAdminVaultRoutes(app, deps) {
       res.json({
         ok: true,
         nodes: nodes.map((n) => {
-          const live = activeNodes.get(n.nodeId);
-          const online = Boolean(live && live.ws && live.ws.readyState === 1);
-          const wsClients = clientSocketsByNodeId.get(n.nodeId) ? clientSocketsByNodeId.get(n.nodeId).size : 0;
+          const st = resolveLiveNodeRecord(n);
+          const wsClients = countNodeWsClients(n.nodeId, st.effectiveNodeId);
           const route = getNodeFailoverRoute(n.nodeId);
+          const lat = getLatencyStats ? getLatencyStats(st.effectiveNodeId || n.nodeId) : null;
           return {
             nodeId: n.nodeId, nodeName: n.nodeName, ownerId: String(n.ownerId), ownerUsername: ownerMap.get(String(n.ownerId)) || "unknown",
-            runtimeType: n.runtimeType || "termux", online, maintenance: Boolean(n.maintenance),
-            agentVersion: n.agentVersion || (live && live.agentVersion) || "--",
+            runtimeType: n.runtimeType || "termux", online: st.online, effectiveNodeId: st.effectiveNodeId,
+            maintenance: Boolean(n.maintenance),
+            agentVersion: (st.live && st.live.agentVersion) || n.agentVersion || "--",
             wsClients,
-            totalKeys: Number((live && live.redis && live.redis.totalKeys) || (n.lastRedis && n.lastRedis.totalKeys) || 0),
-            usedMemBytes: Number((live && live.redis && live.redis.usedMemoryBytes) || (n.lastRedis && n.lastRedis.usedMemoryBytes) || 0),
-            opsPerSec: Number((live && live.redis && live.redis.opsPerSec) || 0),
-            failoverTarget: route ? route.targetNodeId : null,
-            lastSeenAt: n.lastSeenAt || n.updatedAt
+            totalKeys: Number((st.redis && st.redis.totalKeys) || 0),
+            usedMemBytes: Number((st.redis && st.redis.usedMemoryBytes) || 0),
+            maxMemory: (st.redis && st.redis.maxMemoryHuman) || (n.configSnapshot && n.configSnapshot.maxmemory) || "--",
+            policy: (st.redis && st.redis.maxMemoryPolicy) || (n.configSnapshot && n.configSnapshot.policy) || "--",
+            opsPerSec: Number((st.redis && st.redis.opsPerSec) || 0),
+            rttP95Ms: lat && lat.hub_agent_rtt_ms ? lat.hub_agent_rtt_ms.p95 : null,
+            failoverTarget: route ? route.targetNodeId : (st.effectiveNodeId !== n.nodeId ? st.effectiveNodeId : null),
+            lastSeenAt: (st.live && st.live.lastHeartbeatAt) || n.lastSeenAt || n.updatedAt
           };
         })
       });
@@ -864,70 +934,289 @@ function attachAdminVaultRoutes(app, deps) {
       if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
       const action = cleanStr((req.body && req.body.action) || "", 40);
       const ip = extractClientIp(req);
+      const effId = resolveEffectiveNodeId(nodeDoc.nodeId, nodeDoc.ownerId);
 
       if (action === "ping") {
         const t0 = Date.now();
-        const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "redis_cmd", _directNode: true, db: 0, cmd: ["PING"], role: "admin", sourceTag: "ADMIN_PING" }, 6000);
+        const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "redis_cmd", db: 0, cmd: ["PING"], role: "admin", sourceTag: "ADMIN_PING" }, 6000);
         const rttMs = Date.now() - t0;
-        return res.json({ ok: true, pong: out && out.result === "PONG", rttMs, message: "PONG from " + nodeDoc.nodeName + " in " + rttMs + "ms" });
+        return res.json({ ok: true, pong: out && out.result === "PONG", rttMs, effectiveNodeId: effId, message: "PONG from " + nodeDoc.nodeName + " in " + rttMs + "ms" });
       }
       if (action === "disconnect") {
-        disconnectNode(nodeDoc.nodeId, 4000, "Disconnected by Founder Admin");
-        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_disconnect_node", level: "warn", actor: req.user.username, ip, message: "Force disconnected node " + nodeDoc.nodeId });
-        return res.json({ ok: true, message: "Disconnected uplink for " + nodeDoc.nodeName });
+        disconnectNode(effId, 4000, "Disconnected by Founder Admin");
+        if (effId !== nodeDoc.nodeId) disconnectNode(nodeDoc.nodeId, 4000, "Disconnected by Founder Admin");
+        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_disconnect_node", level: "warn", actor: req.user.username, ip, message: "Force disconnected node " + nodeDoc.nodeId + (effId !== nodeDoc.nodeId ? (" (slot " + effId + ")") : "") });
+        return res.json({ ok: true, message: "Disconnected live uplink for " + nodeDoc.nodeName });
       }
       if (action === "toggle_maintenance") {
         nodeDoc.maintenance = !Boolean(nodeDoc.maintenance);
         await nodeDoc.save();
-        return res.json({ ok: true, maintenance: nodeDoc.maintenance, message: "Maintenance " + (nodeDoc.maintenance ? "ENABLED" : "DISABLED") });
+        return res.json({ ok: true, maintenance: nodeDoc.maintenance, message: "Maintenance " + (nodeDoc.maintenance ? "ENABLED" : "DISABLED") + " on " + nodeDoc.nodeName });
       }
       if (action === "kill_clients") {
-        const killed = revokeNodeClientSessions(nodeDoc.nodeId, "Closed by administrator");
+        let killed = revokeNodeClientSessions(nodeDoc.nodeId, "Closed by administrator");
+        if (effId !== nodeDoc.nodeId) killed += revokeNodeClientSessions(effId, "Closed by administrator");
         return res.json({ ok: true, killed, message: "Closed " + killed + " live SDK socket(s) on " + nodeDoc.nodeName });
       }
       if (action === "broadcast") {
         const msg = cleanStr((req.body && req.body.message) || "", 240);
         if (!msg) return res.status(400).json({ ok: false, error: "Message required" });
-        const sent = broadcastNoticeToNodeClients(nodeDoc.nodeId, nodeDoc.ownerId, msg);
-        return res.json({ ok: true, sent, message: "Sent notice to " + sent + " live SDK client(s)." });
+        let sent = broadcastNoticeToNodeClients(nodeDoc.nodeId, nodeDoc.ownerId, msg);
+        if (effId !== nodeDoc.nodeId) sent += broadcastNoticeToNodeClients(effId, nodeDoc.ownerId, msg);
+        return res.json({ ok: true, sent, message: "Sent live hub_notice to " + sent + " SDK client(s)." });
+      }
+      if (action === "bgsave") {
+        await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "bgsave", payload: {} }, 15000);
+        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_bgsave", level: "info", actor: req.user.username, ip, message: "Triggered BGSAVE on " + nodeDoc.nodeId });
+        return res.json({ ok: true, message: "BGSAVE snapshot triggered on " + nodeDoc.nodeName });
+      }
+      if (action === "slowlog_reset") {
+        await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "slowlog_reset", payload: {} }, 8000);
+        return res.json({ ok: true, message: "Slowlog cleared on " + nodeDoc.nodeName });
+      }
+      if (action === "config_set") {
+        const maxmemory = cleanStr((req.body && req.body.maxmemory) || "", 24).toLowerCase();
+        const policy = cleanStr((req.body && req.body.policy) || "", 32);
+        const payload = {};
+        if (maxmemory) payload.maxmemory = maxmemory;
+        if (policy) payload.policy = policy;
+        if (!Object.keys(payload).length) return res.status(400).json({ ok: false, error: "Provide maxmemory or policy" });
+        await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "config_set", payload }, 10000);
+        if (payload.maxmemory) nodeDoc.set("configSnapshot.maxmemory", payload.maxmemory);
+        if (payload.policy) nodeDoc.set("configSnapshot.policy", payload.policy);
+        await nodeDoc.save();
+        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CONFIG", action: "admin_redis_config", level: "warn", actor: req.user.username, ip, message: "Admin updated Redis config: " + JSON.stringify(payload) });
+        return res.json({ ok: true, message: "Applied live Redis config (" + JSON.stringify(payload) + ") on " + nodeDoc.nodeName });
+      }
+      if (action === "resolve_alerts") {
+        const upd = await Alert.updateMany({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, status: { $ne: "resolved" } }, { $set: { status: "resolved", resolvedAt: new Date() } });
+        broadcastToOwner(String(nodeDoc.ownerId), "alert", { nodeId: nodeDoc.nodeId, status: "resolved", resolvedByAdmin: true }, nodeDoc.nodeId);
+        return res.json({ ok: true, resolved: upd.modifiedCount || 0, message: "Resolved " + (upd.modifiedCount || 0) + " open alert(s) on " + nodeDoc.nodeName });
       }
       if (action === "revoke") {
         nodeDoc.revoked = true; nodeDoc.status = "offline"; await nodeDoc.save();
         revokeNodeClientSessions(nodeDoc.nodeId, "Node revoked by admin");
-        disconnectNode(nodeDoc.nodeId, 4003, "Node revoked by admin");
+        disconnectNode(effId, 4003, "Node revoked by admin");
+        if (effId !== nodeDoc.nodeId) disconnectNode(nodeDoc.nodeId, 4003, "Node revoked by admin");
         invalidateAuthCache();
         recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_revoke_node", level: "warn", actor: req.user.username, ip, message: "Permanently revoked node " + nodeDoc.nodeId });
         return res.json({ ok: true, message: "Node " + nodeDoc.nodeName + " permanently revoked." });
       }
       return res.status(400).json({ ok: false, error: "Unknown node action" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
   });
 
   // ==========================================================================
+  
+  // 10B. ADMIN NODE WORKBENCH: LIVE CLI, KEY INSPECT / EDIT / DELETE & USER ALERT PUSH
+  app.post("/api/_sys/v/nodes/:nodeId/cli", requireAdminVault, async (req, res) => {
+    try {
+      const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
+      const rawCmd = String((req.body && req.body.command) || "").trim();
+      const tokens = tokenizeAdminCli(rawCmd);
+      if (!tokens.length) return res.status(400).json({ ok: false, error: "Enter a Redis command (e.g. PING, INFO memory, GET key)" });
+      const t0 = Date.now();
+      const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, {
+        type: "redis_cmd", db, cmd: tokens, role: "admin", isConsoleCli: true, sourceTag: "ADMIN_VAULT:" + req.user.username
+      }, 10000);
+      const ms = Number((out && out.ms) || (Date.now() - t0));
+      recordAuditLog({
+        ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CLI", action: "admin_support_cli",
+        level: "warn", actor: req.user.username, ip: extractClientIp(req),
+        message: "Admin CLI DB " + db + "> " + tokens[0].toUpperCase() + (tokens[1] ? (" " + String(tokens[1]).slice(0, 48)) : "") + " (" + ms + "ms)"
+      });
+      res.json({ ok: true, result: out ? out.result : null, ms, timings: (out && out.timings) || null });
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/nodes/:nodeId/keys/scan", requireAdminVault, async (req, res) => {
+    try {
+      const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
+      const pattern = cleanStr((req.body && req.body.pattern) || "*", 120) || "*";
+      const cursor = cleanStr((req.body && req.body.cursor) || "0", 32) || "0";
+      const count = Math.max(10, Math.min(200, Number((req.body && req.body.count) || 50)));
+      const data = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "keys_scan", payload: { db, pattern, cursor, count } }, 12000);
+      res.json({ ok: true, db, pattern, data: data || {} });
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/nodes/:nodeId/keys/get", requireAdminVault, async (req, res) => {
+    try {
+      const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
+      const key = String((req.body && req.body.key) || "");
+      if (!key) return res.status(400).json({ ok: false, error: "Key name required" });
+      const data = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "key_get", payload: { db, key } }, 10000);
+      res.json({ ok: true, data });
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/nodes/:nodeId/keys/set", requireAdminVault, async (req, res) => {
+    try {
+      const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
+      const key = String((req.body && req.body.key) || "").trim();
+      const type = cleanStr((req.body && req.body.type) || "string", 16);
+      const ttl = req.body && req.body.ttl !== undefined && req.body.ttl !== "" ? Number(req.body.ttl) : -1;
+      const value = req.body ? req.body.value : "";
+      if (!key) return res.status(400).json({ ok: false, error: "Key name required" });
+      const data = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "key_set", payload: { db, key, type, ttl, value } }, 10000);
+      recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DB", action: "admin_key_edit", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Admin edited key DB " + db + " -> " + key.slice(0, 64) });
+      res.json({ ok: true, data, message: "Saved key '" + key + "' in DB " + db });
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/nodes/:nodeId/keys/delete", requireAdminVault, async (req, res) => {
+    try {
+      const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
+      const key = String((req.body && req.body.key) || "").trim();
+      if (!key) return res.status(400).json({ ok: false, error: "Key name required" });
+      await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "key_delete", payload: { db, key } }, 10000);
+      recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DB", action: "admin_key_delete", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Admin deleted key DB " + db + " -> " + key.slice(0, 64) });
+      res.json({ ok: true, message: "Deleted key '" + key + "' from DB " + db });
+    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/users/:userId/send-alert", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
+      const targetUser = await User.findById(req.params.userId).lean();
+      if (!targetUser) return res.status(404).json({ ok: false, error: "User not found" });
+
+      const b = req.body || {};
+      const title = cleanStr(b.title || "Support Resolution Update", 120);
+      const message = cleanStr(b.message || "", 600);
+      const severity = ["info", "warn", "critical"].includes(String(b.severity || "info")) ? String(b.severity) : "info";
+      const code = cleanStr(b.code || "ADMIN_SUPPORT_NOTICE", 40).toUpperCase().replace(/[^A-Z0-9_]/g, "_") || "ADMIN_SUPPORT_NOTICE";
+      if (!message) return res.status(400).json({ ok: false, error: "Alert message is required" });
+
+      let nodeId = cleanStr(b.nodeId || "", 64);
+      if (!nodeId) {
+        const firstNode = await Node.findOne({ ownerId: targetUser._id, revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId").lean();
+        nodeId = (firstNode && firstNode.nodeId) || "account";
+      }
+
+      const alertDoc = await Alert.create({
+        ownerId: targetUser._id,
+        nodeId,
+        code,
+        severity,
+        title,
+        message: message + " (Sent by RedRelay Support @" + req.user.username + ")",
+        status: "open",
+        occurrences: 1,
+        firstSeenAt: new Date(),
+        lastSeenAt: new Date()
+      });
+
+      broadcastToOwner(String(targetUser._id), "alert", {
+        id: String(alertDoc._id),
+        nodeId: alertDoc.nodeId,
+        code: alertDoc.code,
+        severity: alertDoc.severity,
+        title: alertDoc.title,
+        message: alertDoc.message,
+        status: alertDoc.status,
+        createdAt: alertDoc.createdAt
+      });
+
+      let tgSent = false, emSent = false;
+      if (b.sendTelegram) {
+        const tr = await sendUserTelegramAlert(targetUser._id, { code, severity, title, message, nodeId }).catch(() => ({ ok: false }));
+        tgSent = Boolean(tr && tr.ok);
+      }
+      if (b.sendEmail) {
+        const er = await sendUserEmailAlert(targetUser._id, { code, severity, title, message, nodeId }, { ignoreEnabled: true }).catch(() => ({ ok: false }));
+        emSent = Boolean(er && er.ok);
+      }
+
+      recordAuditLog({
+        ownerId: targetUser._id, nodeId, category: "SYSTEM", action: "admin_user_alert_sent",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Sent Alert Center notice to @" + targetUser.username + ": " + title
+      });
+
+      res.json({
+        ok: true,
+        alertId: String(alertDoc._id),
+        channels: { alertCenter: true, sseLive: true, telegram: tgSent, email: emSent },
+        message: "Alert delivered to @" + targetUser.username + "'s Alert Center!" + (tgSent ? " (+Telegram)" : "") + (emSent ? " (+Email)" : "")
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/alerts/:alertId/resolve", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.alertId)) return res.status(400).json({ ok: false, error: "Invalid alert ID" });
+      const al = await Alert.findByIdAndUpdate(req.params.alertId, { $set: { status: "resolved", resolvedAt: new Date() } }, { new: true }).lean();
+      if (!al) return res.status(404).json({ ok: false, error: "Alert not found" });
+      broadcastToOwner(String(al.ownerId), "alert", { id: String(al._id), nodeId: al.nodeId, status: "resolved" }, al.nodeId);
+      res.json({ ok: true, message: "Alert marked resolved." });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
   // 11. MODULE 4: LIVE SESSIONS & SDK WEBSOCKET CONNECTIONS
   // ==========================================================================
   app.get("/api/_sys/v/connections", requireAdminVault, async (req, res) => {
     try {
-      const sessions = await Session.find({ status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } }).sort({ lastActiveAt: -1 }).limit(120).lean();
-      const uIds = Array.from(new Set(sessions.map((s) => String(s.userId))));
-      const users = await User.find({ _id: { $in: uIds } }).select("username role").lean();
-      const uMap = new Map(users.map((u) => [String(u._id), u]));
+      const filterUserId = (req.query.userId && mongoose.Types.ObjectId.isValid(String(req.query.userId))) ? String(req.query.userId) : "";
+      const sessQuery = { status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } };
+      if (filterUserId) sessQuery.userId = filterUserId;
+      const sessions = await Session.find(sessQuery).sort({ lastActiveAt: -1 }).limit(120).lean();
 
-      const wsClients = [];
+      const rawWs = [];
+      const uIdSet = new Set(sessions.map((s) => String(s.userId)));
       for (const [nid, set] of clientSocketsByNodeId.entries()) {
         for (const ws of set) {
           const m = ws && ws.tokenMeta;
           if (!m) continue;
-          wsClients.push({
-            clientId: m.clientId || "", nodeId: nid, ownerId: String(m.ownerId || ""),
-            appName: m.appName || "sdk", tokenName: (m.principal && m.principal.name) || "token",
-            role: (m.principal && m.principal.role) || "readwrite", db: m.db || 0,
-            ip: m.ip || "", reqCount: m.reqCount || 0, connectedAt: m.connectedAt || null
-          });
+          const oid = String(m.ownerId || "");
+          if (filterUserId && oid !== filterUserId) continue;
+          if (oid && mongoose.Types.ObjectId.isValid(oid)) uIdSet.add(oid);
+          rawWs.push({ nid, m });
         }
       }
+
+      const [users, allUsersShort] = await Promise.all([
+        User.find({ _id: { $in: Array.from(uIdSet) } }).select("username role").lean(),
+        User.find({}).select("username role").sort({ username: 1 }).limit(200).lean()
+      ]);
+      const uMap = new Map(users.map((u) => [String(u._id), u]));
+
+      const wsClients = rawWs.map(({ nid, m }) => {
+        const oid = String(m.ownerId || "");
+        const u = uMap.get(oid);
+        return {
+          connId: m.connId || "",
+          clientId: m.connId || "",
+          nodeId: nid,
+          ownerId: oid,
+          ownerUsername: u ? u.username : "unknown",
+          appName: m.app || "sdk",
+          sdkVersion: m.sdkVersion || "custom",
+          tokenName: (m.principal && m.principal.name) || m.name || "token",
+          role: (m.principal && m.principal.role) || m.role || "readwrite",
+          db: Number(m.db || 0),
+          ip: m.ip || "",
+          reqCount: Number(m.reqCount || 0),
+          errorCount: Number(m.errorCount || 0),
+          lastCmd: m.lastCmd || "",
+          lastWsPingMs: m.lastWsPingMs ?? null,
+          connectedAt: m.connectedAt || null
+        };
+      });
+
       res.json({
         ok: true,
+        usersList: allUsersShort.map((u) => ({ id: String(u._id), username: u.username, role: u.role || "user" })),
         sessions: sessions.map((s) => {
           const u = uMap.get(String(s.userId));
           return {
@@ -958,9 +1247,11 @@ function attachAdminVaultRoutes(app, deps) {
   });
 
   app.post("/api/_sys/v/ws-clients/kick", requireAdminVault, (req, res) => {
-    const { nodeId, ownerId, clientId } = req.body || {};
-    if (!nodeId || !ownerId || !clientId) return res.status(400).json({ ok: false, error: "nodeId, ownerId & clientId required" });
-    const kicked = disconnectClientConnection(nodeId, ownerId, clientId, "Kicked by administrator");
+    const b = req.body || {};
+    const connId = cleanStr(b.connId || b.clientId || "", 64);
+    const ownerId = cleanStr(b.ownerId || "", 64);
+    if (!connId || !ownerId) return res.status(400).json({ ok: false, error: "connId & ownerId required" });
+    const kicked = disconnectClientConnection(connId, ownerId, "Kicked by administrator");
     res.json({ ok: true, kicked, message: kicked ? "SDK WebSocket disconnected." : "Connection already closed." });
   });
 
@@ -1195,7 +1486,10 @@ function attachAdminVaultRoutes(app, deps) {
       }
       if (kind === "alerts") {
         const rows = await Alert.find({}).sort({ createdAt: -1 }).limit(100).lean();
-        return res.json({ ok: true, items: rows.map((a) => ({ id: String(a._id), nodeId: a.nodeId, code: a.code, severity: a.severity, message: a.message, resolved: Boolean(a.resolved), createdAt: a.createdAt })) });
+        const oIds = Array.from(new Set(rows.map((a) => String(a.ownerId))));
+        const us = await User.find({ _id: { $in: oIds } }).select("username").lean();
+        const uMap = new Map(us.map((u) => [String(u._id), u.username]));
+        return res.json({ ok: true, items: rows.map((a) => ({ id: String(a._id), ownerId: String(a.ownerId), ownerUsername: uMap.get(String(a.ownerId)) || "unknown", nodeId: a.nodeId, code: a.code, title: a.title || a.code, severity: a.severity, status: a.status || "open", message: a.message, resolved: a.status === "resolved", createdAt: a.createdAt })) });
       }
       const filter = escRe ? { $or: [{ actor: escRe }, { action: escRe }, { message: escRe }, { ip: escRe }, { category: escRe }] } : {};
       const rows = await AuditLog.find(filter).sort({ timestamp: -1 }).limit(150).lean();
