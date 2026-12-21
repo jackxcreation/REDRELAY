@@ -730,10 +730,15 @@ function attachAdminVaultRoutes(app, deps) {
     }, 25000);
     if (hb.unref) hb.unref();
 
-    req.on("close", () => {
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       clearInterval(hb);
       adminEventBus.removeListener("vault_event", onEv);
-    });
+    };
+    res.on("close", cleanup);
+    res.on("error", cleanup);
   });
 
   // 8. MODULE 1: EXECUTIVE OVERVIEW

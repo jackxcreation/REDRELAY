@@ -18,4 +18,14 @@ class TestRedRelayPy(unittest.TestCase):
         c = RedRelay("redrelay://jrt_tok1234567890@redrelay.onrender.com/2?node=nd_test99")
         self.assertEqual(c._endpoint(""), "https://redrelay.onrender.com/v1/nd_test99/db/2")
 
+
+    def test_ipv6_uri_reconstruction(self):
+        p = parse_redrelay_uri("http://[::1]:3000/1")
+        self.assertEqual(p["url"], "http://[::1]:3000")
+        self.assertEqual(p["db"], 1)
+        p2 = parse_redrelay_uri("redrelay://jrt_tok1234567890@[::1]:8443/2?node=nd_v6")
+        self.assertEqual(p2["url"], "https://[::1]:8443")
+        self.assertEqual(p2["db"], 2)
+        self.assertIn("[::1]:8443", mask_redrelay_uri("redrelay://jrt_tok1234567890@[::1]:8443/2?node=nd_v6"))
+
 if __name__ == "__main__": unittest.main()

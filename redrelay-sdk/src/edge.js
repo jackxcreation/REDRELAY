@@ -33,19 +33,48 @@ class RedRelayEdgeClient {
     const pfx = this.nodeId ? ("/v1/" + encodeURIComponent(this.nodeId) + "/db/" + this.db) : ("/db/" + this.db);
     return this.baseUrl + pfx + (suffix || "");
   }
+  async _fetchWithTimeout(url, init, timeoutMs, externalSignal) {
+    const ms = Math.min(30000, Math.max(100, Number(timeoutMs || this.timeoutMs)));
+    const hasAbort = typeof AbortController === "function";
+    if (!hasAbort) return this.fetchImpl(url, Object.assign({}, init, { signal: externalSignal }));
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onExtAbort = () => ctrl.abort(externalSignal && externalSignal.reason);
+    if (externalSignal) {
+      if (externalSignal.aborted) ctrl.abort(externalSignal.reason);
+      else externalSignal.addEventListener("abort", onExtAbort, { once: true });
+    }
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, ms);
+    if (timer.unref) timer.unref();
+    try {
+      return await this.fetchImpl(url, Object.assign({}, init, { signal: ctrl.signal }));
+    } catch (err) {
+      if (timedOut) {
+        throw Object.assign(new Error("RedRelayEdgeClient request timed out after " + ms + "ms"), { statusCode: 504, code: "ETIMEDOUT" });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal && typeof externalSignal.removeEventListener === "function") {
+        externalSignal.removeEventListener("abort", onExtAbort);
+      }
+    }
+  }
   async cmd(cmdArray, opts) {
     const o = opts || {};
-    const headers = { "Authorization": "Bearer " + this.token, "Content-Type": "application/json", "X-App-Name": this.app, "X-RedRelay-Consistency": o.consistency || this.consistency, "X-Timeout-Ms": String(o.timeoutMs || this.timeoutMs) };
+    const ms = Math.min(30000, Math.max(100, Number(o.timeoutMs || this.timeoutMs)));
+    const headers = { "Authorization": "Bearer " + this.token, "Content-Type": "application/json", "X-App-Name": this.app, "X-RedRelay-Consistency": o.consistency || this.consistency, "X-Timeout-Ms": String(ms) };
     if (o.idempotencyKey) headers["X-Idempotency-Key"] = String(o.idempotencyKey);
-    const res = await this.fetchImpl(this._endpoint(""), { method: "POST", headers, body: JSON.stringify(cmdArray), signal: o.signal });
+    const res = await this._fetchWithTimeout(this._endpoint(""), { method: "POST", headers, body: JSON.stringify(cmdArray) }, ms, o.signal);
     const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
     if (!res.ok || !data.ok) throw Object.assign(new Error(data.error || ("RedRelay HTTP " + res.status)), { statusCode: res.status });
     return data.result;
   }
   async pipeline(commands, opts) {
     const o = opts || {};
-    const headers = { "Authorization": "Bearer " + this.token, "Content-Type": "application/json", "X-App-Name": this.app, "X-Redis-Atomic": o.atomic ? "true" : "false" };
-    const res = await this.fetchImpl(this._endpoint("/pipeline"), { method: "POST", headers, body: JSON.stringify(commands), signal: o.signal });
+    const ms = Math.min(30000, Math.max(100, Number(o.timeoutMs || this.timeoutMs)));
+    const headers = { "Authorization": "Bearer " + this.token, "Content-Type": "application/json", "X-App-Name": this.app, "X-Redis-Atomic": o.atomic ? "true" : "false", "X-Timeout-Ms": String(ms) };
+    const res = await this._fetchWithTimeout(this._endpoint("/pipeline"), { method: "POST", headers, body: JSON.stringify(commands) }, ms, o.signal);
     const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
     if (!res.ok || !data.ok) throw Object.assign(new Error(data.error || ("RedRelay HTTP " + res.status)), { statusCode: res.status });
     return data.results;

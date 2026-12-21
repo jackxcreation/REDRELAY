@@ -43,11 +43,15 @@ jobs:
           echo "Installed: $REDIS_VER"
           echo "$REDIS_VER" | grep -Eq "v=7\." || { echo "FATAL: Expected Redis major version 7, got: $REDIS_VER"; exit 1; }
 
-      - name: Install dependencies (central-hub, redrelay, redrelay-sdk)
+      - name: Install dependencies deterministically (central-hub, redrelay, redrelay-sdk)
         run: |
-          npm --prefix central-hub ci || npm --prefix central-hub install
-          npm --prefix redrelay ci || npm --prefix redrelay install
-          npm --prefix redrelay-sdk ci || npm --prefix redrelay-sdk install
+          for pkg in central-hub redrelay redrelay-sdk; do
+            if [ -f "$pkg/package-lock.json" ]; then
+              npm --prefix "$pkg" ci
+            else
+              npm --prefix "$pkg" install --no-audit --no-fund
+            fi
+          done
 
       - name: Run Central Hub full + LIVE MongoDB 7 persistence & recovery integration tests
         env:
@@ -64,6 +68,9 @@ jobs:
 
       - name: Run RedRelay SDK full test suite
         run: npm --prefix redrelay-sdk test
+
+      - name: Run RedRelay Python SDK unit tests
+        run: python3 -m unittest discover -s redrelay-py/tests -t redrelay-py -v
 
       - name: Real tarball packaging & isolated consumer smoke test
         run: |

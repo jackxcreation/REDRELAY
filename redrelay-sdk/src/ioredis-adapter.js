@@ -100,7 +100,7 @@ class RedRelayIORedis extends EventEmitter {
     if (!this._readyPromise) {
       this._readyPromise = this.client.connect()
         .then(() => { this.emit("connect"); this.emit("ready"); })
-        .catch((err) => { this.emit("error", err); throw err; })
+        .catch((err) => { if (this.listenerCount("error") > 0) this.emit("error", err); throw err; })
         .finally(() => { this._readyPromise = null; });
     }
     await this._readyPromise;

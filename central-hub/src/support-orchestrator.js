@@ -184,6 +184,12 @@ async function notifyOnlineAdmins(eventName, payload) {
     for (const adm of admins) {
       broadcastToOwner(String(adm._id), eventName, payload);
     }
+    try {
+      const av = require("./admin-vault-orchestrator");
+      if (av && typeof av.emitAdminEvent === "function") {
+        av.emitAdminEvent("ticket_update", Object.assign({ eventName }, payload || {}));
+      }
+    } catch {}
   } catch {}
 }
 

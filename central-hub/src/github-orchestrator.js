@@ -2263,6 +2263,7 @@ async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
     let match = lr.githubRunId ? ghRuns.find((x) => String(x.id) === String(lr.githubRunId)) : null;
 
     // Exact run-ID fallback lookup if persisted githubRunId scrolled past page 1
+    let directLookupError = false;
     if (!match && lr.githubRunId && !o.skipDirectLookup) {
       try {
         const directRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs/" + encodeURIComponent(String(lr.githubRunId)));
@@ -2273,6 +2274,20 @@ async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
           updated++;
           continue;
         }
+        // Transient API / rate-limit / network failure: preserve run state & do NOT expire it!
+        directLookupError = true;
+        const upSt = (dirErr && (dirErr.upstreamStatus || dirErr.statusCode)) || 0;
+        let backoffIso = null;
+        if (upSt === 403 || upSt === 429) {
+          const waitMs = (dirErr && dirErr.retryAfterMs) ? Math.min(15 * 60 * 1000, dirErr.retryAfterMs) : 5 * 60 * 1000;
+          const untilMs = Date.now() + waitMs;
+          ghRateLimitUntil.set(oKey, untilMs);
+          backoffIso = new Date(untilMs).toISOString();
+        }
+        recordGithubSyncStatus(oKey, {
+          lastSyncError: String((dirErr && dirErr.message) || "Direct run lookup failed").slice(0, 200),
+          rateLimitBackoffUntil: backoffIso
+        });
       }
     }
 
@@ -2291,6 +2306,7 @@ async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
     }
 
     if (!match) {
+      if (directLookupError) continue;
       const nowMs = Date.now();
       const startedMs = lr.startedAt ? new Date(lr.startedAt).getTime() : 0;
       const plannedEndMs = lr.plannedEndsAt ? new Date(lr.plannedEndsAt).getTime() : 0;

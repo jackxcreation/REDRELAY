@@ -253,10 +253,19 @@
         } catch {}
         updateSyncBadge();
       });
-      es.addEventListener("vault_event", () => {
+      es.addEventListener("vault_event", (ev) => {
         sseState = "live";
         lastSyncIso = new Date().toISOString();
         updateSyncBadge();
+        try {
+          const parsed = JSON.parse(ev.data || "{}");
+          if (parsed && parsed.kind === "ticket_update" && selectedTicketId) {
+            const p = parsed.payload || {};
+            if (!p.ticketId || String(p.ticketId) === String(selectedTicketId)) {
+              notify("New update on this ticket — click Refresh to load latest message.");
+            }
+          }
+        } catch {}
         debouncedLiveRefresh();
       });
       es.onerror = () => {

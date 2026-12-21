@@ -39,7 +39,7 @@ test("v4.0 Flagship Landing: HTML, CSS, JS & 4 HD SVG assets exist, cover full p
 
   // Verify complete project showcase content (Ecosystem, Setup, Connect/SDK, Creator & Origin)
   for (const needle of [
-    "redrelay@3.2.2", "redrelay-sdk@3.0.1", "central-hub@3.0.0",
+    "redrelay@" + require("../../redrelay/package.json").version, "redrelay-sdk@" + require("../../redrelay-sdk/package.json").version, "central-hub@" + require("../package.json").version,
     "REDRELAY_URI", "RedRelayIORedis", "Android Termux", "Render Cloud", "GitHub Actions",
     "Chandan Tripathy", "jackxcreation", "2026", "Odisha, India"
   ]) {

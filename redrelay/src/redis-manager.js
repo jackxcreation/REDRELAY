@@ -45,10 +45,12 @@ class RedisManager {
   }
 
   validateDb(db) {
-    const maxDb = Number(this.cfg && this.cfg.configuredDbCount ? this.cfg.configuredDbCount : 32) - 1;
+    const isCluster = Boolean(this.cfg && this.cfg.isCluster);
+    const rawCount = isCluster ? 1 : Number((this.cfg && this.cfg.configuredDbCount) || 32);
+    const maxDb = Math.max(0, Math.min(31, (Number.isFinite(rawCount) && rawCount >= 1 ? Math.floor(rawCount) : 32) - 1));
     const dbNum = Number(db === undefined || db === null ? 0 : db);
-    if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > Math.max(31, maxDb)) {
-      throw Object.assign(new Error("DB must be an integer between 0 and " + Math.max(31, maxDb)), { statusCode: 400 });
+    if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > maxDb) {
+      throw Object.assign(new Error("DB must be an integer between 0 and " + maxDb + (isCluster ? " (Redis Cluster supports DB 0 only)" : "")), { statusCode: 400 });
     }
     return dbNum;
   }
@@ -478,6 +480,18 @@ class RedisManager {
   async startServer() {
     ensureDirs();
     if (await this.isLocalPingOk()) {
+      const pref = String((this.cfg && this.cfg.redisBackend) || "auto").toLowerCase();
+      let ownedByPid = false;
+      try {
+        const pid = Number(fs.readFileSync(REDIS_PID_FILE, "utf8").trim());
+        if (pid > 1) { process.kill(pid, 0); ownedByPid = true; }
+      } catch {}
+      if (pref === "external" || !ownedByPid) {
+        this.activeBackend = "external";
+        this._ownsRedisProcess = false;
+      } else {
+        this._ownsRedisProcess = true;
+      }
       await this.provisionAclUsers();
       return true;
     }
@@ -595,16 +609,23 @@ class RedisManager {
   }
 
   async stopServer() {
-    try {
-      await Promise.race([this.getAdminClient(0).call("SHUTDOWN", "SAVE"), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
-    } catch {}
+    const isExternal = this.activeBackend === "external" || String((this.cfg && this.cfg.redisBackend) || "").toLowerCase() === "external";
+    const ownsProcess = !isExternal && (this._ownsRedisProcess === true || Boolean(this.proc) || this.activeBackend === "docker" || fs.existsSync(REDIS_PID_FILE));
+
+    if (ownsProcess) {
+      try {
+        await Promise.race([this.getAdminClient(0).call("SHUTDOWN", "SAVE"), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+      } catch {}
+    }
     for (const c of this.clients.values()) { try { c.disconnect(); } catch {} }
     this.clients.clear();
     for (const c of this.adminClients.values()) { try { c.disconnect(); } catch {} }
     this.adminClients.clear();
+    if (!ownsProcess) return;
     if (this.activeBackend === "docker") { try { spawnSync("docker", ["stop", "redrelay-redis"], { stdio: "ignore", timeout: 5000 }); } catch {} }
     if (this.proc) { try { this.proc.kill("SIGTERM"); } catch {} this.proc = null; }
     else this.stopOwnedRedisByPidFile();
+    this._ownsRedisProcess = false;
     try { fs.unlinkSync(REDIS_PID_FILE); } catch {}
   }
 

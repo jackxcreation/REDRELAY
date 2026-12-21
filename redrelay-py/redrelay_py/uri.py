@@ -25,7 +25,8 @@ def parse_redrelay_uri(raw_uri: str, allow_insecure: bool = False) -> Dict[str, 
     path_part = (u.path or "/0").strip("/")
     db = int(path_part.split("/")[0]) if (path_part and path_part.split("/")[0].isdigit()) else 0
     if db < 0 or db > 31: raise ValueError("Redis DB index must be between 0 and 31")
-    netloc = f"{u.hostname}:{u.port}" if u.port else u.hostname
+    host_fmt = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    netloc = f"{host_fmt}:{u.port}" if u.port else host_fmt
     consistency = qs.get("consistency", ["strong"])[0]
     if consistency not in ("strong", "fast"): consistency = "strong"
     return {"url": f"{u.scheme}://{netloc}", "token": token, "db": db, "node_id": qs.get("node", [None])[0], "app": qs.get("app", ["python"])[0], "consistency": consistency}
