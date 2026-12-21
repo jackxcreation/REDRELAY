@@ -919,7 +919,7 @@
       const btn = document.getElementById("rrCliSafeBtn");
       if (btn) {
         btn.classList.toggle("is-safe", safeReadOnly);
-        btn.textContent = safeReadOnly ? "🛡 Safe Read-Only: ON" : "🛡 Safe Read-Only: OFF";
+        btn.textContent = safeReadOnly ? "Read-Only Guard: On" : "Read-Only Guard: Off";
       }
       renderHeaderAndKpis();
       const inp = document.getElementById("rrCliMainIn");
@@ -932,13 +932,14 @@
       watchTimer = null;
       if (watchIntervalSec > 0) {
         watchTimer = setInterval(() => {
+          if (document.hidden) return;
           const tab = document.getElementById("tab-cli");
           const sess = getActiveSession();
           if (tab && !tab.classList.contains("hidden") && sess.lastCmd) {
             executeSingleCommand(sess.lastCmd);
           }
         }, watchIntervalSec * 1000);
-        window.toast("Auto-Watch enabled (" + watchIntervalSec + "s) — re-runs last command automatically!", { type: "info" });
+        window.toast("Watch enabled (" + watchIntervalSec + "s) — re-runs last command automatically.", { type: "info" });
       }
       renderHeaderAndKpis();
     });
@@ -948,7 +949,7 @@
       if (!tab) return;
       const isZen = tab.classList.toggle("rr-cli-zen");
       const btn = document.getElementById("rrCliZenBtn");
-      if (btn) btn.textContent = isZen ? "✕ Exit Zen" : "⛶ Zen Mode";
+      if (btn) btn.textContent = isZen ? "Exit Fullscreen" : "Fullscreen";
     });
 
     on("rrCliExportBtn", "click", () => {

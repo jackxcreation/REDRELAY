@@ -64,20 +64,8 @@
 
     // Smooth hex-scramble decrypt effect over 420ms
     const box = m.querySelector("#rrAtEnvBox");
-    const chars = "abcdef0123456789_";
     const target = String(envLine || ("REDRELAY_URI=" + uri));
-    let step = 0;
-    const steps = 12;
-    const tmr = setInterval(() => {
-      step++;
-      const revealLen = Math.floor((step / steps) * target.length);
-      let out = target.slice(0, revealLen);
-      for (let i = revealLen; i < Math.min(target.length, revealLen + 18); i++) {
-        out += chars[(i * 7 + step * 3) % chars.length];
-      }
-      box.textContent = step >= steps ? target : out;
-      if (step >= steps) clearInterval(tmr);
-    }, 32);
+    if (box) box.textContent = target; // v6.4 instant
   }
 
   // ============================================================================
@@ -235,6 +223,7 @@
     clearInterval(dbSyncTimer);
     if (dbSyncSec <= 0) return;
     dbSyncTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 db
       const tab = document.getElementById("tab-dbs");
       const pane = document.querySelector('#tab-dbs [data-tok-pane="databases"]');
       if (tab && !tab.classList.contains("hidden") && pane && !pane.classList.contains("hidden")) {
@@ -669,6 +658,7 @@
     clearInterval(appsAutoTimer);
     if (appsAutoSec <= 0) return;
     appsAutoTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 apps
       const tab = document.getElementById("tab-apps");
       if (tab && !tab.classList.contains("hidden")) refreshAppsOverview();
     }, appsAutoSec * 1000);

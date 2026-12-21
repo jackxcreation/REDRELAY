@@ -66,18 +66,13 @@
   }
 
   function ttlRingSvg(ttlSec, maxSec) {
-    const r = 26;
-    const circ = 2 * Math.PI * r;
     const isPerm = Number(ttlSec) < 0;
     const pct = isPerm ? 100 : Math.max(2, Math.min(100, Math.round((Number(ttlSec) / Math.max(1, maxSec)) * 100)));
-    const offset = circ - (pct / 100) * circ;
     const color = isPerm ? "#10b981" : Number(ttlSec) <= 60 ? "#ef4444" : Number(ttlSec) <= 300 ? "#f59e0b" : "#38bdf8";
-    return '<div class="rr-ttl-ring">' +
-      '<svg viewBox="0 0 64 64" aria-hidden="true">' +
-        '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="5"/>' +
-        '<circle cx="32" cy="32" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="5" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/>' +
-      "</svg>" +
-      '<div class="rr-ttl-ring-txt"><span>' + esc(fmtTtlShort(ttlSec)) + "</span><small>" + (isPerm ? "PERM" : "TTL") + "</small></div>" +
+    return '<div class="rr-ttl-ring rr-hud-ttl" style="--hud-col:' + color + ';">' +
+      '<div class="rr-hud-meter-sub">' + (isPerm ? "PERSISTENT" : "TTL REMAINING") + "</div>" +
+      '<div class="rr-hud-meter-main">' + esc(fmtTtlShort(ttlSec)) + "</div>" +
+      '<div class="rr-hud-meter-track"><i style="width:' + pct + '%"></i></div>' +
     "</div>";
   }
 
@@ -460,7 +455,7 @@
   function startTtlTicker() {
     if (ttlTickTimer) return;
     ttlTickTimer = setInterval(() => {
-      if (!activeKeyObj || Number(activeKeyObj.ttl) <= 0) return;
+      if (document.hidden || !activeKeyObj || Number(activeKeyObj.ttl) <= 0) return;
       const tab = document.getElementById("tab-browser");
       if (!tab || tab.classList.contains("hidden")) return;
       activeKeyObj.ttl = Math.max(0, Number(activeKeyObj.ttl) - 1);
@@ -891,17 +886,18 @@
       clearInterval(liveAutoTimer); liveAutoTimer = null;
       if (liveAutoSec > 0) {
         liveAutoTimer = setInterval(() => {
+          if (document.hidden) return;
           const tab = document.getElementById("tab-browser");
           if (tab && !tab.classList.contains("hidden")) scanKeyspace(false);
         }, liveAutoSec * 1000);
-        window.toast("Live Keyspace refresh enabled (" + liveAutoSec + "s)", { type: "info" });
+        window.toast("Auto keyspace refresh enabled (" + liveAutoSec + "s)", { type: "info" });
       }
     });
 
     on("rrBrZenBtn", "click", () => {
       const tab = document.getElementById("tab-browser");
       const isZen = tab.classList.toggle("rr-br-zen");
-      document.getElementById("rrBrZenBtn").textContent = isZen ? "✕ Exit Zen" : "⛶ Zen";
+      document.getElementById("rrBrZenBtn").textContent = isZen ? "Exit Fullscreen" : "Fullscreen";
     });
 
     on("rrBrSelAllChk", "change", (e) => {

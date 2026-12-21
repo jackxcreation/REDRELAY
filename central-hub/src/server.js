@@ -15,7 +15,7 @@ const {
   getBaseUrl, parseCookies, extractClientIp
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
-const { mergeAlertConfig, dispatchUserIntegrations } = require("./alerts");
+const { mergeAlertConfig, dispatchUserIntegrations, markAlertResolvedCooldown } = require("./alerts");
 const { sendAdminOpsAlert, getBridgeConfig } = require("./utils/telegram-bridge");
 const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, restoreSnapshotToTarget, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
 const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes, autoAttachLiveGithubRunnerIfNeeded } = require("./github-orchestrator");
@@ -36,7 +36,7 @@ const {
   activeNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
-  issueWsTicket, getLatencyStats, gracefulShutdownRelay,
+  issueWsTicket, getLatencyStats, clearNodeAlertMetrics, gracefulShutdownRelay,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
   attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, listLogicalNodesRoutedTo, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState
@@ -848,14 +848,30 @@ app.get("/api/nodes/:nodeId/alerts", requireAuth, loadOwnedNode, async (req, res
   } catch (err) { safeError(res, err); }
 });
 
-app.post("/api/nodes/:nodeId/alerts/:alertId/ack", requireAuth, loadOwnedNode, async (req, res) => {
-  try { await Alert.updateOne({ _id: req.params.alertId, ownerId: req.user._id, nodeId: req.nodeDoc.nodeId }, { $set: { status: "acknowledged", acknowledgedAt: new Date() } }); res.json({ ok: true }); }
-  catch (err) { safeError(res, err); }
+app.post("/api/nodes/:nodeId/alerts/:alertId/ack", requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.alertId)) return res.status(400).json({ ok: false, error: "Invalid alert ID" });
+    await Alert.updateOne({ _id: req.params.alertId, ownerId: req.user._id }, { $set: { status: "acknowledged", acknowledgedAt: new Date() } });
+    res.json({ ok: true });
+  } catch (err) { safeError(res, err); }
 });
 
-app.post("/api/nodes/:nodeId/alerts/:alertId/resolve", requireAuth, loadOwnedNode, async (req, res) => {
-  try { await Alert.updateOne({ _id: req.params.alertId, ownerId: req.user._id, nodeId: req.nodeDoc.nodeId }, { $set: { status: "resolved", resolvedAt: new Date() } }); res.json({ ok: true }); }
-  catch (err) { safeError(res, err); }
+app.post("/api/nodes/:nodeId/alerts/:alertId/resolve", requireAuth, async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.alertId)) return res.status(400).json({ ok: false, error: "Invalid alert ID" });
+    const resolvedDoc = await Alert.findOneAndUpdate(
+      { _id: req.params.alertId, ownerId: req.user._id },
+      { $set: { status: "resolved", resolvedAt: new Date() } },
+      { returnDocument: "after" }
+    ).lean();
+    if (resolvedDoc) {
+      markAlertResolvedCooldown(resolvedDoc.nodeId, resolvedDoc.code);
+      if (resolvedDoc.code === "HIGH_ERROR_RATE" || resolvedDoc.code === "HIGH_LATENCY") {
+        clearNodeAlertMetrics(resolvedDoc.nodeId);
+      }
+    }
+    res.json({ ok: true });
+  } catch (err) { safeError(res, err); }
 });
 
 app.post("/api/nodes/:nodeId/alert-config", requireAuth, loadOwnedNode, async (req, res) => {
@@ -864,6 +880,8 @@ app.post("/api/nodes/:nodeId/alert-config", requireAuth, loadOwnedNode, async (r
     if (merged.webhookUrl) { merged.webhookUrl = await assertSafeWebhookUrl(merged.webhookUrl); }
     await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { alertConfig: merged } });
     const live = activeNodes.get(req.nodeDoc.nodeId); if (live) live.alertConfig = merged;
+    const routedLive = getActiveNodeForOwner(req.nodeDoc.nodeId, req.user._id);
+    if (routedLive && routedLive !== live) routedLive.alertConfig = merged;
     saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_alerts", config: merged, updatedBy: req.user.username });
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "alert_config_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated alert thresholds" });
     res.json({ ok: true, alertConfig: merged });

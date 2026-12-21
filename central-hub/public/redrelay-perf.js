@@ -32,11 +32,16 @@
   };
 
   function scoreRingSvg(score, grade) {
-    const r = 32, circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(score || 100)));
-    const offset = circ - (pct / 100) * circ;
     const col = pct >= 85 ? "#10b981" : pct >= 65 ? "#f59e0b" : "#ef4444";
-    return '<div class="rr-sec-ring"><svg viewBox="0 0 78 78" aria-hidden="true"><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="6"/><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg><div class="rr-sec-ring-txt"><span>' + esc(grade || "A+") + "</span><small>" + pct + "%</small></div></div>";
+    const lit = Math.round(pct / 10);
+    let segs = "";
+    for (let i = 0; i < 10; i++) segs += '<i class="' + (i < lit ? "on" : "") + '"></i>';
+    return '<div class="rr-sec-ring rr-hud-gauge" style="--hud-col:' + col + ';">' +
+      '<div class="rr-hud-top"><span class="rr-hud-lbl">Perf</span><span class="rr-hud-grade" style="color:' + col + ';">' + esc(grade || "A+") + "</span></div>" +
+      '<div class="rr-hud-val">' + pct + "%</div>" +
+      '<div class="rr-hud-segs" aria-hidden="true">' + segs + "</div>" +
+    "</div>";
   }
 
   function observeScrollReveals(root) {
@@ -583,6 +588,7 @@
     clearInterval(liveSyncTimer);
     if (liveSyncSec <= 0) return;
     liveSyncTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 perf
       const tab = document.getElementById("tab-perf");
       if (tab && !tab.classList.contains("hidden") && activeSubTab === "live") {
         refreshPerfOverview(false);

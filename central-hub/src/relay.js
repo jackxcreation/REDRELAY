@@ -175,6 +175,22 @@ function getLatencyStats(nodeId) {
 
 function resetMetricsForTest(nodeId) { if (nodeId) nodeMetricsMap.delete(nodeId); else nodeMetricsMap.clear(); }
 
+function clearNodeAlertMetrics(nodeId) {
+  const resetOne = (id) => {
+    const b = nodeMetricsMap.get(id);
+    if (!b) return;
+    b.recentOutcomes = [];
+    b.samples = [];
+  };
+  if (nodeId) {
+    resetOne(nodeId);
+    const route = nodeFailoverRoutes.get(nodeId);
+    if (route && route.targetNodeId) resetOne(route.targetNodeId);
+  } else {
+    for (const id of nodeMetricsMap.keys()) resetOne(id);
+  }
+}
+
 function checkTokenRateLimit(key, limitPerMin, burstOverride) {
   const ratePerMin = Math.max(60, Number(limitPerMin || DEFAULT_TOKEN_RATE_PER_MIN));
   const refillPerMs = ratePerMin / 60000;
@@ -1600,7 +1616,7 @@ function attachWebSockets(httpServer) {
         }
         const evalLat = latStats || getLatencyStats(ws.nodeId);
         const triggered = evaluateAlertConditions({ telemetry: record.lastTelemetry, redis: record.lastRedis, latency: evalLat, pendingQueueDepth: record.pending.size, reconnectsIn5m: (nodeReconnectHistory.get(ws.nodeId) || []).length, alertConfig: record.alertConfig });
-        for (const spec of triggered) raiseOrUpdateAlert(ws.ownerId, ws.nodeId, spec, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a, ws.nodeId));
+        for (const spec of triggered) raiseOrUpdateAlert(ws.ownerId, ws.nodeId, spec, record.alertConfig && record.alertConfig.webhookUrl, (a) => broadcastToOwner(ws.ownerId, "alert", a, ws.nodeId), record.alertConfig);
         autoResolveClearedAlerts(ws.ownerId, ws.nodeId, triggered.map((t) => t.code)).catch(() => {});
         if (typeof relayLifecycleHooks.onNodeTelemetry === "function") { try { relayLifecycleHooks.onNodeTelemetry(record); } catch {} }
 
@@ -1814,7 +1830,7 @@ module.exports = {
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety,
   areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
-  recordNodeMetric, getLatencyStats, resetMetricsForTest, renderPrometheusMetrics,
+  recordNodeMetric, getLatencyStats, resetMetricsForTest, clearNodeAlertMetrics, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState, setCloudKeepAliveOptions, listCloudPingStatesForOwner, clampCloudPingIntervalMs,

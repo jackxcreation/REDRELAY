@@ -193,11 +193,37 @@ async function dispatchUserIntegrations(ownerId, alertObj) {
 
 // Throttle alert DB writes per (nodeId:code) to max 1 update per 60s to prevent Mongo write storms
 const alertWriteThrottle = new Map();
+// Prevent resolved alerts from immediately re-firing & spamming Telegram/UI (default 15m cooldown)
+const resolvedAlertCooldown = new Map();
+const MANUAL_RESOLVE_COOLDOWN_MS = 15 * 60 * 1000;
 
-async function raiseOrUpdateAlert(ownerId, nodeId, alertSpec, webhookUrl, onBroadcast) {
-  try {
-    const tKey = nodeId + ":" + alertSpec.code;
+function markAlertResolvedCooldown(nodeId, code, durationMs) {
+  if (!nodeId) return;
+  const until = Date.now() + Math.max(60000, Number(durationMs || MANUAL_RESOLVE_COOLDOWN_MS));
+  if (code) resolvedAlertCooldown.set(String(nodeId) + ":" + String(code), until);
+  else resolvedAlertCooldown.set(String(nodeId) + ":*", until);
+  if (resolvedAlertCooldown.size > 4000) {
     const now = Date.now();
+    for (const [k, exp] of resolvedAlertCooldown.entries()) { if (exp <= now) resolvedAlertCooldown.delete(k); }
+  }
+}
+
+function isAlertInResolveCooldown(nodeId, code) {
+  const now = Date.now();
+  const exact = resolvedAlertCooldown.get(String(nodeId) + ":" + String(code)) || 0;
+  const wild = resolvedAlertCooldown.get(String(nodeId) + ":*") || 0;
+  return Math.max(exact, wild) > now;
+}
+
+async function raiseOrUpdateAlert(ownerId, nodeId, alertSpec, webhookUrl, onBroadcast, alertConfig) {
+  try {
+    const now = Date.now();
+    if (alertConfig && alertConfig.mutedUntil) {
+      const mTs = new Date(alertConfig.mutedUntil).getTime();
+      if (Number.isFinite(mTs) && mTs > now) return null;
+    }
+    if (isAlertInResolveCooldown(nodeId, alertSpec.code)) return null;
+    const tKey = nodeId + ":" + alertSpec.code;
     const lastWrite = alertWriteThrottle.get(tKey) || 0;
     if (now - lastWrite < 60000) return null;
     alertWriteThrottle.set(tKey, now);
@@ -252,4 +278,4 @@ async function autoResolveClearedAlerts(ownerId, nodeId, activeCodes) {
   } catch { return 0; }
 }
 
-module.exports = { DEFAULT_ALERT_CONFIG, ALERT_PRESETS, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, dispatchWebhook, dispatchUserIntegrations, shouldSendForEventFilter };
+module.exports = { DEFAULT_ALERT_CONFIG, ALERT_PRESETS, mergeAlertConfig, evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, markAlertResolvedCooldown, isAlertInResolveCooldown, dispatchWebhook, dispatchUserIntegrations, shouldSendForEventFilter };

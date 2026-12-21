@@ -37,8 +37,8 @@
       if (raw.accent && ["coral", "cyan", "emerald", "violet", "amber"].includes(raw.accent)) {
         document.documentElement.setAttribute("data-accent", raw.accent);
       }
-      document.documentElement.setAttribute("data-glass-tilt", raw.cardTilt === false ? "off" : "on");
-      document.documentElement.setAttribute("data-glass-spot", raw.pointerSpotlight === false ? "off" : "on");
+      document.documentElement.setAttribute("data-glass-tilt", raw.cardTilt === true ? "on" : "off");
+      document.documentElement.setAttribute("data-glass-spot", raw.pointerSpotlight === true ? "on" : "off");
       document.documentElement.setAttribute("data-glass-ripple", raw.buttonRipple === false ? "off" : "on");
       document.documentElement.setAttribute("data-glass-stagger", raw.tabAnimations === false ? "off" : "on");
       document.documentElement.setAttribute("data-density", raw.compactDensity ? "compact" : "comfortable");
@@ -269,6 +269,9 @@
 
   if (!prefersReduced && !isCoarsePointer) {
     document.addEventListener("pointermove", (e) => {
+      const rootEl = document.documentElement;
+      if (rootEl.getAttribute("data-glass-fx") === "lite") return;
+      if (rootEl.getAttribute("data-glass-spot") === "off" && rootEl.getAttribute("data-glass-tilt") === "off") return;
       pendingPointer = { x: e.clientX, y: e.clientY, target: e.target };
       if (!rafScheduled) {
         rafScheduled = true;
@@ -326,12 +329,14 @@
   function staggerSection(sectionEl) {
     if (!sectionEl || prefersReduced || document.documentElement.getAttribute("data-glass-fx") === "lite" || document.documentElement.getAttribute("data-glass-stagger") === "off") return;
     const targets = sectionEl.querySelectorAll(":scope > .kpi-strip, :scope > .v5-flow-hero, :scope > .v5-quick-bar, :scope > .rr-guide-hero, :scope > .rr-guide-tabs, :scope > .rr-arch-card, :scope > .card, :scope > .grid > .card, :scope > .rr-step-grid > .rr-step-card, :scope > .browser-split > .card");
-    targets.forEach((el, idx) => {
-      if (idx > 11) return;
-      el.classList.remove("rr-stagger-in");
-      el.style.setProperty("--rr-stagger", (idx * 32) + "ms");
-      void el.offsetWidth;
-      el.classList.add("rr-stagger-in");
+    // v6.4: zero forced layout reflow in staggerSection
+    const list = Array.prototype.slice.call(targets, 0, 6);
+    list.forEach((el) => el.classList.remove("rr-stagger-in"));
+    requestAnimationFrame(() => {
+      list.forEach((el, idx) => {
+        el.style.setProperty("--rr-stagger", (idx * 18) + "ms");
+        el.classList.add("rr-stagger-in");
+      });
     });
   }
 

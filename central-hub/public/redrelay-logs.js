@@ -799,6 +799,7 @@
       clearInterval(autoRefreshTimer);
       if (autoRefreshOn) {
         autoRefreshTimer = setInterval(() => {
+          if (document.hidden) return; // v6.4 logs
           const tab = document.getElementById("tab-logs");
           if (tab && !tab.classList.contains("hidden")) refreshAllLogs();
         }, 10000);

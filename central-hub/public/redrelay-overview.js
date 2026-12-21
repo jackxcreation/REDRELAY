@@ -5,7 +5,7 @@
   let overviewCache = null;
   let experienceMode = "hybrid"; // beginner | hybrid | pro
   let alertSoundOn = false;
-  let autoSyncSec = 5;
+  let autoSyncSec = 10;
   let autoSyncTimer = null;
   let quickLang = "sdk";
   let opsSeries = [];
@@ -33,11 +33,16 @@
   };
 
   function scoreRingSvg(score, grade) {
-    const r = 32, circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(score || 100)));
-    const offset = circ - (pct / 100) * circ;
     const col = pct >= 85 ? "#10b981" : pct >= 65 ? "#f59e0b" : "#ef4444";
-    return '<div class="rr-sec-ring"><svg viewBox="0 0 78 78" aria-hidden="true"><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="6"/><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg><div class="rr-sec-ring-txt"><span>' + esc(grade || "A+") + "</span><small>" + pct + "%</small></div></div>";
+    const lit = Math.round(pct / 10);
+    let segs = "";
+    for (let i = 0; i < 10; i++) segs += '<i class="' + (i < lit ? "on" : "") + '"></i>';
+    return '<div class="rr-sec-ring rr-hud-gauge" style="--hud-col:' + col + ';">' +
+      '<div class="rr-hud-top"><span class="rr-hud-lbl">Health</span><span class="rr-hud-grade" style="color:' + col + ';">' + esc(grade || "A+") + "</span></div>" +
+      '<div class="rr-hud-val">' + pct + "%</div>" +
+      '<div class="rr-hud-segs" aria-hidden="true">' + segs + "</div>" +
+    "</div>";
   }
 
   function playSubtleChime(isCrit) {
@@ -66,7 +71,9 @@
       barWrap.innerHTML = '<div class="rr-ov-scroll-bar" id="rrOvScrollBar"></div>';
       document.body.appendChild(barWrap);
 
+      let ovScrollRaf = false;
       const updateScroll = () => {
+        ovScrollRaf = false;
         const tab = document.getElementById("tab-overview");
         const onOv = tab && !tab.classList.contains("hidden");
         barWrap.classList.toggle("active", Boolean(onOv));
@@ -76,8 +83,9 @@
         const fill = document.getElementById("rrOvScrollBar");
         if (fill) fill.style.width = pct.toFixed(1) + "%";
       };
-      window.addEventListener("scroll", updateScroll, { passive: true });
-      window.addEventListener("resize", updateScroll, { passive: true });
+      const schedScroll = () => { if (!ovScrollRaf) { ovScrollRaf = true; requestAnimationFrame(updateScroll); } };
+      window.addEventListener("scroll", schedScroll, { passive: true });
+      window.addEventListener("resize", schedScroll, { passive: true });
       setTimeout(updateScroll, 150);
     }
 
@@ -125,16 +133,7 @@
 
     const box = m.querySelector("#rrOuEnv");
     const target = String(envLine || ("REDRELAY_URI=" + uri));
-    const chars = "abcdef0123456789_";
-    let step = 0;
-    const tmr = setInterval(() => {
-      step++;
-      const rev = Math.floor((step / 12) * target.length);
-      let s = target.slice(0, rev);
-      for (let i = rev; i < Math.min(target.length, rev + 16); i++) s += chars[(i * 5 + step * 3) % chars.length];
-      box.textContent = step >= 12 ? target : s;
-      if (step >= 12) clearInterval(tmr);
-    }, 30);
+    if (box) box.textContent = target; // v6.4 instant render
   }
 
   function mountOverviewStudio() {
@@ -188,14 +187,14 @@
             '<button type="button" class="btn btn-cyan btn-sm" id="rrOvQuickUriBtn">' + IC.key + " Quick URI</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvDocTopBtn">' + IC.shield + " Run Doctor</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvBgsaveBtn">' + IC.save + " BGSAVE</button>" +
-            '<select id="rrOvAutoSel" style="width:112px;min-height:34px;font-size:12px;" aria-label="Auto Sync"><option value="0">Sync: Off</option><option value="3">Live: 3s</option><option value="5" selected>Live: 5s</option><option value="10">Live: 10s</option></select>' +
+            '<select id="rrOvAutoSel" style="width:112px;min-height:34px;font-size:12px;" aria-label="Auto Sync"><option value="0">Sync: Off</option><option value="5">Live: 5s</option><option value="10" selected>Live: 10s</option><option value="30">Live: 30s</option></select>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvExportBtn">' + IC.dl + " Export</button>" +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrOvRefBtn" title="Refresh All" aria-label="Refresh">' + IC.sync + "</button>" +
           "</div>" +
         "</div>" +
       "</div>" +
 
-      // 3. ANIMATED LIVE ALERT TICKER & INCIDENT STRIP
+      // 3. INCIDENT STATUS STRIP
       '<div id="ovSecAlerts" class="rr-ov-alert-strip" data-ov-reveal="up" data-ov-delay="40">' +
         '<div class="flex justify-between items-center wrap gap-8">' +
           '<div class="flex items-center gap-8 wrap">' +
@@ -203,7 +202,7 @@
             '<strong id="rrOvAlHeadline" style="font-size:13.5px;">Zero open critical incidents across your fleet.</strong>' +
           "</div>" +
           '<div class="flex gap-6 wrap">' +
-            '<button type="button" class="btn btn-ghost btn-xs" id="rrOvTestAlertBtn">⚡ Test Animated Alert</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrOvTestAlertBtn">Test Alert</button>' +
             '<button type="button" class="btn btn-cyan btn-xs hidden" id="rrOvResAllAlBtn">✓ Resolve All</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="alerts">Open Alert Center →</button>' +
           "</div>" +
@@ -428,7 +427,7 @@
     if (rh) rh.innerHTML = scoreRingSvg(h.score, h.grade);
     setTxt("rrOvHeroBeacon", an ? (an.online ? ("ONLINE · " + an.nodeName) : ("OFFLINE · " + an.nodeName)) : "NO DEVICE LINKED");
     setTxt("rrOvHeroSyncBadge", "Sync " + overviewCache.syncMs + "ms · Atlas " + (hub.dbConnected ? "OK" : "ERR"));
-    setTxt("rrOvHeroTitle", "Welcome back, @" + (overviewCache.user && overviewCache.user.username || "operator") + " — RedRelay Live Command");
+    setTxt("rrOvHeroTitle", "Workspace Overview · @" + (overviewCache.user && overviewCache.user.username || "operator"));
 
     // Live Animated Alert Strip
     const strip = document.getElementById("ovSecAlerts");
@@ -602,6 +601,7 @@
     clearInterval(autoSyncTimer);
     if (autoSyncSec <= 0) return;
     autoSyncTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 ov
       const tab = document.getElementById("tab-overview");
       if (tab && !tab.classList.contains("hidden")) refreshOverviewCommandCenter(false);
     }, autoSyncSec * 1000);
@@ -799,7 +799,7 @@
       const nid = window.state && window.state.activeNodeId;
       if (!nid) return;
       try {
-        await window.api("/api/nodes/" + encodeURIComponent(nid) + "/alerts/bulk", { method: "POST", body: { action: "resolve_all" } });
+        await window.api("/api/nodes/" + encodeURIComponent(nid) + "/alerts/bulk", { method: "POST", body: { action: "resolve_all", scope: "all" } });
         window.toast("Resolved all open alerts!", { type: "success" });
         refreshOverviewCommandCenter(false);
       } catch (err) { window.toast(err.message, { type: "error" }); }
@@ -840,7 +840,7 @@
   // Override legacy refreshOverviewLive so switching active node or opening Overview syncs v5.2 Studio!
   const prevRefOv = window.refreshOverviewLive;
   window.refreshOverviewLive = async function v52RefreshOverview() {
-    if (typeof prevRefOv === "function") prevRefOv().catch(() => {});
+    if (!mounted && typeof prevRefOv === "function") prevRefOv().catch(() => {});
     await refreshOverviewCommandCenter(true);
   };
 

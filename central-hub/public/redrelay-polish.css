@@ -122,6 +122,307 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 
+/* === v6.4 PRECISION TELEMETRY & 60FPS PERFORMANCE ENGINE === */
+
+/* 1. Kill idle GPU burn: stop floating logo bob, aurora blur drift, and shadow-pulse paints */
+.redis-anim .layer-top,
+.redis-anim .layer-mid,
+.redis-anim .layer-bot,
+.redis-anim circle {
+  animation: none !important;
+}
+.rr-aura-orb {
+  animation: none !important;
+  will-change: auto !important;
+  opacity: 0.1 !important;
+}
+.rr-br-beacon i,
+.rr-cli-beacon i,
+.rr-live-sync-pill i,
+.rr-rel-beacon i,
+.rr-ren-beacon i,
+.rr-log-beacon i {
+  animation: none !important;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2) !important;
+}
+
+/* 2. Remove stacked card/pane backdrop-filter blur bottlenecks (keeps window locked at 60fps) */
+.card,
+.kpi-cell,
+.kpi-strip,
+.rr-ov-hero,
+.rr-ov-kpi,
+.rr-ov-alert-strip,
+.rr-br-hero,
+.rr-br-kpi,
+.rr-br-search-dock,
+.rr-br-pane,
+.rr-cli-hero,
+.rr-cli-kpi,
+.rr-cli-side,
+.rr-gh-hero,
+.rr-gh-slot-card,
+.rr-ren-hero,
+.rr-ren-card,
+.rr-log-hero,
+.rr-rel-hero,
+.rr-tok-hero,
+.rr-tok-kpi,
+.rr-flt-hero,
+.rr-flt-card,
+.rr-prf-hero,
+.rr-pf-hero,
+.rr-pf-integ-card,
+.rr-dba-hero,
+.rr-set-shell,
+#toastStack .toast {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Clean high-contrast obsidian graphite surfaces (zero radial neon soup) */
+.rr-ov-hero,
+.rr-br-hero,
+.rr-cli-hero,
+.rr-gh-hero,
+.rr-ren-hero,
+.rr-log-hero,
+.rr-rel-hero,
+.rr-tok-hero,
+.rr-flt-hero,
+.rr-prf-hero,
+.rr-pf-hero,
+.rr-dba-hero {
+  background: #0d121d !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 6px 20px -10px rgba(0, 0, 0, 0.55) !important;
+  animation: none !important;
+}
+.rr-ov-hero::after,
+.rr-br-hero::after,
+.rr-cli-hero::after,
+.rr-gh-hero::after,
+.rr-ren-hero::after,
+.rr-log-hero::after,
+.rr-rel-hero::after,
+.rr-tok-hero::after,
+.rr-flt-hero::after,
+.rr-prf-hero::after,
+.rr-pf-hero::after {
+  height: 1px !important;
+  opacity: 0.45;
+}
+[data-theme="light"] .rr-ov-hero,
+[data-theme="light"] .rr-br-hero,
+[data-theme="light"] .rr-cli-hero,
+[data-theme="light"] .rr-gh-hero,
+[data-theme="light"] .rr-ren-hero,
+[data-theme="light"] .rr-log-hero,
+[data-theme="light"] .rr-rel-hero,
+[data-theme="light"] .rr-tok-hero,
+[data-theme="light"] .rr-flt-hero,
+[data-theme="light"] .rr-prf-hero,
+[data-theme="light"] .rr-pf-hero,
+[data-theme="light"] .rr-dba-hero {
+  background: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.11) !important;
+  box-shadow: 0 4px 16px -8px rgba(15, 23, 42, 0.1) !important;
+}
+
+/* 3. Replace sluggish 660ms slide-reveals & cartoon overshoot bounces with crisp 140ms motion */
+[data-ov-reveal],
+[data-pf-reveal] {
+  opacity: 1 !important;
+  transform: none !important;
+  will-change: auto !important;
+  transition: opacity 150ms ease !important;
+}
+#mainArea > section.rr-atp-enter {
+  animation: rrAtpTabIn 160ms cubic-bezier(0.2, 0, 0, 1) both !important;
+}
+#toastStack .toast {
+  animation: rrToastPop 180ms cubic-bezier(0.2, 0, 0, 1) both !important;
+  background: rgba(13, 18, 29, 0.98) !important;
+}
+#toastStack .toast.critical {
+  animation: rrToastPop 180ms cubic-bezier(0.2, 0, 0, 1) both !important;
+}
+#toastStack .toast .toast-ic {
+  animation: none !important;
+}
+[data-theme="light"] #toastStack .toast {
+  background: rgba(255, 255, 255, 0.98) !important;
+}
+.btn,
+.rr-threat-btn,
+#rrBrProRoot .btn {
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, opacity 130ms ease !important;
+}
+#rrBrProRoot .btn:hover:not(:disabled),
+#rrBrProRoot .btn:active:not(:disabled),
+.rr-threat-btn:hover {
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+/* 4. Modern Precision Segmented Telemetry HUD (replaces chunky cartoon SVG rings) */
+.rr-sec-ring.rr-hud-gauge {
+  width: auto !important;
+  min-width: 122px;
+  height: auto !important;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgba(7, 10, 18, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+}
+[data-theme="light"] .rr-sec-ring.rr-hud-gauge {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+.rr-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rr-hud-lbl {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.rr-hud-grade {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid currentColor;
+  line-height: 1.3;
+}
+.rr-hud-val {
+  font-family: var(--mono);
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  line-height: 1;
+}
+.rr-hud-segs {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 3px;
+  height: 5px;
+}
+.rr-hud-segs i {
+  display: block;
+  height: 100%;
+  border-radius: 1.5px;
+  background: rgba(148, 163, 184, 0.16);
+}
+.rr-hud-segs i.on {
+  background: var(--hud-col, #10b981);
+}
+
+/* Compact Fleet Mini Score Pill (replaces 48px cartoon circle) */
+.rr-mini-ring.rr-hud-mini {
+  width: auto !important;
+  min-width: 68px;
+  height: auto !important;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(7, 10, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+[data-theme="light"] .rr-mini-ring.rr-hud-mini {
+  background: #f1f5f9;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+.rr-hud-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.rr-hud-mini-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.rr-hud-mini-bar i {
+  display: block;
+  height: 100%;
+  background: var(--hud-col, #10b981);
+}
+
+/* Precision Horizontal Meter (GitHub Slots, Render RAM & Browser TTL) */
+.rr-gh-ring-wrap.rr-hud-meter,
+.rr-ren-ring.rr-hud-meter,
+.rr-ttl-ring.rr-hud-ttl {
+  width: 100% !important;
+  min-width: 112px;
+  max-width: 165px;
+  height: auto !important;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(7, 10, 18, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+[data-theme="light"] .rr-gh-ring-wrap.rr-hud-meter,
+[data-theme="light"] .rr-ren-ring.rr-hud-meter,
+[data-theme="light"] .rr-ttl-ring.rr-hud-ttl {
+  background: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.11);
+}
+.rr-hud-meter-main {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  line-height: 1.1;
+}
+.rr-hud-meter-sub {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+.rr-hud-meter-track {
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.rr-hud-meter-track i {
+  display: block;
+  height: 100%;
+  background: var(--hud-col, #38bdf8);
+  transition: width 220ms ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rr-atp-laser, #mainArea > section.rr-atp-enter, .btn::after, .rr-threat-btn.lvl-high {
     animation: none !important; transition: none !important;

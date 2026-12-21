@@ -36,17 +36,22 @@
 
   function scoreRingSvg(score, grade, size) {
     const isHero = size === "hero";
-    const s = isHero ? 78 : 48;
-    const r = isHero ? 32 : 19;
-    const sw = isHero ? 6 : 4;
-    const circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(score || 100)));
-    const offset = circ - (pct / 100) * circ;
     const col = pct >= 85 ? "#10b981" : pct >= 65 ? "#f59e0b" : "#ef4444";
     if (isHero) {
-      return '<div class="rr-sec-ring"><svg viewBox="0 0 78 78" aria-hidden="true"><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="' + sw + '"/><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="' + sw + '" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg><div class="rr-sec-ring-txt"><span>' + esc(grade) + "</span><small>" + pct + "%</small></div></div>";
+      const lit = Math.round(pct / 10);
+      let segs = "";
+      for (let i = 0; i < 10; i++) segs += '<i class="' + (i < lit ? "on" : "") + '"></i>';
+      return '<div class="rr-sec-ring rr-hud-gauge" style="--hud-col:' + col + ';">' +
+        '<div class="rr-hud-top"><span class="rr-hud-lbl">Fleet</span><span class="rr-hud-grade" style="color:' + col + ';">' + esc(grade || "A+") + "</span></div>" +
+        '<div class="rr-hud-val">' + pct + "%</div>" +
+        '<div class="rr-hud-segs" aria-hidden="true">' + segs + "</div>" +
+      "</div>";
     }
-    return '<div class="rr-mini-ring" title="Health Score ' + pct + '%"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="' + sw + '"/><circle cx="24" cy="24" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="' + sw + '" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg><span>' + pct + "</span></div>";
+    return '<div class="rr-mini-ring rr-hud-mini" style="--hud-col:' + col + ';" title="Health Score ' + pct + '%">' +
+      '<div class="rr-hud-mini-row"><span style="color:' + col + ';">' + esc(grade || "A+") + "</span><span>" + pct + "%</span></div>" +
+      '<div class="rr-hud-mini-bar"><i style="width:' + pct + '%"></i></div>' +
+    "</div>";
   }
 
   function mountFleetStudio() {

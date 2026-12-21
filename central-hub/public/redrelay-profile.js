@@ -29,11 +29,16 @@
   };
 
   function scoreRingSvg(score, grade) {
-    const r = 32, circ = 2 * Math.PI * r;
     const pct = Math.max(0, Math.min(100, Number(score || 100)));
-    const offset = circ - (pct / 100) * circ;
     const col = pct >= 85 ? "#10b981" : pct >= 65 ? "#f59e0b" : "#ef4444";
-    return '<div class="rr-sec-ring"><svg viewBox="0 0 78 78" aria-hidden="true"><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="6"/><circle cx="39" cy="39" r="' + r + '" fill="none" stroke="' + col + '" stroke-width="6" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/></svg><div class="rr-sec-ring-txt"><span>' + esc(grade || "A+") + "</span><small>" + pct + "%</small></div></div>";
+    const lit = Math.round(pct / 10);
+    let segs = "";
+    for (let i = 0; i < 10; i++) segs += '<i class="' + (i < lit ? "on" : "") + '"></i>';
+    return '<div class="rr-sec-ring rr-hud-gauge" style="--hud-col:' + col + ';">' +
+      '<div class="rr-hud-top"><span class="rr-hud-lbl">Security</span><span class="rr-hud-grade" style="color:' + col + ';">' + esc(grade || "A+") + "</span></div>" +
+      '<div class="rr-hud-val">' + pct + "%</div>" +
+      '<div class="rr-hud-segs" aria-hidden="true">' + segs + "</div>" +
+    "</div>";
   }
 
   function avatarBgById(id) {
@@ -58,7 +63,9 @@
       wrap.className = "rr-pf-scroll-prog";
       wrap.innerHTML = '<div class="rr-pf-scroll-bar" id="rrPfScrollBar"></div>';
       document.body.appendChild(wrap);
+      let pfScrollRaf = false;
       const upd = () => {
+        pfScrollRaf = false;
         const tab = document.getElementById("tab-profile");
         const active = tab && !tab.classList.contains("hidden");
         wrap.classList.toggle("active", Boolean(active));
@@ -68,8 +75,9 @@
         const fill = document.getElementById("rrPfScrollBar");
         if (fill) fill.style.width = pct.toFixed(1) + "%";
       };
-      window.addEventListener("scroll", upd, { passive: true });
-      window.addEventListener("resize", upd, { passive: true });
+      const schedUpd = () => { if (!pfScrollRaf) { pfScrollRaf = true; requestAnimationFrame(upd); } };
+      window.addEventListener("scroll", schedUpd, { passive: true });
+      window.addEventListener("resize", schedUpd, { passive: true });
     }
     const items = root.querySelectorAll("[data-pf-reveal]");
     if (typeof IntersectionObserver !== "function") { items.forEach((x) => x.classList.add("is-visible")); return; }

@@ -23,17 +23,12 @@
   }
 
   function ramRingSvg(pct, usedMb, maxMb, isOom) {
-    const r = 39;
-    const circ = 2 * Math.PI * r;
     const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
-    const offset = circ - (clamped / 100) * circ;
     const color = isOom ? "#ef4444" : clamped >= 70 ? "#f59e0b" : "#38bdf8";
-    return '<div class="rr-ren-ring">' +
-      '<svg viewBox="0 0 94 94" aria-hidden="true">' +
-        '<circle cx="47" cy="47" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="6.5"/>' +
-        '<circle cx="47" cy="47" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/>' +
-      "</svg>" +
-      '<div class="rr-ren-ring-txt"><span>' + clamped + '%</span><small>' + usedMb + "/" + maxMb + "M</small></div>" +
+    return '<div class="rr-ren-ring rr-hud-meter" style="--hud-col:' + color + ';">' +
+      '<div class="rr-hud-meter-sub">RAM · ' + usedMb + "/" + maxMb + " MB</div>" +
+      '<div class="rr-hud-meter-main">' + clamped + "%</div>" +
+      '<div class="rr-hud-meter-track"><i style="width:' + clamped + '%"></i></div>' +
     "</div>";
   }
 
@@ -578,12 +573,13 @@
   function startCountdownTicker() {
     if (countdownTimer) return;
     countdownTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 render
       const tab = document.getElementById("tab-render");
       if (!tab || tab.classList.contains("hidden")) return;
       if (activeSubTab === "fleet" && overviewCache && overviewCache.nodes && overviewCache.nodes.length) {
         renderFleetCards();
       }
-    }, 1000);
+    }, 15000);
   }
 
   async function scanRenderData() {

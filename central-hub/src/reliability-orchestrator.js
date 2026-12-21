@@ -4,9 +4,9 @@ const mongoose = require("mongoose");
 const { Node, Alert, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest, AuditLog } = require("./models");
 const { assertSafeWebhookUrl, signWebhookPayload } = require("./utils/crypto");
 const { recordAuditLog, saveSystemConfig } = require("./db-logger");
-const { ALERT_PRESETS, mergeAlertConfig, evaluateAlertConditions } = require("./alerts");
+const { ALERT_PRESETS, mergeAlertConfig, evaluateAlertConditions, markAlertResolvedCooldown } = require("./alerts");
 const { captureNodeSnapshot } = require("./failover");
-const { activeNodes, sendToNode, getLatencyStats, getActiveNodeForOwner, broadcastToOwner } = require("./relay");
+const { activeNodes, sendToNode, getLatencyStats, clearNodeAlertMetrics, getActiveNodeForOwner, broadcastToOwner } = require("./relay");
 
 function buildAlertTimeline(alerts) {
   const buckets = 12;
@@ -136,22 +136,41 @@ function attachReliabilityRoutes(app, deps) {
   app.post("/api/nodes/:nodeId/alerts/bulk", requireAuth, loadOwnedNode, async (req, res) => {
     try {
       const action = String((req.body && req.body.action) || "").trim();
-      const baseFilter = { ownerId: req.user._id, nodeId: req.nodeDoc.nodeId };
+      const scopeAll = Boolean(req.body && req.body.scope === "all");
+      const liveForNode = getActiveNodeForOwner(req.nodeDoc.nodeId, req.user._id);
+      const nodeIds = Array.from(new Set([req.nodeDoc.nodeId, liveForNode && liveForNode.nodeId].filter(Boolean)));
+      const baseFilter = scopeAll
+        ? { ownerId: req.user._id }
+        : (req.nodeDoc.runtimeType === "github"
+          ? { ownerId: req.user._id, $or: [{ nodeId: { $in: nodeIds } }, { nodeId: /^nd_ghr_/ }] }
+          : { ownerId: req.user._id, nodeId: { $in: nodeIds } });
       let affected = 0;
 
       if (action === "ack_all") {
         const r = await Alert.updateMany({ ...baseFilter, status: "open" }, { $set: { status: "acknowledged", acknowledgedAt: new Date() } });
         affected = r.modifiedCount || 0;
       } else if (action === "resolve_all") {
+        const openDocs = await Alert.find({ ...baseFilter, status: { $in: ["open", "acknowledged"] } }).select("nodeId code").lean().catch(() => []);
         const r = await Alert.updateMany({ ...baseFilter, status: { $in: ["open", "acknowledged"] } }, { $set: { status: "resolved", resolvedAt: new Date() } });
         affected = r.modifiedCount || 0;
+        const touchedNodes = new Set(nodeIds);
+        for (const d of openDocs) {
+          if (d && d.nodeId) {
+            touchedNodes.add(d.nodeId);
+            markAlertResolvedCooldown(d.nodeId, d.code);
+          }
+        }
+        for (const tid of touchedNodes) {
+          markAlertResolvedCooldown(tid, null);
+          clearNodeAlertMetrics(tid);
+        }
       } else if (action === "clear_resolved") {
         const r = await Alert.deleteMany({ ...baseFilter, status: "resolved" });
         affected = r.deletedCount || 0;
       } else if (action === "delete_one") {
         const id = String((req.body && req.body.alertId) || "").trim();
         if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ ok: false, error: "Invalid alert ID" });
-        const r = await Alert.deleteOne({ ...baseFilter, _id: id });
+        const r = await Alert.deleteOne({ ownerId: req.user._id, _id: id });
         affected = r.deletedCount || 0;
       } else {
         return res.status(400).json({ ok: false, error: "Unsupported bulk alert action" });
@@ -175,6 +194,8 @@ function attachReliabilityRoutes(app, deps) {
       await Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { alertConfig: merged } });
       const live = activeNodes.get(req.nodeDoc.nodeId);
       if (live) live.alertConfig = merged;
+      const routedLiveMute = getActiveNodeForOwner(req.nodeDoc.nodeId, req.user._id);
+      if (routedLiveMute && routedLiveMute !== live) routedLiveMute.alertConfig = merged;
       recordAuditLog({
         ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: mins > 0 ? "alerts_muted" : "alerts_unmuted",
         level: "info", actor: req.user.username, ip: extractClientIp(req),

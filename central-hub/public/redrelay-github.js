@@ -38,16 +38,11 @@
   }
 
   function ringSvg(pct, color, mainTxt, subTxt) {
-    const r = 38;
-    const circ = 2 * Math.PI * r;
-    const clamped = Math.max(0, Math.min(100, pct));
-    const offset = circ - (clamped / 100) * circ;
-    return '<div class="rr-gh-ring-wrap">' +
-      '<svg viewBox="0 0 92 92" aria-hidden="true">' +
-        '<circle cx="46" cy="46" r="' + r + '" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="6.5"/>' +
-        '<circle cx="46" cy="46" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="' + circ.toFixed(1) + '" stroke-dashoffset="' + offset.toFixed(1) + '"/>' +
-      "</svg>" +
-      '<div class="rr-gh-ring-txt"><span>' + esc(mainTxt) + "</span><small>" + esc(subTxt) + "</small></div>" +
+    const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
+    return '<div class="rr-gh-ring-wrap rr-hud-meter" style="--hud-col:' + color + ';">' +
+      '<div class="rr-hud-meter-sub">' + esc(subTxt) + "</div>" +
+      '<div class="rr-hud-meter-main">' + esc(mainTxt) + "</div>" +
+      '<div class="rr-hud-meter-track"><i style="width:' + clamped + '%"></i></div>' +
     "</div>";
   }
 
@@ -552,15 +547,18 @@
 
   function startCountdownTicker() {
     if (countdownTimer) return;
+    let ghTick = 0;
     countdownTimer = setInterval(() => {
+      if (document.hidden) return; // v6.4 gh
       const tab = document.getElementById("tab-github");
       if (!tab || tab.classList.contains("hidden")) return;
+      ghTick++;
       if (workflowsCache && workflowsCache.activeRun) {
         const remEl = document.getElementById("rrGhKpiRem");
         if (remEl && workflowsCache.activeRun.plannedEndsAt) {
           remEl.textContent = fmtCountdown(workflowsCache.activeRun.plannedEndsAt).text;
         }
-        if (activeSubTab === "deck") renderSlotsMatrix();
+        if (activeSubTab === "deck" && ghTick % 15 === 0) renderSlotsMatrix();
       }
     }, 1000);
   }
