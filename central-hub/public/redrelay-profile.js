@@ -564,7 +564,7 @@
       emVerB.className = "badge " + (em.verified ? "b-green" : "b-purple");
     }
     const emAddrIn = document.getElementById("rrPfEmAddrIn");
-    if (emAddrIn && !emAddrIn.value) emAddrIn.value = em.address || (profileCache.account && profileCache.account.email) || "";
+    if (emAddrIn && !emAddrIn.value) emAddrIn.value = em.address || (profileCache.user && profileCache.user.email) || "";
     const emEn = document.getElementById("rrPfEmEnableChk");
     if (emEn) emEn.checked = Boolean(em.enabled);
     const emEv = em.events || {};
@@ -623,7 +623,6 @@
     // Appearance & Prefs
     document.querySelectorAll("[data-pf-theme]").forEach((b) => b.classList.toggle("selected", b.getAttribute("data-pf-theme") === (pr.theme || "dark")));
     document.querySelectorAll("[data-pf-accent]").forEach((b) => b.classList.toggle("selected", b.getAttribute("data-pf-accent") === (pr.accent || "coral")));
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
     setChk("rrPfTiltChk", pr.cardTilt !== false);
     setChk("rrPfSseChk", pr.autoStreamSse !== false);
     setChk("rrPfSoundChk", Boolean(pr.alertSound));
