@@ -2,6 +2,7 @@
 
 const { Alert, User } = require("./models");
 const { assertSafeWebhookUrl, signWebhookPayload, decryptSecret } = require("./utils/crypto");
+const { sendUserTelegramAlert, sendAdminOpsAlert } = require("./utils/telegram-bridge");
 
 const DEFAULT_ALERT_CONFIG = {
   latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85,
@@ -146,26 +147,20 @@ async function dispatchUserIntegrations(ownerId, alertObj) {
     if (!integ || typeof integ !== "object") return out;
 
     const tg = integ.telegram;
-    if (tg && tg.connected && tg.enabled !== false && tg.botTokenEnc && tg.chatId && shouldSendForEventFilter(tg.events, alertObj)) {
-      const rawToken = decryptSecret(tg.botTokenEnc);
-      if (rawToken) {
-        const icon = alertObj.severity === "critical" ? "🚨" : alertObj.severity === "info" ? "ℹ️" : "⚠️";
-        const text =
-          icon + " RedRelay Hub Alert (" + String(alertObj.severity || "warn").toUpperCase() + ")\n" +
-          "Title: " + String(alertObj.title || alertObj.code || "Alert") + "\n" +
-          "Node: " + String(alertObj.nodeId || "fleet") + "\n" +
-          "Detail: " + String(alertObj.message || "") + "\n" +
-          "Time: " + new Date().toISOString();
-        try {
-          const resp = await fetch("https://api.telegram.org/bot" + encodeURIComponent(rawToken) + "/sendMessage", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: tg.chatId, text }),
-            signal: AbortSignal.timeout(5000)
-          });
-          out.telegram = Boolean(resp && resp.ok);
-        } catch {}
-      }
+    const tgHasCreds = Boolean(tg && tg.connected && tg.enabled !== false && tg.chatId && (tg.mode === "official" || tg.botTokenEnc));
+    if (tgHasCreds && shouldSendForEventFilter(tg.events, alertObj)) {
+      const tgRes = await sendUserTelegramAlert(userDoc, {
+        code: alertObj.code || "SYSTEM_ALERT",
+        severity: alertObj.severity || "warn",
+        title: alertObj.title || alertObj.code || "RedRelay Alert",
+        message: alertObj.message || "",
+        nodeId: alertObj.nodeId || "fleet",
+        nodeName: alertObj.nodeName || undefined,
+        incidentId: alertObj._id ? ("INC-" + String(alertObj._id).slice(-6).toUpperCase()) : undefined,
+        fields: alertObj.fields || undefined,
+        tab: alertObj.tab || "alerts"
+      });
+      out.telegram = Boolean(tgRes && tgRes.ok);
     }
 
     const wh = integ.webhook;
@@ -234,10 +229,25 @@ async function autoResolveClearedAlerts(ownerId, nodeId, activeCodes) {
     const resolvableCodes = ["HIGH_CPU", "HIGH_MEMORY", "HIGH_TEMP", "LOW_BATTERY", "DISK_FULL", "REDIS_MEM_HIGH", "HIGH_LATENCY", "HIGH_ERROR_RATE", "QUEUE_CONGESTION", "NODE_OFFLINE"];
     const toClear = resolvableCodes.filter((c) => !activeSet.includes(c));
     if (!toClear.length) return 0;
+    const clearedDocs = await Alert.find({ ownerId, nodeId, code: { $in: toClear }, status: "open" }).select("code severity title").lean().catch(() => []);
     const res = await Alert.updateMany(
       { ownerId, nodeId, code: { $in: toClear }, status: "open" },
       { $set: { status: "resolved", resolvedAt: new Date() } }
     );
+    if ((res.modifiedCount || 0) > 0 && clearedDocs.length) {
+      const hadOffline = clearedDocs.some((a) => a.code === "NODE_OFFLINE");
+      const hadCrit = clearedDocs.some((a) => a.severity === "critical");
+      if (hadOffline || hadCrit) {
+        dispatchUserIntegrations(ownerId, {
+          nodeId,
+          code: hadOffline ? "NODE_ONLINE_RECOVERED" : "INCIDENT_RESOLVED",
+          severity: "resolved",
+          title: hadOffline ? "Edge Node Back Online" : "Incident Auto-Resolved",
+          message: "Cleared " + clearedDocs.map((a) => a.code).join(", ") + " on node " + nodeId + ".",
+          tab: "overview"
+        }).catch(() => {});
+      }
+    }
     return res.modifiedCount || 0;
   } catch { return 0; }
 }

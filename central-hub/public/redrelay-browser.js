@@ -22,6 +22,8 @@
   let selectedKeys = new Set();
 
   let activeKeyObj = null;
+  let scanGeneration = 0;
+  let inspectGeneration = 0;
   let inspMode = "visual"; // visual | raw
   let ttlTickTimer = null;
   let ttlInitialMax = 3600;
@@ -93,20 +95,20 @@
         '<div class="rr-br-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-cyan">DATA BROWSER PRO STUDIO v4.7</span>' +
+              '<span class="badge b-cyan">Data Browser</span>' +
               '<span class="rr-br-beacon" id="rrBrBeacon"><i></i><span id="rrBrBeaconTxt">READY</span></span>' +
               '<span class="badge b-purple" id="rrBrDbPill">DB 0</span>' +
             "</div>" +
-            "<h3>Immersive 3-Pane Keyspace Explorer &amp; Visual Structure Studio</h3>" +
-            "<p>Navigate namespaces side-by-side with arrow keys, edit Hashes/Lists/Sets/ZSets inline, decode JWTs, compare keys with live Diff, and run bulk TTL, Copy &amp; Export.</p>" +
+            "<h3>Keyspace Explorer &amp; Visual Editor</h3>" +
+            "<p>Browse namespaces, edit strings, hashes, lists, sets, and sorted sets, compare keys, and run bulk TTL, copy, or JSON export.</p>" +
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrBrNewKeyBtn">+ New Key</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrBrAnalyzeBtn">📊 Memory Analyzer</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrSeedBtn">✨ Seed Sample Data</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrTreeTogBtn">◧ Toggle Tree</button>' +
-            '<select id="rrBrAutoSel" style="width:116px;min-height:34px;font-size:12px;" aria-label="Live Refresh"><option value="0">⏱ Live: OFF</option><option value="5">⏱ Live: 5s</option><option value="10">⏱ Live: 10s</option></select>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrZenBtn">⛶ Zen</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrBrAnalyzeBtn">Memory Analyzer</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrSeedBtn">Seed Sample Data</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrTreeTogBtn">Toggle Tree</button>' +
+            '<select id="rrBrAutoSel" style="width:116px;min-height:34px;font-size:12px;" aria-label="Auto Refresh"><option value="0">Auto: Off</option><option value="5">Auto: 5s</option><option value="10">Auto: 10s</option></select>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrBrZenBtn">Fullscreen</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -470,7 +472,9 @@
   async function scanKeyspace(append) {
     mountBrowserStudio();
     syncDbDropdown();
+    const gen = ++scanGeneration;
     const nid = window.state && window.state.activeNodeId;
+    const targetDb = db;
     if (!nid) {
       allKeys = [];
       renderHudAndTree();
@@ -489,10 +493,11 @@
       const [scanRes, pinRes] = await Promise.all([
         window.api("/api/nodes/" + encodeURIComponent(nid) + "/browser/scan", {
           method: "POST",
-          body: { db, pattern: reqPat, cursor: append ? cursor : "0", count: 100, type: typeFilter, ttlFilter, sortBy, delimiter }
+          body: { db: targetDb, pattern: reqPat, cursor: append ? cursor : "0", count: 100, type: typeFilter, ttlFilter, sortBy, delimiter }
         }),
         append ? Promise.resolve(null) : window.api("/api/nodes/" + encodeURIComponent(nid) + "/browser/bookmarks").catch(() => null)
       ]);
+      if (gen !== scanGeneration || (window.state && window.state.activeNodeId !== nid) || db !== targetDb) return;
       if (pinRes && Array.isArray(pinRes.pins)) pinnedKeys = pinRes.pins;
       dbsize = scanRes.dbsize || 0;
       cursor = scanRes.nextCursor || "0";
@@ -507,12 +512,14 @@
       renderHudAndTree();
       renderKeyList();
     } catch (err) {
+      if (gen !== scanGeneration || (window.state && window.state.activeNodeId !== nid)) return;
       const body = document.getElementById("rrBrListBody");
       if (body) body.innerHTML = '<div class="alert alert-err" style="margin:8px;">' + esc(err.message) + "</div>";
     }
   }
 
   async function inspectKey(keyName, keyDb) {
+    const gen = ++inspectGeneration;
     const nid = window.state && window.state.activeNodeId;
     if (!nid || !keyName) return;
     const targetDb = keyDb !== undefined ? Number(keyDb) : db;
@@ -521,11 +528,13 @@
         method: "POST",
         body: { op: "key_get", payload: { db: targetDb, key: keyName } }
       });
+      if (gen !== inspectGeneration || (window.state && window.state.activeNodeId !== nid)) return;
       activeKeyObj = r.data;
       ttlInitialMax = Math.max(60, Number(activeKeyObj.ttl > 0 ? activeKeyObj.ttl : 3600));
       renderKeyList();
       renderInspector();
     } catch (err) {
+      if (gen !== inspectGeneration) return;
       window.toast(err.message, { type: "error" });
     }
   }
@@ -906,8 +915,11 @@
     document.addEventListener("keydown", (e) => {
       const tab = document.getElementById("tab-browser");
       if (!tab || tab.classList.contains("hidden") || !allKeys.length) return;
-      const tag = document.activeElement && document.activeElement.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target && e.target.closest && e.target.closest('input, textarea, select, button, a, [contenteditable="true"], [role="listbox"]')) return;
+      const list = document.getElementById("rrBrListBody");
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl !== document.body && list && !list.contains(activeEl)) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const curIdx = activeKeyObj ? allKeys.findIndex((k) => k.key === activeKeyObj.key) : -1;

@@ -15,10 +15,26 @@ const UserSchema = new Schema({
   passwordUpdatedAt: { type: Date, default: Date.now },
   cloudBootstrapKeyHash: { type: String, default: null, index: true, sparse: true },
   cloudBootstrapKeyHint: { type: String, default: "" },
+  githubAuth: {
+    type: Schema.Types.Mixed,
+    default: () => ({
+      connected: false,
+      githubId: "",
+      username: "",
+      email: "",
+      avatarUrl: "",
+      connectedAt: null,
+      lastLoginAt: null
+    })
+  },
   githubIntegration: {
     type: Schema.Types.Mixed,
     default: () => ({
       connected: false,
+      authConnected: false,
+      workflowAuthorized: false,
+      oauthScopes: "",
+      disclaimerAcceptedAt: null,
       authMethod: "",
       username: "",
       accountId: "",
@@ -52,6 +68,8 @@ const UserSchema = new Schema({
   integrations: { type: Schema.Types.Mixed, default: () => ({}) },
   preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
 }, { timestamps: true });
+UserSchema.index({ "githubAuth.githubId": 1 }, { sparse: true });
+UserSchema.index({ "githubIntegration.accountId": 1 }, { sparse: true });
 
 const SessionSchema = new Schema({
   tokenHash: { type: String, required: true, unique: true },
@@ -209,7 +227,7 @@ const ErrorLogSchema = new Schema({
   stack: { type: String, default: "" },
   resolved: { type: Boolean, default: false },
   timestamp: { type: Date, default: Date.now, index: true },
-  expiresAt: { type: Date, default: () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
 });
 ErrorLogSchema.index({ ownerId: 1, timestamp: -1 });
 
@@ -299,6 +317,7 @@ const NodeSnapshotChunkSchema = new Schema({
   capturedAt: { type: Date, default: Date.now }
 }, { timestamps: true });
 NodeSnapshotChunkSchema.index({ logicalNodeId: 1, generationId: 1, dbIndex: 1, chunkIndex: 1 }, { unique: true });
+NodeSnapshotChunkSchema.index({ capturedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60 });
 
 const NodeSnapshotManifestSchema = new Schema({
   generationId: { type: String, required: true, unique: true },
@@ -330,6 +349,7 @@ const NodeSnapshotManifestSchema = new Schema({
   }
 }, { timestamps: true });
 NodeSnapshotManifestSchema.index({ ownerId: 1, logicalNodeId: 1, createdAt: -1 });
+NodeSnapshotManifestSchema.index({ startedAt: 1 }, { expireAfterSeconds: 7 * 24 * 60 * 60 });
 
 const BridgeStateSchema = new Schema({
   ownerId: { type: String, required: true, index: true },
@@ -371,6 +391,7 @@ const BridgeOpLogSchema = new Schema({
   lastError: { type: String, default: "" }
 }, { timestamps: true });
 BridgeOpLogSchema.index({ ownerId: 1, logicalNodeId: 1, seq: 1 }, { unique: true });
+BridgeOpLogSchema.index({ ownerId: 1, logicalNodeId: 1, state: 1, seq: 1 });
 
 const BridgeDeadLetterSchema = new Schema({
   opId: { type: String, required: true, index: true },

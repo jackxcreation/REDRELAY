@@ -876,7 +876,7 @@
     strip.id = "v5ContextStrip";
     strip.className = "v5-context-strip";
     strip.innerHTML =
-      '<div><strong id="v5CtxTitle">Overview &amp; Live Monitor</strong> — <span id="v5CtxDesc">Real-time hub health and live Redis telemetry.</span></div>' +
+      '<div><strong id="v5CtxTitle">Overview</strong><span class="v5-ctx-sep"> — </span><span id="v5CtxDesc">Hub health and Redis telemetry summary.</span></div>' +
       '<div class="v5-ctx-meta"><span class="mono muted text-xs" id="v5SyncStamp">Synced: --</span><button type="button" class="btn btn-ghost btn-xs" id="v5CtxLinkBtn">+ Link Device</button></div>';
     mainArea.insertBefore(strip, subnav);
     strip.querySelector("#v5CtxLinkBtn").addEventListener("click", () => window.openModal("linkGuideModal"));
@@ -1909,7 +1909,7 @@
       if (l4) l4.textContent = "Termux Data Today";
       if (extraGrid) extraGrid.classList.add("hidden");
       if (benchTitle) benchTitle.textContent = "Phone-Local Redis Benchmark";
-      if (benchBadge) benchBadge.textContent = "LOCAL PHONE ONLY (NOT E2E)";
+      if (benchBadge) benchBadge.textContent = "Local Benchmark";
 
       const ghCard = document.getElementById("v5GithubRunnerCard");
       const phoneRow = document.getElementById("phoneHwMetricsRow");
@@ -2386,8 +2386,11 @@
     ghMount.appendChild(card);
 
     card.querySelector("#v5GhOauthBtn").addEventListener("click", async () => {
+      if (typeof window.openGithubConnectDisclaimerModal === "function") {
+        return window.openGithubConnectDisclaimerModal();
+      }
       try {
-        const r = await window.api("/api/github/oauth/start");
+        const r = await window.api("/api/github/oauth/start?disclaimerAccepted=1");
         if (r.authorizeUrl) location.assign(r.authorizeUrl);
       } catch (e) { window.toast(e.message, { type: "error", duration: 5000 }); }
     });

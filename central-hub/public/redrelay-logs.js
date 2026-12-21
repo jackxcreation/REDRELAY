@@ -58,7 +58,7 @@
         '<div class="rr-log-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-cyan">OBSERVABILITY &amp; DIAGNOSTICS v4.4</span>' +
+              '<span class="badge b-cyan">Observability &amp; Logs</span>' +
               '<span class="rr-log-beacon" id="rrLogHeroBeacon"><i></i><span id="rrLogHeroStatusTxt">LOADING TELEMETRY...</span></span>' +
               '<span class="badge b-purple" id="rrLogDbStatusBadge">MONGODB READY</span>' +
             "</div>" +

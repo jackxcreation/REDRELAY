@@ -65,12 +65,21 @@
     window.addEventListener("resize", resize, { passive: true });
     window.addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
 
-    let running = true;
-    document.addEventListener("visibilitychange", () => { running = !document.hidden; });
+    let running = !document.hidden;
+    let rafId = null;
+    document.addEventListener("visibilitychange", () => {
+      running = !document.hidden;
+      if (!running) {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      } else if (rafId === null) {
+        rafId = requestAnimationFrame(frame);
+      }
+    });
 
     function frame() {
-      requestAnimationFrame(frame);
-      if (!running || document.documentElement.getAttribute("data-glass-fx") === "lite") return;
+      if (!running) { rafId = null; return; }
+      rafId = requestAnimationFrame(frame);
+      if (document.documentElement.getAttribute("data-glass-fx") === "lite") return;
       ctx.clearRect(0, 0, w, h);
       const isLight = document.documentElement.getAttribute("data-theme") === "light";
       for (let i = 0; i < pts.length; i++) {

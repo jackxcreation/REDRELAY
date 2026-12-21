@@ -4,9 +4,13 @@
 *.log
 *.zip
 apply-v*.js
+apply-*.js
+.redrelay-patch-backups*
+.tg-patch-backups*
 .DS_Store
 env.js
 *.bak
 redrelay-*.txt
 all-code.txt
 gh-fix.txt
+project_full.txt

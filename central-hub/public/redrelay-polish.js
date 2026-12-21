@@ -78,15 +78,30 @@
     if (nextIdx !== cur && subTabs[nextIdx]) subTabs[nextIdx].click();
   }, { passive: true });
 
-  // 3. Live Topbar Security Threat Shield Pill & Popover
+  // 3. Topbar Security Status Pill & Popover (honest loading / error / normal / alert states)
   let threatCache = null;
+  let threatStatus = "loading"; // loading | ready | error
+  let threatErrorMsg = "";
 
   function openThreatModal() {
     const old = document.getElementById("rrThreatModal");
     if (old) old.remove();
-    const d = threatCache || { level: "SAFE", threatScore: 0, metrics: {}, recentThreats: [] };
-    const m = d.metrics || {};
     const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+    const isReady = threatStatus === "ready" && Boolean(threatCache);
+    const isErr = threatStatus === "error";
+    const level = isReady ? (threatCache.level || "NORMAL") : isErr ? "UNAVAILABLE" : "LOADING";
+    const badgeCls = level === "HIGH" ? "b-red" : (level === "ELEVATED" || level === "UNAVAILABLE") ? "b-amber" : level === "LOADING" ? "b-cyan" : "b-green";
+    const m = (isReady && threatCache.metrics) ? threatCache.metrics : {};
+    const fmtVal = (v) => isReady ? String(v || 0) : "--";
+
+    const eventsHtml = !isReady
+      ? (isErr
+        ? '<div class="alert alert-err" style="margin:0;">Security status unavailable' + (threatErrorMsg ? (": " + esc(threatErrorMsg)) : " — could not fetch /api/security/threats.") + "</div>"
+        : '<div class="muted text-xs" style="padding:8px 0;">Loading security status...</div>')
+      : ((threatCache.recentThreats && threatCache.recentThreats.length)
+        ? threatCache.recentThreats.map((t) => '<div class="rr-tok-check-row"><div><span class="badge b-red">' + esc(t.statusCode) + '</span> <strong class="mono">' + esc(t.code || t.source) + '</strong> <span class="muted text-xs mono">' + esc(t.ip || "") + '</span></div><span class="muted text-xs mono">' + esc(new Date(t.timestamp).toLocaleTimeString()) + "</span></div>").join("")
+        : '<div class="muted text-xs" style="padding:8px 0;">No recorded security events in the last 24 hours.</div>');
+
     const bd = document.createElement("div");
     bd.id = "rrThreatModal";
     bd.className = "modal-bg";
@@ -94,27 +109,22 @@
     bd.setAttribute("aria-modal", "true");
     bd.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>' + SHIELD_SVG + ' Live Security Threat Shield <span class="badge ' + (d.level === "HIGH" ? "b-red" : d.level === "ELEVATED" ? "b-amber" : "b-green") + '">' + esc(d.level) + '</span></h3><button type="button" class="btn btn-ghost btn-sm" id="rrThClose">✕</button></div>' +
-        '<div class="mb-10"><img src="/assets/security-threat-radar.svg" alt="Zero-Trust Threat Radar" style="width:100%;border-radius:12px;display:block;" /></div>' +
+        '<div class="modal-head"><h3>' + SHIELD_SVG + ' Security Status <span class="badge ' + badgeCls + '">' + esc(level === "SAFE" ? "NORMAL" : level) + '</span></h3><button type="button" class="btn btn-ghost btn-sm" id="rrThClose">✕</button></div>' +
         '<div class="rr-threat-drawer-grid">' +
-          '<div class="rr-threat-cell"><strong>' + (m.blocked24h || 0) + '</strong><span>401/403 Blocked (24h)</span></div>' +
-          '<div class="rr-threat-cell"><strong>' + (m.rateLimited24h || 0) + '</strong><span>429 Rate Limited</span></div>' +
-          '<div class="rr-threat-cell"><strong>' + (m.critAlerts || 0) + '</strong><span>Critical Alerts</span></div>' +
-          '<div class="rr-threat-cell"><strong>' + (m.firewallRules || 0) + '</strong><span>IP Firewall Rules</span></div>' +
-          '<div class="rr-threat-cell"><strong>' + (m.expiringToks || 0) + '</strong><span>Tokens Exp &lt;7d</span></div>' +
-          '<div class="rr-threat-cell"><strong>' + (m.activeSessions || 0) + '</strong><span>Active Sessions</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.blocked24h) + '</strong><span>401/403 Blocked (24h)</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.rateLimited24h) + '</strong><span>429 Rate Limited</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.critAlerts) + '</strong><span>Critical Alerts</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.firewallRules) + '</strong><span>IP Firewall Rules</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.expiringToks) + '</strong><span>Tokens Exp &lt;7d</span></div>' +
+          '<div class="rr-threat-cell"><strong>' + fmtVal(m.activeSessions) + '</strong><span>Active Sessions</span></div>' +
         "</div>" +
-        '<div class="card-title mt-10">Recent Blocked / Suspicious Events (24h)</div>' +
-        '<div style="max-height:170px;overflow-y:auto;" class="mb-12">' +
-          ((d.recentThreats && d.recentThreats.length)
-            ? d.recentThreats.map((t) => '<div class="rr-tok-check-row"><div><span class="badge b-red">' + esc(t.statusCode) + '</span> <strong class="mono">' + esc(t.code || t.source) + '</strong> <span class="muted text-xs mono">' + esc(t.ip || "") + '</span></div><span class="muted text-xs mono">' + esc(new Date(t.timestamp).toLocaleTimeString()) + "</span></div>").join("")
-            : '<div class="badge b-green">ZERO BLOCKED INTRUSION ATTEMPTS IN LAST 24H</div>') +
-        "</div>" +
+        '<div class="card-title mt-10">Recent Security Events (24h)</div>' +
+        '<div style="max-height:190px;overflow-y:auto;" class="mb-12">' + eventsHtml + "</div>" +
         '<div class="flex gap-8 wrap">' +
           '<button type="button" class="btn btn-cyan btn-sm" data-th-nav="apps">Open IP Firewall</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-th-nav="alerts">Open Alerts</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-th-nav="profile">Profile &amp; Telegram</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" data-th-nav="logs">Full Error Logs</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-th-nav="settings">Account Security</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-th-nav="logs">Error Logs</button>' +
         "</div>" +
       "</div>";
     document.body.appendChild(bd);
@@ -133,9 +143,9 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.id = "rrThreatPillBtn";
-    btn.className = "rr-threat-btn";
-    btn.title = "Live Security Threat Shield";
-    btn.innerHTML = SHIELD_SVG + '<span id="rrThreatPillTxt">SAFE</span>';
+    btn.className = "rr-threat-btn is-neutral";
+    btn.title = "Security Status";
+    btn.innerHTML = SHIELD_SVG + '<span id="rrThreatPillTxt">Security</span>';
     btn.addEventListener("click", openThreatModal);
     const profWrap = document.getElementById("v5ProfileBtn") && document.getElementById("v5ProfileBtn").parentElement;
     if (profWrap && profWrap.parentElement === topRight) topRight.insertBefore(btn, profWrap);
@@ -145,16 +155,31 @@
   async function refreshThreatShield() {
     if (typeof window.api !== "function") return;
     mountThreatPill();
+    const btn = document.getElementById("rrThreatPillBtn");
+    const txt = document.getElementById("rrThreatPillTxt");
     try {
-      threatCache = await window.api("/api/security/threats");
-      const btn = document.getElementById("rrThreatPillBtn");
-      const txt = document.getElementById("rrThreatPillTxt");
-      if (btn && threatCache) {
-        btn.classList.toggle("lvl-elevated", threatCache.level === "ELEVATED");
-        btn.classList.toggle("lvl-high", threatCache.level === "HIGH");
+      const res = await window.api("/api/security/threats");
+      threatCache = res;
+      threatStatus = "ready";
+      threatErrorMsg = "";
+      const lvl = (res && res.level) || "SAFE";
+      const isAlert = lvl === "ELEVATED" || lvl === "HIGH";
+      if (btn) {
+        btn.classList.toggle("is-neutral", !isAlert);
+        btn.classList.toggle("lvl-elevated", lvl === "ELEVATED");
+        btn.classList.toggle("lvl-high", lvl === "HIGH");
+        btn.classList.remove("lvl-unavail");
       }
-      if (txt && threatCache) txt.textContent = threatCache.level || "SAFE";
-    } catch {}
+      if (txt) txt.textContent = isAlert ? lvl : "Security";
+    } catch (err) {
+      threatStatus = "error";
+      threatErrorMsg = (err && err.message) ? err.message : "";
+      if (btn) {
+        btn.classList.remove("lvl-elevated", "lvl-high", "is-neutral");
+        btn.classList.add("lvl-unavail");
+      }
+      if (txt) txt.textContent = "Status ?";
+    }
   }
 
   // 4. Sync Topbar Profile Avatar Pill & Theme/Accent (works on boot AND live on profile save)
@@ -204,6 +229,9 @@
     syncProfileAvatarAndTheme();
   }, 600);
   setInterval(() => {
-    if (!document.hidden) refreshThreatShield();
-  }, 45000);
+    const activeTab = window.state && window.state.tab;
+    if (!document.hidden && (!activeTab || ["overview", "alerts", "logs", "settings"].includes(activeTab))) {
+      refreshThreatShield();
+    }
+  }, 60000);
 })();

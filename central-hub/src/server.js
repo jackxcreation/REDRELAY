@@ -15,7 +15,8 @@ const {
   getBaseUrl, parseCookies, extractClientIp
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
-const { mergeAlertConfig } = require("./alerts");
+const { mergeAlertConfig, dispatchUserIntegrations } = require("./alerts");
+const { sendAdminOpsAlert, getBridgeConfig } = require("./utils/telegram-bridge");
 const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, restoreSnapshotToTarget, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
 const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes, autoAttachLiveGithubRunnerIfNeeded } = require("./github-orchestrator");
 const { attachRenderRoutes } = require("./render-orchestrator");
@@ -219,13 +220,21 @@ app.get("/metrics", (req, res) => {
 });
 
 // 2. AUTH & SESSIONS
+app.get("/api/auth/providers", (req, res) => {
+  res.json({
+    ok: true,
+    github: Boolean(String(process.env.GITHUB_CLIENT_ID || "").trim() && String(process.env.GITHUB_CLIENT_SECRET || "").trim())
+  });
+});
+
 app.get("/api/auth/me", async (req, res) => {
   try {
     const r = await resolveSessionUser(req);
     if (!r) return res.json({ ok: true, authenticated: false, user: null });
     const pm = (r.user.profileMeta && typeof r.user.profileMeta === "object") ? r.user.profileMeta : {};
     const pr = (r.user.preferences && typeof r.user.preferences === "object") ? r.user.preferences : {};
-    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
+    const ga = (r.user.githubAuth && typeof r.user.githubAuth === "object") ? r.user.githubAuth : {};
+    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
   } catch (err) { safeError(res, err); }
 });
 
@@ -244,6 +253,7 @@ app.post("/api/auth/signup", async (req, res) => {
     const rawTok = randomHex(32);
     await Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) });
     recordAuditLog({ ownerId: user._id, category: "AUTH", action: "user_signup", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "New user account registered (" + user.email + ")" });
+    sendAdminOpsAlert({ code: "USER_SIGNUP", severity: "info", title: "New RedRelay Account Registered", actor: user.username, message: "New user signed up via Email (" + user.email + ").", fields: { Method: "Email", IP: ip }, tab: "logs" }).catch(() => {});
     setSessionCookie(req, res, rawTok, Math.floor(SESSION_TTL_MS / 1000));
     res.json({ ok: true, user: { id: String(user._id), username: user.username, email: user.email } });
   } catch (err) { safeError(res, err, "Signup failed"); }
@@ -306,6 +316,7 @@ app.post("/api/auth/change-password", requireAuth, async (req, res) => {
     await User.updateOne({ _id: req.user._id }, { $set: { passwordSalt: salt, passwordHash: hash, passwordUpdatedAt: new Date() } });
     await Session.deleteMany({ userId: req.user._id, _id: { $ne: req.sessionId } });
     recordAuditLog({ ownerId: req.user._id, category: "PASSWORD", action: "account_password_changed", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Account password updated & other sessions revoked" });
+    dispatchUserIntegrations(req.user._id, { code: "SECURITY_PASSWORD_CHANGED", severity: "warn", title: "Account Password Changed", actor: req.user.username, message: "Your RedRelay account password was updated and all other browser sessions were logged out.", fields: { IP: extractClientIp(req) }, tab: "settings" }).catch(() => {});
     res.json({ ok: true, message: "Account password updated & other sessions logged out!" });
   } catch (err) { safeError(res, err); }
 });
@@ -442,6 +453,9 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
     await reserved.save(); invalidateAuthCache();
     syncDatabaseRecord({ ownerId: req.user._id, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "Main Redis database", color: "#00e599" });
     recordAuditLog({ ownerId: req.user._id, nodeId: node.nodeId, category: "DEVICE", action: "device_paired", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node approved & linked: " + node.nodeName + " (" + node.nodeId + ")" });
+    const pairAlert = { nodeId: node.nodeId, nodeName: node.nodeName, code: "DEVICE_PAIRED", severity: "info", title: "New Edge Node Linked", actor: req.user.username, message: "Edge node " + node.nodeName + " (" + node.nodeId + ") was approved and linked to your workspace.", fields: { IP: extractClientIp(req) }, tab: "devices" };
+    dispatchUserIntegrations(req.user._id, pairAlert).catch(() => {});
+    sendAdminOpsAlert(pairAlert).catch(() => {});
     const connUri = generatedMasterPass ? buildConnectionUri({ baseUrl: getBaseUrl(req), secret: generatedMasterPass, db: 0, nodeId: node.nodeId, app: "admin" }) : null;
     res.json({ ok: true, nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass, connectionUri: connUri, envLine: connUri ? ("REDRELAY_URI=" + connUri) : null });
   } catch (err) {
@@ -872,8 +886,11 @@ app.post("/api/nodes/:nodeId/backups/verify", requireAuth, loadOwnedNode, async 
 });
 
 app.post("/api/nodes/:nodeId/backups/restore", requireAuth, loadOwnedNode, async (req, res) => {
-  try { res.json({ ok: true, restore: await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", op: "backup_restore", payload: { backupId: req.body.backupId, confirm: req.body.confirm } }, 25000) }); }
-  catch (err) { safeError(res, err); }
+  try {
+    const restore = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", op: "backup_restore", payload: { backupId: req.body.backupId, confirm: req.body.confirm } }, 25000);
+    dispatchUserIntegrations(req.user._id, { nodeId: req.nodeDoc.nodeId, nodeName: req.nodeDoc.nodeName, code: "BACKUP_RESTORE", severity: "warn", title: "Redis Backup Restored", actor: req.user.username, message: "Snapshot " + String(req.body.backupId || "latest") + " was restored on " + req.nodeDoc.nodeName + ".", tab: "backups" }).catch(() => {});
+    res.json({ ok: true, restore });
+  } catch (err) { safeError(res, err); }
 });
 
 app.post("/api/nodes/:nodeId/fleet", requireAuth, loadOwnedNode, async (req, res) => {
@@ -995,6 +1012,7 @@ app.delete("/api/nodes/:nodeId", requireAuth, loadOwnedNode, async (req, res) =>
     unregisterCloudKeepAlive(req.nodeDoc.nodeId); disconnectNode(req.nodeDoc.nodeId, 4401, "Unlinked by owner"); revokeNodeClientSessions(req.nodeDoc.nodeId, "Node unlinked");
     await Promise.all([Node.deleteOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), DatabaseRecord.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), ApiToken.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), SystemConfig.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }), Alert.deleteMany({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id })]);
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "DEVICE", action: "device_unlinked_ui", level: "warn", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node unlinked & revoked from dashboard: " + req.nodeDoc.nodeName });
+    dispatchUserIntegrations(req.user._id, { nodeId: req.nodeDoc.nodeId, nodeName: req.nodeDoc.nodeName, code: "DEVICE_UNLINKED", severity: "warn", title: "Edge Node Unlinked & Revoked", actor: req.user.username, message: "Node " + req.nodeDoc.nodeName + " and all its scoped API tokens were permanently revoked.", fields: { IP: extractClientIp(req) }, tab: "devices" }).catch(() => {});
     invalidateAuthCache(); res.json({ ok: true });
   } catch (err) { safeError(res, err); }
 });
@@ -1786,7 +1804,7 @@ app.get("/audit", authenticateGateway, async (req, res) => {
   catch (err) { safeError(res, err); }
 });
 
-attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp });
+attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp, setSessionCookie, SESSION_TTL_MS, sanitizeNextPath, hitRateLimit });
 attachRenderRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachLogsRoutes(app, { requireAuth, safeError, extractClientIp });
 attachReliabilityRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
@@ -1799,10 +1817,68 @@ attachPerfRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp }
 attachOverviewRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp });
 
+// Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
+app.post("/api/webhooks/telegram-link", async (req, res) => {
+  try {
+    const expected = getBridgeConfig().secret;
+    const incoming = String(req.headers["x-redrelay-secret"] || req.headers["x-api-key"] || "").trim();
+    if (!expected || !incoming || !safeEqual(incoming, expected)) {
+      return res.status(403).json({ ok: false, error: "Unauthorized Telegram bridge webhook" });
+    }
+    const { ownerId, chatId, telegramUsername, telegramFirstName, botUsername } = req.body || {};
+    if (!ownerId || !chatId) return res.status(400).json({ ok: false, error: "ownerId & chatId required" });
+    const userDoc = await User.findById(ownerId);
+    if (!userDoc) return res.status(404).json({ ok: false, error: "User not found" });
+
+    const curInteg = Object.assign({}, userDoc.integrations || {});
+    const prevTg = curInteg.telegram || {};
+    curInteg.telegram = {
+      connected: true,
+      mode: "official",
+      enabled: true,
+      blockedByUser: false,
+      chatId: String(chatId).trim(),
+      telegramUsername: String(telegramUsername || "").trim().replace(/^@/, ""),
+      telegramFirstName: String(telegramFirstName || "").trim().slice(0, 60),
+      botUsername: String(botUsername || "").trim().replace(/^@/, ""),
+      botTokenEnc: prevTg.botTokenEnc || null,
+      tokenHint: "Official Bot",
+      events: prevTg.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true },
+      updatedAt: new Date().toISOString(),
+      lastTestAt: new Date().toISOString(),
+      lastTestOk: true
+    };
+    userDoc.integrations = curInteg;
+    userDoc.markModified("integrations");
+    await userDoc.save();
+
+    recordAuditLog({
+      ownerId: userDoc._id, category: "CONFIG", action: "telegram_official_linked",
+      level: "info", actor: userDoc.username, ip: extractClientIp(req),
+      message: "Linked Official RedRelay Telegram Bot to chat " + String(chatId) + (telegramUsername ? (" (@" + telegramUsername + ")") : "")
+    });
+    res.json({ ok: true, linked: true, username: userDoc.username });
+  } catch (err) { safeError(res, err, "Telegram link webhook failed"); }
+});
+
 // Real-Time Security Threat Shield Telemetry (Owner-Scoped)
+const threatShieldCache = new Map();
 app.get("/api/security/threats", requireAuth, async (req, res) => {
   try {
     const uid = req.user._id;
+    const cacheKey = String(uid);
+    const cached = threatShieldCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 30000 && req.query.fresh !== "1") {
+      return res.json(cached.payload);
+    }
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      if (body && body.ok) {
+        if (threatShieldCache.size > 5000) threatShieldCache.clear();
+        threatShieldCache.set(cacheKey, { at: Date.now(), payload: body });
+      }
+      return origJson(body);
+    };
     const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
     const soon7d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const [blocked24h, rateLimited24h, critAlerts, sessionsCnt, expiringToks, pausedToks, fwConfigs, recentThreats] = await Promise.all([

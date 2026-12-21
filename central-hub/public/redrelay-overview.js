@@ -175,12 +175,12 @@
             '<div id="rrOvRingHost">' + scoreRingSvg(100, "A+") + "</div>" +
             "<div>" +
               '<div class="flex items-center gap-8 wrap">' +
-                '<span class="badge b-brand">REDRELAY OVERVIEW STUDIO v5.2</span>' +
+                '<span class="badge b-brand">Overview</span>' +
                 '<span class="rr-live-sync-pill"><i></i><span id="rrOvHeroBeacon">CONNECTING...</span></span>' +
                 '<span class="badge b-purple mono" id="rrOvHeroSyncBadge">Sync --ms</span>' +
               "</div>" +
-              '<h3 id="rrOvHeroTitle">Welcome back — Your Zero-Port Cloud Redis Command Center</h3>' +
-              '<p id="rrOvHeroSub">Monitor live Redis throughput, test keys in the interactive sandbox, verify 8-point survival health, and control your entire edge &amp; cloud fleet from one screen.</p>' +
+              '<h3 id="rrOvHeroTitle">RedRelay Workspace Overview</h3>' +
+              '<p id="rrOvHeroSub">Monitor live Redis memory, throughput, fleet connectivity, and request health across your edge and cloud nodes.</p>' +
             "</div>" +
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
@@ -215,7 +215,7 @@
       '<div id="ovSecOnboard" class="card mb-14" data-ov-reveal="up" data-ov-delay="60">' +
         '<div class="flex justify-between items-center wrap gap-8">' +
           '<div class="flex items-center gap-8 wrap">' +
-            '<span class="card-title" style="margin:0;">🚀 Quickstart Launchpad &amp; Guided Onboarding</span>' +
+            '<span class="card-title" style="margin:0;">Setup Checklist</span>' +
             '<span class="badge b-cyan mono" id="rrOvOnbBadge">0 / 6 DONE</span>' +
           "</div>" +
           '<div class="flex gap-6 wrap">' +
@@ -233,10 +233,8 @@
         '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Throughput &amp; RTT</span><span class="badge b-cyan" id="rrOvRttB">--</span></div><div class="rr-ov-kpi-val" id="rrOvKpiOps">0 ops/s</div><div class="rr-ov-kpi-sub" id="rrOvKpiOpsSub">P50: -- · P95: --</div></div>' +
         '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Cache &amp; HotCache</span><span class="badge b-purple" id="rrOvHcB">HC --</span></div><div class="rr-ov-kpi-val" id="rrOvKpiHit">100%</div><div class="rr-ov-kpi-sub" id="rrOvKpiHitSub">Hits: 0 · Miss: 0</div><div class="bar-bg mt-6"><div class="bar-fill" id="rrOvHitBar" style="width:100%"></div></div></div>' +
         '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Keys &amp; Active DBs</span><span class="badge b-cyan" id="rrOvDbsB">0/32</span></div><div class="rr-ov-kpi-val" id="rrOvKpiKeys">0</div><div class="rr-ov-kpi-sub" id="rrOvKpiEvSub">Exp: 0 · Evict: 0</div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Multi-Platform Fleet</span><span class="badge b-green" id="rrOvFltB">0/0</span></div><div class="rr-ov-kpi-val" id="rrOvKpiFlt">0 Online</div><div class="rr-ov-kpi-sub" id="rrOvKpiFltSub">Ph · PC · Render · GH</div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Connected Apps</span><span class="badge b-cyan">LIVE WS</span></div><div class="rr-ov-kpi-val" id="rrOvKpiApps">0</div><div class="rr-ov-kpi-sub" id="rrOvKpiAppsSub">No active sockets</div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Incidents &amp; Errors</span><span class="badge b-amber">24H</span></div><div class="rr-ov-kpi-val" id="rrOvKpiAl">0 open</div><div class="rr-ov-kpi-sub" id="rrOvKpiErr24">24h Errors: 0</div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Hub &amp; Mongo Atlas</span><span class="badge b-green" id="rrOvHubB">READY</span></div><div class="rr-ov-kpi-val" id="rrOvKpiHub">v3.0.0</div><div class="rr-ov-kpi-sub" id="rrOvKpiHubSub">Up -- · RSS --M</div></div>' +
+        '<!-- v5.7 6-cell KPI --><div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Fleet &amp; Active Apps</span><span class="badge b-green" id="rrOvFltB">0/0</span></div><div class="rr-ov-kpi-val" id="rrOvKpiFlt">0 Online</div><div class="rr-ov-kpi-sub" id="rrOvKpiFltSub">Ph · PC · Render · GH</div></div>' +
+        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Incidents &amp; Hub</span><span class="badge b-green" id="rrOvHubB">READY</span></div><div class="rr-ov-kpi-val" id="rrOvKpiAl">0 open</div><div class="rr-ov-kpi-sub" id="rrOvKpiErr24">24h Errors: 0</div></div>' +
       "</div>" +
 
       // 6. LIVE DUAL NEON CHARTS + BESPOKE ANIMATED ARCHITECTURE PIPELINE
@@ -289,11 +287,11 @@
       // 8. 8-POINT CONNECTION DOCTOR + 4-STAGE WATERFALL + LOCAL QUICK BENCH
       '<div id="ovSecDoctor" class="grid grid-2 mb-14">' +
         '<div class="card" data-ov-reveal="left">' +
-          '<div class="card-title"><span>' + IC.shield + ' 8-Point Connection &amp; Survival Doctor <span class="badge b-cyan" id="rrOvDocBadge">--</span></span><button type="button" class="btn btn-cyan btn-xs" id="rrOvRunDocBtn">' + IC.bolt + " Run Doctor</button></div>" +
-          '<div id="rrOvDocBox" class="muted text-xs">Loading live security &amp; readiness posture...</div>' +
+          '<div class="card-title"><span>' + IC.shield + ' Connection Health <span class="badge b-cyan" id="rrOvDocBadge">--</span></span><button type="button" class="btn btn-cyan btn-xs" id="rrOvRunDocBtn">' + IC.bolt + " Run Check</button></div>" +
+          '<div id="rrOvDocBox" class="muted text-xs">Loading connection health checks...</div>' +
         "</div>" +
         '<div class="card" data-ov-reveal="right">' +
-          '<div class="card-title"><span>🌊 Live 4-Stage Latency Waterfall &amp; Edge Hardware</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="perf">Perf Studio →</button></div>' +
+          '<div class="card-title"><span>Request Stages &amp; Hardware Summary</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="perf">Performance Center →</button></div>' +
           '<div class="rr-flt-mgrid mb-10" id="rrOvHwGrid"></div>' +
           '<div id="rrOvWfBox" style="max-height:190px;overflow-y:auto;" class="muted text-xs">Run Live Ping or SDK traffic to inspect Hub / Net / Agent / Redis ms stages.</div>' +
         "</div>" +
@@ -309,7 +307,7 @@
       "</div>" +
 
       '<div id="ovSecLaunch" class="card mb-14" data-ov-reveal="up">' +
-        '<div class="card-title"><span>All Pro Studios — 1-Click Command Launchpad</span><span class="badge b-purple">10 MODULES</span></div>' +
+        '<div class="card-title"><span>Workspace Modules</span><span class="badge b-purple">10 MODULES</span></div>' +
         '<div class="rr-ov-launchpad">' +
           '<button type="button" class="rr-ov-tile" data-ov-nav="perf">' + IC.pulse + '<strong>Performance Studio</strong><span>6-Workload Probe &amp; Slowlog</span></button>' +
           '<button type="button" class="rr-ov-tile" data-ov-nav="devices">' + IC.cpu + '<strong>Devices &amp; Fleet</strong><span>Health Rings &amp; HA Failover</span></button>' +

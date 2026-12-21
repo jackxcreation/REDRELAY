@@ -94,8 +94,8 @@
 /* 6-Cell Profile KPI Strip */
 .rr-pf-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); /* v5.7 */
+  gap: 12px;
   margin-bottom: 16px;
 }
 .rr-pf-kpi {

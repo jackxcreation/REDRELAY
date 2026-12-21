@@ -72,7 +72,7 @@
             '<div id="rrPrfRingHost">' + scoreRingSvg(100, "A+") + "</div>" +
             "<div>" +
               '<div class="flex items-center gap-8 wrap">' +
-                '<span class="badge b-cyan">PERFORMANCE &amp; OBSERVABILITY STUDIO v5.1</span>' +
+                '<span class="badge b-cyan">Performance &amp; Latency</span>' +
                 '<span class="rr-live-sync-pill"><i></i><span id="rrPrfHeroState">CHECKING LINK...</span></span>' +
                 '<span class="badge b-purple mono" id="rrPrfHeroSync">Sync --ms</span>' +
               "</div>" +

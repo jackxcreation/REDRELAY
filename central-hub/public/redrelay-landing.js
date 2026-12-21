@@ -172,12 +172,20 @@
     window.addEventListener("resize", resize, { passive: true });
     window.addEventListener("pointermove", (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
 
-    let animRunning = true;
-    document.addEventListener("visibilitychange", () => { animRunning = !document.hidden; });
+    let animRunning = !document.hidden;
+    let rafId = null;
+    document.addEventListener("visibilitychange", () => {
+      animRunning = !document.hidden;
+      if (!animRunning) {
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      } else if (rafId === null) {
+        rafId = requestAnimationFrame(tick);
+      }
+    });
 
     function tick() {
-      requestAnimationFrame(tick);
-      if (!animRunning) return;
+      if (!animRunning) { rafId = null; return; }
+      rafId = requestAnimationFrame(tick);
       ctx.clearRect(0, 0, w, h);
       const isLight = document.documentElement.getAttribute("data-theme") === "light";
       for (let i = 0; i < pts.length; i++) {
@@ -262,9 +270,9 @@
       const total = (netMs + 1.5).toFixed(1);
       const target = failoverActive ? "Standby Render Cloud" : "Termux Phone Redis 8";
       if (simLog) {
-        simLog.innerHTML = '<span class="lp-log-ok">OK</span> SET order:' + (1000 + simCount) + ' "paid" EX 3600 -> <strong>' + total + 'ms</strong> via <strong>' + target + "</strong> (0ms dropped)";
+        simLog.innerHTML = '<span class="lp-log-ok">DEMO</span> Sample SET order:' + (1000 + simCount) + ' "paid" EX 3600 -> <strong>' + total + 'ms</strong> (illustrative) via <strong>' + target + "</strong>";
       }
-      if (modePill) modePill.textContent = (failoverActive ? "FAILOVER LIVE · " : "LIVE WSS · ") + Math.round(Number(total)) + "ms";
+      if (modePill) modePill.textContent = (failoverActive ? "Demo · failover (~" : "Demo · normal (~") + Math.round(Number(total)) + "ms)";
     });
   }
 
@@ -272,34 +280,34 @@
     foBtn.addEventListener("click", () => {
       failoverActive = !failoverActive;
       if (failoverActive) {
-        foBtn.textContent = "✓ Restore Primary Phone (Failback)";
+        foBtn.textContent = "Restore primary node (demo)";
         if (phoneNode) phoneNode.setAttribute("opacity", "0.35");
         if (cloudNode) cloudNode.setAttribute("opacity", "1");
         if (phoneBadge) phoneBadge.textContent = "OFFLINE · FENCED";
-        if (cloudBadge) cloudBadge.textContent = "ACTIVE · FAILOVER";
-        if (bridgeLbl) bridgeLbl.textContent = "Bridge: Flushed OK";
+        if (cloudBadge) cloudBadge.textContent = "STANDBY ACTIVE";
+        if (bridgeLbl) bridgeLbl.textContent = "Bridge: Replayed";
         if (pathPhone) pathPhone.setAttribute("opacity", "0.2");
         if (pathCloud) pathCloud.setAttribute("opacity", "1");
         if (pktPrimary) pktPrimary.setAttribute("opacity", "0.15");
         if (pktStandby) pktStandby.setAttribute("opacity", "1");
-        if (modePill) modePill.textContent = "FAILOVER ACTIVE · 24ms";
+        if (modePill) modePill.textContent = "Demo · failover state";
         if (simLog) {
-          simLog.innerHTML = '<span class="lp-log-warn">FAILOVER</span> Primary offline -> MongoDB OpLog Bridge buffered 14 writes -> Hydrated Standby Cloud -> Replayed atomically via Lua -> Zero .env change!';
+          simLog.innerHTML = '<span class="lp-log-warn">DEMO · FAILOVER</span> Simulated primary disconnect -> buffered writes in bridge -> restored snapshot to standby -> switched route without changing client URI.';
         }
       } else {
-        foBtn.textContent = "🛡 Simulate Phone Offline (Failover)";
+        foBtn.textContent = "Simulate node failure";
         if (phoneNode) phoneNode.setAttribute("opacity", "1");
         if (cloudNode) cloudNode.setAttribute("opacity", "0.65");
-        if (phoneBadge) phoneBadge.textContent = "PRIMARY · LIVE";
-        if (cloudBadge) cloudBadge.textContent = "STANDBY · HA";
-        if (bridgeLbl) bridgeLbl.textContent = "Bridge: Standby";
+        if (phoneBadge) phoneBadge.textContent = "PRIMARY · ACTIVE";
+        if (cloudBadge) cloudBadge.textContent = "STANDBY · READY";
+        if (bridgeLbl) bridgeLbl.textContent = "Bridge: Idle";
         if (pathPhone) pathPhone.setAttribute("opacity", "1");
         if (pathCloud) pathCloud.setAttribute("opacity", "0.38");
         if (pktPrimary) pktPrimary.setAttribute("opacity", "1");
         if (pktStandby) pktStandby.setAttribute("opacity", "0.25");
-        if (modePill) modePill.textContent = "LIVE WSS · 16ms";
+        if (modePill) modePill.textContent = "Demo · illustrative latency";
         if (simLog) {
-          simLog.innerHTML = '<span class="lp-log-ok">FAILBACK</span> Primary Phone reconnected -> Standby fenced (-@write) -> Synced 128 fresh keys back to Termux -> Direct routing restored!';
+          simLog.innerHTML = '<span class="lp-log-ok">DEMO · FAILBACK</span> Simulated primary reconnect -> fenced standby (-@write) -> synced keys back to primary -> route restored.';
         }
       }
     });

@@ -1,26 +1,22 @@
-/* ============================================================================
-   REDRELAY LIQUID GLASS & AURORA MOTION ENGINE (v3.9.3)
-   60fps GPU-Only Glassmorphism · Specular Pointer Reflections · Spring Physics
-   Zero External CDN · Strict CSP Compliant · Dark Obsidian + Pearl Light Mode
-============================================================================ */
-
+/* RedRelay Console Surface & Visual Layer (strict CSP, zero external CDN) */
+/* Restrained graphite surface tokens */
 :root {
-  --glass-bg: rgba(16, 21, 33, 0.56);
-  --glass-bg-elevated: rgba(21, 28, 44, 0.72);
-  --glass-bg-inset: rgba(9, 13, 22, 0.52);
-  --glass-bg-sidebar: rgba(12, 16, 26, 0.68);
-  --glass-bg-topbar: rgba(10, 14, 23, 0.58);
-  --glass-bg-topbar-scrolled: rgba(10, 14, 23, 0.82);
+  --glass-bg: rgba(15, 20, 32, 0.86);
+  --glass-bg-elevated: rgba(20, 27, 42, 0.94);
+  --glass-bg-inset: rgba(9, 13, 22, 0.78);
+  --glass-bg-sidebar: rgba(12, 16, 26, 0.92);
+  --glass-bg-topbar: rgba(11, 15, 25, 0.86);
+  --glass-bg-topbar-scrolled: rgba(11, 15, 25, 0.96);
 
-  --glass-border: rgba(255, 255, 255, 0.11);
-  --glass-border-hover: rgba(255, 255, 255, 0.22);
-  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
-  --glass-shadow: 0 14px 38px -12px rgba(0, 0, 0, 0.62), 0 4px 14px -4px rgba(0, 0, 0, 0.36);
-  --glass-shadow-hover: 0 22px 48px -14px rgba(0, 0, 0, 0.72), 0 0 24px -6px rgba(56, 189, 248, 0.14);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-border-hover: rgba(255, 255, 255, 0.18);
+  --glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --glass-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.5);
+  --glass-shadow-hover: 0 12px 30px -10px rgba(0, 0, 0, 0.58);
 
-  --glass-blur: 20px;
-  --glass-blur-heavy: 28px;
-  --glass-sat: 180%;
+  --glass-blur: 12px;
+  --glass-blur-heavy: 18px;
+  --glass-sat: 135%;
 
   --spot-color: rgba(255, 255, 255, 0.09);
   --spot-accent: rgba(56, 189, 248, 0.14);
@@ -74,8 +70,8 @@ body::before {
 .rr-aura-orb {
   position: absolute;
   border-radius: 50%;
-  filter: blur(88px);
-  opacity: 0.42;
+  filter: blur(96px);
+  opacity: 0.18;
   will-change: transform;
   transform: translate3d(0, 0, 0);
 }
@@ -2163,5 +2159,41 @@ input[type="range"].rr-range::-webkit-slider-thumb:hover {
 }
 @media (max-width: 600px) {
   .rr-power-grid { grid-template-columns: 1fr; }
+}
+
+/* v5.7 RESTRAINED CLOUD INFRASTRUCTURE SURFACE SYSTEM */
+/* Keep frosted glass on hero/header; use crisp solid surfaces on dense data, forms, CLI & nested cards */
+.card .card,
+.rr-br-pane,
+.rr-br-search-dock,
+.rr-cli-shell,
+.rr-cli-side,
+.rr-pf-kpi,
+.rr-ov-kpi,
+.table-scroll,
+.cli-box,
+.code-box {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--bg-surface, #0f1420);
+  box-shadow: 0 2px 10px -4px rgba(0, 0, 0, 0.45);
+}
+[data-theme="light"] .card .card,
+[data-theme="light"] .rr-br-pane,
+[data-theme="light"] .rr-br-search-dock,
+[data-theme="light"] .rr-cli-shell,
+[data-theme="light"] .rr-cli-side,
+[data-theme="light"] .rr-pf-kpi,
+[data-theme="light"] .rr-ov-kpi,
+[data-theme="light"] .table-scroll {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.11);
+  box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
+}
+/* Restrain decorative button shimmer to primary hero CTA only; avoid noisy sheen on utility controls */
+.btn.btn-sm::after,
+.btn.btn-xs::after,
+.btn-ghost::after {
+  display: none !important;
 }
 

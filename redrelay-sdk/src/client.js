@@ -48,6 +48,8 @@ class RedRelayClient {
       ? parsedUri.url
       : (rawOpts.url || process.env.REDRELAY_URL || DEFAULT_CENTRAL_HUB_URL);
 
+    // v5.6: Enforce TLS/localhost policy for all URL inputs (not only redrelay:// URIs)
+    parseRedRelayUri(resolvedUrl, { allowInsecure: Boolean(o.allowInsecure) });
     this.baseUrl = String(resolvedUrl).replace(/\/+$/, "");
     this.token = o.token ? String(o.token).trim() : null;
     this.nodeId = o.nodeId ? String(o.nodeId).trim() : null;
@@ -189,13 +191,15 @@ class RedRelayClient {
           });
         } else {
           const errStr = String(msg.error || "RedRelay error");
-          const isStaleEpoch = /STALE_EPOCH/i.test(errStr);
-          const isFenced = /NODE_FENCED/i.test(errStr);
+          const errCode = typeof msg.errCode === "string" && msg.errCode ? msg.errCode : null;
+          const isStaleEpoch = errCode === "STALE_EPOCH" || /STALE_EPOCH/i.test(errStr);
+          const isFenced = errCode === "NODE_FENCED" || /NODE_FENCED/i.test(errStr);
           const failureKind = msg.code === 504 ? "timeout" : msg.code === 429 ? "backpressure" : "error";
           this._recordSample({ ok: false, failureKind, opType: req.opType, timings: failureKind === "timeout" ? fullTimings : null });
           req.reject(Object.assign(new Error(errStr), {
             statusCode: msg.code || 500,
-            correlationId: req.correlationId,
+            code: errCode || "REDRELAY_REQUEST_FAILED",
+            correlationId: msg.correlationId || req.correlationId,
             staleEpoch: isStaleEpoch,
             fenced: isFenced,
             ambiguousOutcome: msg.code === 504
@@ -404,12 +408,20 @@ class RedRelayClient {
         opts.signal.addEventListener("abort", entry.onAbort, { once: true });
       }
       this.pending.set(id, entry);
-      this.ws.send(wirePayload, (err) => {
-        if (err && this.pending.has(id)) {
-          clearTimeout(timer); if (entry.signal && entry.onAbort) try { entry.signal.removeEventListener("abort", entry.onAbort); } catch {}
-          this.pending.delete(id); this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null }); reject(Object.assign(err, { transient: true }));
+      const handleSendFail = (err) => {
+        if (this.pending.get(id) === entry) {
+          clearTimeout(timer);
+          if (entry.signal && entry.onAbort) try { entry.signal.removeEventListener("abort", entry.onAbort); } catch {}
+          this.pending.delete(id);
+          this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null });
+          reject(Object.assign(err, { transient: true }));
         }
-      });
+      };
+      try {
+        this.ws.send(wirePayload, (err) => { if (err) handleSendFail(err); });
+      } catch (syncErr) {
+        handleSendFail(syncErr);
+      }
     });
   }
 
@@ -438,21 +450,49 @@ class RedRelayClient {
       catch (err) { item.reject(err); }
       return;
     }
-    try {
-      const cmds = batch.map((b) => b.cmdArray);
-      const maxTimeout = Math.max(...batch.map((b) => b.opts.timeoutMs));
-      const out = await this._sendFrame({ pipeline: cmds, atomic: false }, { timeoutMs: maxTimeout, consistency: "strong" });
-      batch.forEach((item, idx) => {
-        const res = out.results ? out.results[idx] : null;
-        if (res && typeof res === "object" && res.ok === false && res.error) {
-          item.reject(new Error(res.error));
-        } else {
-          item.resolve({ correlationId: out.correlationId, result: res, timings: out.timings, autoPipelined: true });
-        }
-      });
-    } catch (err) {
-      for (const item of batch) item.reject(err);
+    const groups = new Map();
+    for (const item of batch) {
+      const gk = String(item.opts.timeoutMs) + ":" + String(item.opts.consistency || "strong");
+      if (!groups.has(gk)) groups.set(gk, []);
+      groups.get(gk).push(item);
     }
+    await Promise.all(Array.from(groups.values()).map(async (subBatch) => {
+      if (subBatch.length === 1) {
+        const item = subBatch[0];
+        try { item.resolve(await this._sendFrame({ cmd: item.cmdArray }, item.opts)); }
+        catch (err) { item.reject(err); }
+        return;
+      }
+      const cmds = subBatch.map((b) => b.cmdArray);
+      const batchOpts = { timeoutMs: subBatch[0].opts.timeoutMs, consistency: subBatch[0].opts.consistency || "strong" };
+      const allSafeReads = subBatch.every((b) => Array.isArray(b.cmdArray) && SAFE_RETRY_READ_CMDS.has(String(b.cmdArray[0] || "").toUpperCase()));
+      const runBatch = () => this._sendFrame({ pipeline: cmds, atomic: false }, batchOpts);
+      try {
+        let out;
+        try {
+          out = await runBatch();
+        } catch (err) {
+          const nonRetryable = Boolean(!err || err.staleEpoch || err.fenced || err.ambiguousOutcome || err.statusCode === 429 || err.statusCode === 409);
+          if (this.retryReads && allSafeReads && !nonRetryable && err.transient && !this.closed) {
+            this.metrics.retriedReads += subBatch.length;
+            await this.connect().catch(() => {});
+            out = await runBatch();
+          } else {
+            throw err;
+          }
+        }
+        subBatch.forEach((item, idx) => {
+          const res = out.results ? out.results[idx] : null;
+          if (res && typeof res === "object" && res.ok === false && res.error) {
+            item.reject(new Error(res.error));
+          } else {
+            item.resolve({ correlationId: out.correlationId, result: res, timings: out.timings, autoPipelined: true });
+          }
+        });
+      } catch (err) {
+        for (const item of subBatch) item.reject(err);
+      }
+    }));
   }
 
   async cmd(cmdArray, timeoutOrOpts) {
@@ -486,14 +526,23 @@ class RedRelayClient {
   async ping(opts) { return (await this.cmd(["PING"], opts)).result; }
   async get(key, opts) { return (await this.cmd(["GET", String(key)], opts)).result; }
   async set(key, val, exSec, opts) { return (await this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts)).result; }
-  async del(...keys) { return (await this.cmd(["DEL", ...keys.map(String)])).result; }
-  async mget(...keys) { return (await this.cmd(["MGET", ...keys.map(String)])).result; }
-  async mset(obj) { const flat = ["MSET"]; for (const [k, v] of Object.entries(obj)) flat.push(String(k), String(v)); return (await this.cmd(flat)).result; }
+  _splitVariadicOpts(args) {
+    if (args.length > 1) {
+      const last = args[args.length - 1];
+      if (last && typeof last === "object" && !Array.isArray(last)) {
+        return { items: args.slice(0, -1), opts: last };
+      }
+    }
+    return { items: args, opts: undefined };
+  }
+  async del(...keys) { const { items, opts } = this._splitVariadicOpts(keys); return (await this.cmd(["DEL", ...items.map(String)], opts)).result; }
+  async mget(...keys) { const { items, opts } = this._splitVariadicOpts(keys); return (await this.cmd(["MGET", ...items.map(String)], opts)).result; }
+  async mset(obj, opts) { const flat = ["MSET"]; for (const [k, v] of Object.entries(obj)) flat.push(String(k), String(v)); return (await this.cmd(flat, opts)).result; }
   async expire(key, seconds, opts) { return (await this.cmd(["EXPIRE", String(key), String(seconds)], opts)).result; }
   async ttl(key, opts) { return (await this.cmd(["TTL", String(key)], opts)).result; }
   async incr(key, opts) { return (await this.cmd(["INCR", String(key)], opts)).result; }
   async decr(key, opts) { return (await this.cmd(["DECR", String(key)], opts)).result; }
-  async exists(...keys) { return (await this.cmd(["EXISTS", ...keys.map(String)])).result; }
+  async exists(...keys) { const { items, opts } = this._splitVariadicOpts(keys); return (await this.cmd(["EXISTS", ...items.map(String)], opts)).result; }
 }
 
 module.exports = { RedRelayClient, SDK_VERSION, DEFAULT_CENTRAL_HUB_URL, SAFE_RETRY_READ_CMDS, parseRedRelayUri };

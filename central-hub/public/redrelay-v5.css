@@ -932,6 +932,9 @@ input[type="color"] { height: 40px; padding: 4px 6px; cursor: pointer; }
   font-size: 13px; color: var(--muted);
 }
 .v5-context-strip strong { color: var(--text); font-weight: 650; }
+/* Avoid repeating #pageTitle in both topbar and context strip while preserving #v5CtxTitle node */
+#v5CtxTitle { display: none; }
+.v5-ctx-sep { display: none; }
 .v5-ctx-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 .v5-flow-hero {
@@ -1180,7 +1183,7 @@ tr.selected-row td { background: var(--brand-soft); }
 .modal-bg {
   position: fixed; inset: 0; background: rgba(4, 6, 12, 0.72);
   backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
-  display: flex; align-items: center; justify-content: center; z-index: 180; padding: 16px;
+  display: flex; align-items: center; justify-content: center; z-index: 800; padding: 16px;
 }
 .modal {
   background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
@@ -1376,7 +1379,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   #netPill, #hubReadyPill { display: none; }
   .btn, .chip { min-height: 36px; }
   .btn-xs { min-height: 30px; }
-  table { min-width: 540px; }
+  .table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+  .table-scroll table { min-width: 540px; }
   .toast-stack { right: 12px; left: 12px; bottom: 12px; width: auto; }
   .modal { padding: 18px; }
 }

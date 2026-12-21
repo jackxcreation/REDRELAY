@@ -781,19 +781,22 @@ class BackupManager {
         }
       }
 
-      if (fs.existsSync(preRestoreAofStage)) {
-        try { fs.rmSync(preRestoreAofStage, { recursive: true, force: true }); } catch {}
-      }
       this.writeRestoreState({ phase: "committed", backupId: target.id, wasAofEnabled });
-      this.clearRestoreState();
-
       hist.lastRestore = {
         backupId: target.id, status: "restored", aofRebuilt: Boolean(manageRedis && wasAofEnabled && aofVerified),
         preRestoreSnapshot: fs.existsSync(preRestoreCopy) ? path.basename(preRestoreCopy) : null,
         at: new Date().toISOString()
       };
       this.saveHistory(hist);
-      writeAudit("[BACKUP_RESTORE_OK] id=" + target.id + " | aofRebuilt=" + Boolean(manageRedis && wasAofEnabled && aofVerified));
+      // Durable commit succeeded — post-commit cleanup must never roll back committed data
+      try { this.clearRestoreState(); } catch (cleanErr) { try { writeAudit("[BACKUP_CLEANUP_WARNING] " + cleanErr.message); } catch {} }
+      if (fs.existsSync(preRestoreAofStage)) {
+        try { fs.rmSync(preRestoreAofStage, { recursive: true, force: true }); }
+        catch (cleanErr) { try { writeAudit("[BACKUP_CLEANUP_WARNING] " + cleanErr.message); } catch {} }
+      }
+      try {
+        writeAudit("[BACKUP_RESTORE_OK] id=" + target.id + " | aofRebuilt=" + Boolean(manageRedis && wasAofEnabled && aofVerified));
+      } catch {}
       return hist.lastRestore;
     } catch (err) {
       const rollbackErrors = [];

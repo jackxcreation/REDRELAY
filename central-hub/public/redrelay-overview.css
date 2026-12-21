@@ -234,8 +234,8 @@
 /* 7. 8-CELL EXECUTIVE KPI MATRIX */
 .rr-ov-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 11px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)); /* v5.7 */
+  gap: 12px;
   margin-bottom: 16px;
 }
 .rr-ov-kpi {

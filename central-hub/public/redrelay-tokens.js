@@ -59,7 +59,7 @@
             '<div id="rrTokScoreRingHost">' + scoreRingSvg(100, "A+") + "</div>" +
             "<div>" +
               '<div class="flex items-center gap-8 wrap">' +
-                '<span class="badge b-amber">ZERO-TRUST TOKENS &amp; URI STUDIO v4.8</span>' +
+                '<span class="badge b-amber">Tokens &amp; URIs</span>' +
                 '<span class="badge b-green" id="rrTokMasterHintBadge">MASTER: --</span>' +
               "</div>" +
               "<h3>Scoped API Keys (jrt_), Unified REDRELAY_URI &amp; 32 Isolated DBs</h3>" +

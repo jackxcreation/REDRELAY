@@ -94,7 +94,7 @@
         '<div class="rr-rel-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-brand">ALERT &amp; INCIDENT COMMAND CENTER v4.5</span>' +
+              '<span class="badge b-brand">Alerts &amp; Incidents</span>' +
               '<span class="rr-rel-beacon" id="rrAlBeacon"><i></i><span id="rrAlBeaconTxt">CHECKING SENSORS...</span></span>' +
               '<span class="badge b-amber hidden" id="rrAlMuteBadge">SNOOZED</span>' +
             "</div>" +
@@ -569,7 +569,7 @@
         '<div class="rr-rel-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-green">BACKUP &amp; DISASTER RECOVERY VAULT v4.5</span>' +
+              '<span class="badge b-green">Backups &amp; Recovery</span>' +
               '<span class="rr-rel-beacon" id="rrBkBeacon"><i></i><span id="rrBkBeaconTxt">CHECKING VAULT...</span></span>' +
               '<span class="badge b-purple" id="rrBkEncBadge">AES-256-GCM RRB3</span>' +
             "</div>" +

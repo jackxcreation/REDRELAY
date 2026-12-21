@@ -77,7 +77,7 @@
         '<div class="rr-gh-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-purple">GITHUB CLOUD COMMAND CENTER v4.2</span>' +
+              '<span class="badge b-purple">GitHub Workflows</span>' +
               '<span class="badge b-amber" id="rrGhHeroConnBadge">CHECKING...</span>' +
               '<span class="badge b-green" id="rrGhHeroAutoBadge">AUTO-PILOT</span>' +
               '<span class="badge b-cyan" id="rrGhHeroRateBadge">API --</span>' +
@@ -90,11 +90,14 @@
             '<button type="button" class="btn btn-cyan btn-sm" id="rrGhRotateNowBtn">↻ Blue-Green Rotate</button>' +
             '<button type="button" class="btn btn-amber btn-sm" id="rrGhPauseBtn">⏸ Pause Auto</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrGhReconcileBtn">⟲ Reconcile API</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhForceAttachBtn" title="Clear stale runner pointer & attach any live GitHub runner">⚡ Reattach Runner</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrGhSyncYamlBtn">⇅ Sync YAML v4</button>' +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrGhRefreshAllBtn" title="Refresh All" aria-label="Refresh GitHub Panel">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
+
+      '<div id="rrGhPermBanner" class="rr-gh-perm-banner hidden"></div>' +
 
       '<div class="rr-gh-subtabs" role="tablist" aria-label="GitHub Panel Sections">' +
         '<button type="button" class="rr-gh-subtab active" data-gh-sub="deck">Command Deck</button>' +
@@ -418,11 +421,22 @@
     const st = (workflowsCache && workflowsCache.stats) || {};
     const bs = (workflowsCache && workflowsCache.bridgeStats) || {};
 
+    const ga = (statusCache && statusCache.githubAuth) || {};
+    const signedUser = ga.username || gh.signedInUsername || "";
     const connBadge = document.getElementById("rrGhHeroConnBadge");
     if (connBadge) {
-      connBadge.textContent = gh.connected ? ("@" + gh.username + " (" + String(gh.authMethod || "oauth").toUpperCase() + ")") : "NOT CONNECTED";
-      connBadge.className = "badge " + (gh.connected ? "b-green" : "b-amber");
+      if (gh.connected) {
+        connBadge.textContent = "@" + gh.username + " (" + String(gh.authMethod || "oauth").toUpperCase() + ")";
+        connBadge.className = "badge b-green";
+      } else if (ga.connected && signedUser) {
+        connBadge.textContent = "@" + signedUser + " (LOGIN ONLY)";
+        connBadge.className = "badge b-cyan";
+      } else {
+        connBadge.textContent = "NOT CONNECTED";
+        connBadge.className = "badge b-amber";
+      }
     }
+    renderGithubPermBanner(gh, ga);
     const autoBadge = document.getElementById("rrGhHeroAutoBadge");
     if (autoBadge) {
       autoBadge.textContent = gh.paused ? "AUTOMATION PAUSED" : "AUTO-PILOT ACTIVE";
@@ -483,10 +497,26 @@
       });
     });
 
+    const gaSet = (statusCache && statusCache.githubAuth) || {};
+    const signedSetUser = gaSet.username || gh.signedInUsername || "";
     const setConnBadge = document.getElementById("rrGhSetConnBadge");
     if (setConnBadge) {
-      setConnBadge.textContent = gh.connected ? ("@" + gh.username) : "NOT CONNECTED";
-      setConnBadge.className = "badge " + (gh.connected ? "b-green" : "b-amber");
+      if (gh.connected) {
+        setConnBadge.textContent = "@" + gh.username + " (WORKFLOWS READY)";
+        setConnBadge.className = "badge b-green";
+      } else if (gaSet.connected && signedSetUser) {
+        setConnBadge.textContent = "@" + signedSetUser + " (PERMISSIONS NEEDED)";
+        setConnBadge.className = "badge b-cyan";
+      } else {
+        setConnBadge.textContent = "NOT CONNECTED";
+        setConnBadge.className = "badge b-amber";
+      }
+    }
+    const oauthBtn = document.getElementById("rrGhOauthBtn");
+    if (oauthBtn) {
+      if (gh.connected) oauthBtn.textContent = "Reconnect / Switch GitHub Account";
+      else if (gaSet.connected && signedSetUser) oauthBtn.textContent = "Grant Repo & Workflow Permissions";
+      else oauthBtn.textContent = "Connect GitHub (OAuth)";
     }
     const discBtn = document.getElementById("rrGhDiscBtn");
     if (discBtn) discBtn.classList.toggle("hidden", !gh.connected);
@@ -798,9 +828,30 @@
     on("rrGhReconcileBtn", "click", async () => {
       try {
         const r = await window.api("/api/github/runs/reconcile-now", { method: "POST" });
-        window.toast("Reconciled " + (r.checked || 0) + " open runs (" + (r.updated || 0) + " updated)!", { type: "success" });
+        window.toast("Reconciled " + (r.checked || 0) + " open runs (" + (r.updated || 0) + " updated)" + (r.liveRunnerAttached ? " · Live runner attached!" : "!"), { type: "success" });
         refreshAllGithubData(false);
+        if (r.liveRunnerAttached && typeof window.loadNodes === "function") window.loadNodes();
       } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrGhForceAttachBtn", "click", () => {
+      window.askConfirm({
+        title: "Reset Stale Runner & Reattach Live Node?",
+        message: "Clears any stuck offline runner route in RAM & MongoDB and immediately attaches a live GitHub Actions runner if one is connected.",
+        btnText: "Reset & Reattach",
+        onConfirm: async () => {
+          try {
+            const r = await window.api("/api/github/force-reset-runner", { method: "POST" });
+            if (r.attachedRunnerId) {
+              window.toast("Attached live GitHub runner " + r.attachedRunnerId + " — ONLINE!", { type: "success" });
+            } else {
+              window.toast("Stale state cleared (no live runner connected yet — click Launch Custom Run).", { type: "info" });
+            }
+            refreshAllGithubData(true);
+            if (typeof window.loadNodes === "function") window.loadNodes();
+          } catch (err) { window.toast(err.message, { type: "error" }); }
+        }
+      });
     });
 
     const doSyncYaml = async () => {
@@ -851,10 +902,7 @@
       });
     });
 
-    on("rrGhOauthBtn", "click", async () => {
-      try { const r = await window.api("/api/github/oauth/start"); if (r.authorizeUrl) location.assign(r.authorizeUrl); }
-      catch (err) { window.toast(err.message, { type: "error" }); }
-    });
+    on("rrGhOauthBtn", "click", () => openGithubConnectDisclaimerModal());
     on("rrGhPatBtn", "click", async () => {
       const inp = document.getElementById("rrGhPatIn");
       const tok = inp ? inp.value.trim() : "";
@@ -914,6 +962,156 @@
       finally { btn.disabled = false; btn.textContent = "Save Orchestrator Settings"; }
     });
   }
+
+  function renderGithubPermBanner(gh, ga) {
+    const el = document.getElementById("rrGhPermBanner");
+    if (!el) return;
+    if (gh && gh.connected) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    const signedUser = (ga && ga.username) || (gh && gh.signedInUsername) || "";
+    const isLoggedInGh = Boolean(ga && ga.connected && signedUser);
+    el.classList.remove("hidden");
+    if (isLoggedInGh) {
+      el.innerHTML =
+        '<div class="rr-gh-perm-inner">' +
+          '<div>' +
+            '<div class="flex items-center gap-6 wrap mb-4">' +
+              '<span class="badge b-green">GITHUB CONNECTED</span>' +
+              '<strong class="mono">@' + esc(signedUser) + '</strong>' +
+              '<span class="badge b-amber">REPO &amp; WORKFLOW PERMISSION NEEDED</span>' +
+            '</div>' +
+            '<div class="muted text-xs">You signed in with <strong>@' + esc(signedUser) + '</strong> using basic profile access only. To run Redis on GitHub Actions, please grant <code>repo</code> and <code>workflow</code> permissions (or connect a secondary GitHub account).</div>' +
+          '</div>' +
+          '<button type="button" class="btn btn-sm" id="rrGhPermGrantBtn">Grant Repo &amp; Workflow Permissions</button>' +
+        '</div>';
+    } else {
+      el.innerHTML =
+        '<div class="rr-gh-perm-inner">' +
+          '<div>' +
+            '<div class="flex items-center gap-6 wrap mb-4">' +
+              '<span class="badge b-amber">GITHUB WORKFLOWS NOT CONNECTED</span>' +
+            '</div>' +
+            '<div class="muted text-xs">Connect a GitHub account with <code>repo</code> and <code>workflow</code> permissions to launch automated Blue-Green Redis runners.</div>' +
+          '</div>' +
+          '<button type="button" class="btn btn-sm" id="rrGhPermGrantBtn">Connect GitHub (OAuth)</button>' +
+        '</div>';
+    }
+    const grantBtn = document.getElementById("rrGhPermGrantBtn");
+    if (grantBtn) grantBtn.addEventListener("click", () => openGithubConnectDisclaimerModal());
+  }
+
+  async function startGithubWorkflowOAuth(switchAccount) {
+    try {
+      const qs = "?disclaimerAccepted=1" + (switchAccount ? "&switchAccount=1" : "");
+      const r = await window.api("/api/github/oauth/start" + qs);
+      if (r && r.authorizeUrl) location.assign(r.authorizeUrl);
+    } catch (err) {
+      window.toast(err.message, { type: "error" });
+    }
+  }
+
+  async function openGithubConnectDisclaimerModal() {
+    if (!statusCache && typeof window.api === "function") {
+      try { statusCache = await window.api("/api/github/status"); } catch {}
+    }
+    const old = document.getElementById("rrGhDisclaimerModal");
+    if (old) old.remove();
+    const ga = (statusCache && statusCache.githubAuth) || {};
+    const gh = (statusCache && statusCache.github) || {};
+    const signedUser = ga.username || gh.signedInUsername || gh.username || "";
+    const hasLoggedInGh = Boolean(signedUser);
+
+    const bd = document.createElement("div");
+    bd.id = "rrGhDisclaimerModal";
+    bd.className = "modal-bg";
+    bd.setAttribute("role", "dialog");
+    bd.setAttribute("aria-modal", "true");
+    bd.innerHTML =
+      '<div class="modal" style="max-width:540px;">' +
+        '<div class="modal-head">' +
+          '<h3>Important Disclaimer — GitHub Workflow Redis</h3>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscClose">✕</button>' +
+        '</div>' +
+
+        '<div class="rr-gh-disc-warn mb-12">' +
+          '<strong>Account Restriction Risk Notice:</strong> Running continuous automated Redis workflows on GitHub Actions can sometimes cause GitHub to flag or ban an account. While in ~80% of cases accounts have not been banned, automated runner usage always carries a risk.' +
+        '</div>' +
+
+        (hasLoggedInGh
+          ? '<div class="rr-gh-disc-acct mb-12">' +
+              '<div class="muted text-xs mb-4">CURRENTLY SIGNED-IN / LINKED GITHUB ACCOUNT</div>' +
+              '<div class="flex items-center justify-between wrap gap-8">' +
+                '<strong class="mono" style="font-size:14px;color:var(--text);">@' + esc(signedUser) + '</strong>' +
+                '<span class="badge b-cyan">ACTIVE ACCOUNT</span>' +
+              '</div>' +
+              '<p class="muted text-xs mt-6" style="line-height:1.5;">If <strong>@' + esc(signedUser) + '</strong> is your primary personal or work GitHub account, we request you to use a <strong>secondary GitHub account</strong> or create a new one instead.</p>' +
+            '</div>'
+          : '<div class="rr-gh-disc-acct mb-12">' +
+              '<p class="muted text-xs" style="line-height:1.5;margin:0;">Before connecting, please avoid using your primary personal or work GitHub account. We request you to use a <strong>secondary GitHub account</strong> or <a href="https://github.com/signup" target="_blank" rel="noopener noreferrer" style="color:var(--cyan);">create a new GitHub account</a> dedicated to runners.</p>' +
+            '</div>') +
+
+        '<div class="muted text-xs mb-12">Required OAuth permissions for workflows: <code>repo</code>, <code>workflow</code>, <code>read:user</code> (used only to create your private runner repo and run Redis workflows).</div>' +
+
+        '<div id="rrGhDiscMainActions" class="flex justify-between items-center gap-8 wrap">' +
+          (hasLoggedInGh
+            ? '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscOtherBtn">Connect Another Account</button>' +
+              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue with @' + esc(signedUser) + ' →</button>'
+            : '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscCancelBtn">Cancel</button>' +
+              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue to Connect GitHub →</button>') +
+        '</div>' +
+
+        '<div id="rrGhDiscSwitchBox" class="hidden mt-12">' +
+          '<div class="rr-gh-disc-acct mb-10">' +
+            '<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">Connect a Secondary GitHub Account</div>' +
+            '<div class="muted text-xs" style="line-height:1.55;">Because your browser is likely still signed into <strong>@' + esc(signedUser) + '</strong> on github.com, first sign out of your primary GitHub (or create a secondary account), then click Continue below:</div>' +
+            '<div class="flex gap-8 wrap mt-10">' +
+              '<a href="https://github.com/logout" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">1. Sign Out Primary on GitHub ↗</a>' +
+              '<a href="https://github.com/signup" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Or Create Secondary Account ↗</a>' +
+            '</div>' +
+          '</div>' +
+          '<div class="flex justify-between gap-8 wrap">' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscBackBtn">← Back</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhDiscSwitchGoBtn">Continue to GitHub OAuth →</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    document.body.appendChild(bd);
+    const close = () => bd.remove();
+    bd.addEventListener("click", (e) => { if (e.target === bd) close(); });
+    bd.querySelector("#rrGhDiscClose").addEventListener("click", close);
+    const cancelBtn = bd.querySelector("#rrGhDiscCancelBtn");
+    if (cancelBtn) cancelBtn.addEventListener("click", close);
+    bd.querySelector("#rrGhDiscContinueBtn").addEventListener("click", () => {
+      close();
+      startGithubWorkflowOAuth(false);
+    });
+    const otherBtn = bd.querySelector("#rrGhDiscOtherBtn");
+    if (otherBtn) {
+      otherBtn.addEventListener("click", () => {
+        bd.querySelector("#rrGhDiscMainActions").classList.add("hidden");
+        bd.querySelector("#rrGhDiscSwitchBox").classList.remove("hidden");
+      });
+    }
+    const backBtn = bd.querySelector("#rrGhDiscBackBtn");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        bd.querySelector("#rrGhDiscSwitchBox").classList.add("hidden");
+        bd.querySelector("#rrGhDiscMainActions").classList.remove("hidden");
+      });
+    }
+    const swGoBtn = bd.querySelector("#rrGhDiscSwitchGoBtn");
+    if (swGoBtn) {
+      swGoBtn.addEventListener("click", () => {
+        close();
+        startGithubWorkflowOAuth(true);
+      });
+    }
+  }
+  window.openGithubConnectDisclaimerModal = openGithubConnectDisclaimerModal;
 
   const prevLoad = window.loadGithubWorkflowsTab;
   window.loadGithubWorkflowsTab = async function v42LoadGithubTab(forceRefresh) {

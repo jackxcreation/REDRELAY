@@ -80,19 +80,29 @@ class HubUplink {
     });
     this.ws = ws;
 
-    ws.on("open", async () => {
-      this.connected = true; this.openedAtMs = Date.now(); this.missedPongs = 0;
-      this.lastHubMsgAt = new Date().toISOString(); this.lastError = null;
-      const profile = this.customProfileProvider
-        ? await this.customProfileProvider()
-        : ((this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
-          ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
-          : await initDeviceProfileAsync(false));
-      const fState = this.redisMgr && typeof this.redisMgr.getFencingState === "function" ? this.redisMgr.getFencingState() : { epoch: Number(this.cfg.fencingEpoch || 1), writeFenced: Boolean(this.cfg.writeFenced) };
-      this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
-      this.startLoops();
-      await this.pushTelemetry(false);
-      this.onStateChange(this.getStatus());
+    ws.on("open", () => {
+      void (async () => {
+        if (this.stopping || this.ws !== ws) return;
+        this.connected = true; this.openedAtMs = Date.now(); this.missedPongs = 0;
+        this.lastHubMsgAt = new Date().toISOString(); this.lastError = null;
+        const profile = this.customProfileProvider
+          ? await this.customProfileProvider()
+          : ((this.cfg.telemetry && this.cfg.telemetry.deviceInfo === false)
+            ? { redacted: true, deviceName: this.cfg.deviceName || "Redacted Node", agentVersion: AGENT_VERSION }
+            : await initDeviceProfileAsync(false));
+        if (this.stopping || this.ws !== ws) return;
+        const fState = this.redisMgr && typeof this.redisMgr.getFencingState === "function" ? this.redisMgr.getFencingState() : { epoch: Number(this.cfg.fencingEpoch || 1), writeFenced: Boolean(this.cfg.writeFenced) };
+        this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
+        this.startLoops();
+        await this.pushTelemetry(false);
+        this.onStateChange(this.getStatus());
+      })().catch((err) => {
+        if (this.ws !== ws) return;
+        this.lastError = "Connection initialization failed: " + (err && err.message ? err.message : String(err));
+        this.connected = false;
+        try { ws.terminate(); } catch {}
+        this.onStateChange(this.getStatus());
+      });
     });
 
     ws.on("pong", () => { this.missedPongs = 0; this.lastHubMsgAt = new Date().toISOString(); });

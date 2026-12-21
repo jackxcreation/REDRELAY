@@ -9,10 +9,9 @@
     if (prefersReduced) return "lite";
     try {
       const saved = localStorage.getItem(FX_STORAGE_KEY);
-      return saved === "lite" ? "lite" : "full";
-    } catch {
-      return "full";
-    }
+      if (saved === "lite" || saved === "full") return saved;
+    } catch {}
+    return isCoarsePointer ? "lite" : "full";
   }
 
   function applyFxMode(mode) {
@@ -23,8 +22,8 @@
     if (btn) {
       const isFull = clean === "full";
       btn.classList.toggle("fx-on", isFull);
-      btn.textContent = isFull ? "FX" : "LITE";
-      btn.title = isFull ? "Liquid Glass FX: ULTRA (click for Lite mode)" : "Liquid Glass FX: LITE (click for Ultra Glass)";
+      btn.textContent = isFull ? "FX: Full" : "FX: Lite";
+      btn.title = isFull ? "Visual Effects: Full (click for Lite mode)" : "Visual Effects: Lite (click for Full effects)";
       btn.setAttribute("aria-pressed", String(isFull));
     }
   }
@@ -102,7 +101,7 @@
       const next = cur === "full" ? "lite" : "full";
       applyFxMode(next);
       if (typeof window.toast === "function") {
-        window.toast(next === "full" ? "Liquid Glass FX: ULTRA enabled" : "Liquid Glass FX: LITE mode enabled", { type: "info", duration: 1800 });
+        window.toast(next === "full" ? "Visual Effects: Full enabled" : "Visual Effects: Lite mode enabled", { type: "info", duration: 1800 });
       }
     });
 
@@ -135,7 +134,14 @@
     const toolsDock = document.createElement("div");
     toolsDock.id = "rrHdrToolsDock";
     toolsDock.className = "rr-hdr-tools";
-    const toolIds = ["refreshBtn", "v5HdrCmdkBtn", "v5ActionsWrap", "v5NotifWrap", "rrFxToggleBtn", "v5ThemeBtn"];
+    // v5.7: Keep Visual Effects toggle inside Actions menu so persistent topbar stays clean
+    const fxBtn = document.getElementById("rrFxToggleBtn");
+    const actBody = document.getElementById("v5ActionsBody");
+    if (fxBtn && actBody) {
+      fxBtn.className = "popover-item";
+      actBody.appendChild(fxBtn);
+    }
+    const toolIds = ["refreshBtn", "v5HdrCmdkBtn", "v5ActionsWrap", "v5NotifWrap", "v5ThemeBtn"];
     toolIds.forEach((id) => {
       const el = document.getElementById(id);
       if (el && el.parentNode === topRight) toolsDock.appendChild(el);
@@ -370,7 +376,7 @@
   }
 
   // --------------------------------------------------------------------------
-  // 8. NEXT-GEN NEON GLASS TELEMETRY CHARTS (OVERRIDES BASIC v5 CHART RENDERER)
+  // 8. Telemetry chart renderer (overrides default v5 chart renderer)
   // --------------------------------------------------------------------------
   const proCharts = new Map();
 

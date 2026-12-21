@@ -41,9 +41,16 @@ function recordAuditLog({ ownerId, nodeId, category, action, level, actor, ip, c
   } catch {}
 }
 
+const errorLogThrottle = new Map();
 function recordErrorLog({ ownerId, nodeId, correlationId, source, statusCode, code, message, path, method, ip, stack }) {
   if (!isDbConnected()) return;
   try {
+    const tKey = String(source || "hub") + ":" + String(code || statusCode || 500) + ":" + String(nodeId || "global");
+    const now = Date.now();
+    const lastTs = errorLogThrottle.get(tKey) || 0;
+    if (now - lastTs < 10000) return;
+    if (errorLogThrottle.size > 2000) errorLogThrottle.clear();
+    errorLogThrottle.set(tKey, now);
     ErrorLog.create({
       ownerId: ownerId || null,
       nodeId: nodeId || null,

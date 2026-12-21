@@ -67,6 +67,37 @@
     if (el && carryQs) el.href = "/login" + carryQs;
   });
 
+  // Surface GitHub OAuth callback errors cleanly
+  const ghErrParam = params.get("gh_err");
+  if (ghErrParam) {
+    const GH_ERR_MAP = {
+      oauth_not_configured: "GitHub Sign-In is not configured on this Hub yet (GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET missing).",
+      invalid_oauth_state: "GitHub Sign-In session expired. Please try again.",
+      oauth_exchange_failed: "Could not complete GitHub authorization. Please try again.",
+      access_denied: "GitHub authorization was cancelled.",
+      oauth_cancelled: "GitHub authorization was cancelled.",
+      rate_limited: "Too many sign-in attempts. Please wait a few minutes.",
+      callback_failed: "GitHub Sign-In failed unexpectedly. Please retry."
+    };
+    const box = document.getElementById("authErrorBox");
+    if (box) {
+      box.textContent = GH_ERR_MAP[ghErrParam] || ("GitHub Sign-In error: " + ghErrParam);
+      box.classList.remove("hidden");
+    }
+  }
+
+  // Wire "Continue with GitHub" button (minimal scope: read:user + user:email only)
+  const ghAuthBtn = document.getElementById("githubAuthBtn");
+  if (ghAuthBtn) {
+    const intent = ghAuthBtn.getAttribute("data-gh-intent") || "login";
+    ghAuthBtn.addEventListener("click", () => {
+      ghAuthBtn.disabled = true;
+      ghAuthBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Redirecting to GitHub...</span>';
+      const url = "/api/auth/github/start?intent=" + encodeURIComponent(intent) + "&next=" + encodeURIComponent(safeNext);
+      location.assign(url);
+    });
+  }
+
   // Redirect already-authenticated users cleanly to console / safeNext
   fetch("/api/auth/me", { credentials: "same-origin" })
     .then((r) => r.json())

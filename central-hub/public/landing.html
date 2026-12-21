@@ -37,10 +37,10 @@
 <!-- RR_SEO_END -->
 </head>
 <body>
-<!-- Top Scroll Progress Neon Laser -->
+<!-- Scroll progress indicator -->
 <div class="lp-scroll-progress" aria-hidden="true"><div class="lp-scroll-bar" id="lpScrollBar"></div></div>
 
-<!-- Living Volumetric Aurora + Interactive 60fps Particle Mesh Canvas -->
+<!-- Ambient background layer -->
 <div class="lp-backdrop" aria-hidden="true">
   <div class="lp-orb lp-orb-1"></div>
   <div class="lp-orb lp-orb-2"></div>
@@ -49,7 +49,7 @@
   <canvas id="lpNetCanvas" class="lp-net-canvas"></canvas>
 </div>
 
-<!-- ==================== FLOATING LIQUID-GLASS NAVBAR ==================== -->
+<!-- Top navigation -->
 <header class="lp-nav-wrap" id="lpNavbar">
   <div class="lp-container lp-nav">
     <a href="#top" class="lp-brand" aria-label="RedRelay Home">
@@ -97,29 +97,28 @@
 </header>
 
 <main id="top">
-  <!-- ==================== 1. CINEMATIC HERO SECTION ==================== -->
+  <!-- Hero section -->
   <section class="lp-hero">
     <div class="lp-container lp-hero-grid">
       <div class="lp-hero-copy" data-reveal="up">
         <div class="lp-eyebrow">
           <span class="lp-pulse-dot" aria-hidden="true"></span>
-          <span>v3.9.5 · Redis 7/8 ACL Hardened · Zero Open Ports</span>
+          <span>Redis 7/8 ACL Isolation · Outbound TLS WebSocket Relay</span>
         </div>
 
         <h1 class="lp-h1">
-          Turn Any Phone, PC or Cloud into Your <span class="lp-grad-text">Private Redis Cloud.</span>
+          Run a Private Redis Relay on <span class="lp-grad-text">Hardware You Control.</span>
         </h1>
 
         <p class="lp-hero-desc">
-          Host a 24x7 managed Redis database on an Android phone (Termux), desktop, Render container, or GitHub Actions runner — behind Jio/Airtel 5G CGNAT with <strong>zero port forwarding</strong>, 32 isolated DBs, AES-256-GCM backups, automatic failover, and a 1-line <code>REDRELAY_URI</code> SDK.
+          Connect self-hosted Redis nodes on Android Termux, desktop PCs, Render containers, or GitHub Actions runners behind CGNAT with <strong>no open inbound ports</strong>, 32 logical databases, encrypted RDB backups, failover routing, and a single <code>REDRELAY_URI</code> SDK.
         </p>
 
         <div class="lp-hero-ctas">
-          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpHeroPrimaryBtn">Launch Free Console →</a>
-          <a href="#architecture" class="lp-btn lp-btn-glass lp-btn-lg">Explore Live Architecture</a>
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpHeroPrimaryBtn">Open Console →</a>
+          <a href="#architecture" class="lp-btn lp-btn-glass lp-btn-lg">How It Works</a>
         </div>
 
-        <!-- 1-Click Quick Install Pill -->
         <div class="lp-install-pill">
           <span class="lp-install-prompt">$</span>
           <code id="lpHeroCmd">npm install -g redrelay@latest</code>
@@ -127,19 +126,19 @@
         </div>
 
         <div class="lp-hero-badges">
-          <span>✓ Free 24x7 Termux Hosting</span>
-          <span>✓ Drop-In <code>ioredis</code> SDK</span>
-          <span>✓ Built in India · 2026</span>
+          <span>Android Termux, PC &amp; Cloud</span>
+          <span>Drop-in <code>ioredis</code> adapter</span>
+          <span>Built in Odisha, India · 2026</span>
         </div>
       </div>
 
-      <!-- Interactive HD Animated Hero Topology Showcase -->
+      <!-- Interactive relay diagram (local browser simulation) -->
       <div class="lp-hero-visual" data-reveal="scale" data-reveal-delay="120">
         <div class="lp-stage-card lp-spot">
           <div class="lp-stage-top">
             <div class="lp-dots"><span></span><span></span><span></span></div>
-            <div class="lp-stage-title">LIVE EDGE RELAY SIMULATION</div>
-            <span class="lp-pill-live"><i class="lp-pulse-dot"></i><span id="lpHeroModePill">LIVE WSS · 16ms</span></span>
+            <div class="lp-stage-title">Interactive Relay Simulation</div>
+            <span class="lp-pill-live"><i class="lp-pulse-dot"></i><span id="lpHeroModePill">Demo · illustrative latency</span></span>
           </div>
 
           <!-- High-Definition Interactive Animated SVG Topology -->
@@ -241,13 +240,13 @@
             </svg>
           </div>
 
-          <!-- Interactive Simulation Controls + Live Waterfall Output -->
+          <!-- Local simulation controls (no backend calls) -->
           <div class="lp-stage-controls">
-            <button type="button" class="lp-btn lp-btn-cyan lp-btn-xs" id="lpSimPingBtn">⚡ Send Live SET Command</button>
-            <button type="button" class="lp-btn lp-btn-amber lp-btn-xs" id="lpSimFailoverBtn">🛡 Simulate Phone Offline (Failover)</button>
+            <button type="button" class="lp-btn lp-btn-cyan lp-btn-xs" id="lpSimPingBtn">Run demo command</button>
+            <button type="button" class="lp-btn lp-btn-amber lp-btn-xs" id="lpSimFailoverBtn">Simulate node failure</button>
           </div>
           <div class="lp-stage-log" id="lpHeroSimLog">
-            <span class="lp-log-ok">OK</span> SET user:jack "online" EX 3600 → <strong>16.4ms</strong> (Hub 0.8ms · Net 14.9ms · Agent 0.4ms · Redis 0.3ms)
+            <span class="lp-log-ok">DEMO</span> Sample output: SET user:jack "online" EX 3600 → <strong>16.4ms</strong> (illustrative stages: Hub 0.8ms · Net 14.9ms · Agent 0.4ms · Redis 0.3ms)
           </div>
         </div>
       </div>
@@ -409,9 +408,9 @@
   <section class="lp-section" id="features">
     <div class="lp-container">
       <div class="lp-sec-head" data-reveal="up">
-        <span class="lp-kicker">PRODUCTION-HARDENED CAPABILITIES</span>
-        <h2>Built Like Real Cloud Infrastructure. Not a Toy Tunnel.</h2>
-        <p>Every failure mode — from Termux OpenSSL upgrades and phone thermals to split-brain failover and MongoDB disconnects — has been engineered and tested end-to-end.</p>
+        <span class="lp-kicker">Core Capabilities</span>
+        <h2>A private Redis relay for self-hosted nodes.</h2>
+        <p>Designed for practical edge failure modes, including Termux package mismatches, mobile thermal limits, split-brain fencing, and reconnect recovery.</p>
       </div>
 
       <div class="lp-bento-grid">
@@ -471,27 +470,27 @@
   <section class="lp-section lp-section-alt" id="setup">
     <div class="lp-container">
       <div class="lp-sec-head" data-reveal="up">
-        <span class="lp-kicker">STEP-BY-STEP SETUP WALKTHROUGH</span>
-        <h2>Go Live in Under 3 Minutes on Any Platform</h2>
-        <p>Choose where you want your Redis node to run — every step includes exact copyable commands and what you should see on screen.</p>
+        <span class="lp-kicker">Setup Guides</span>
+        <h2>Set up your first node</h2>
+        <p>Choose the runtime where you want Redis to live. Each tab lists the exact commands and expected output.</p>
       </div>
 
       <div class="lp-setup-tabs" data-reveal="up">
         <button type="button" class="lp-setup-tab active" data-lp-plat="termux">
-          <span class="lp-setup-ic">📱</span>
-          <div><strong>Android Termux</strong><span>Free 24x7 Phone Node</span></div>
+          <span class="lp-setup-ic mono">01</span>
+          <div><strong>Android Termux</strong><span>Self-hosted phone node</span></div>
         </button>
         <button type="button" class="lp-setup-tab" data-lp-plat="render">
-          <span class="lp-setup-ic">☁️</span>
-          <div><strong>Render Cloud</strong><span>Zero-Touch 5m Keep-Alive</span></div>
+          <span class="lp-setup-ic mono">02</span>
+          <div><strong>Render Cloud</strong><span>Container standby with keep-alive</span></div>
         </button>
         <button type="button" class="lp-setup-tab" data-lp-plat="github">
-          <span class="lp-setup-ic">⚡</span>
-          <div><strong>GitHub Actions</strong><span>Blue-Green Standby Pool</span></div>
+          <span class="lp-setup-ic mono">03</span>
+          <div><strong>GitHub Actions</strong><span>Slot A/B workflow pool</span></div>
         </button>
         <button type="button" class="lp-setup-tab" data-lp-plat="pc">
-          <span class="lp-setup-ic">💻</span>
-          <div><strong>PC / Linux VPS</strong><span>Win · macOS · Linux</span></div>
+          <span class="lp-setup-ic mono">04</span>
+          <div><strong>PC / Linux VPS</strong><span>Windows · macOS · Linux</span></div>
         </button>
       </div>
 
@@ -536,17 +535,17 @@
     </div>
   </section>
 
-  <!-- ==================== 8. LIVE CONSOLE LIQUID-GLASS PREVIEW ==================== -->
+  <!-- Console UI sample preview -->
   <section class="lp-section lp-section-alt" id="console-preview">
     <div class="lp-container">
       <div class="lp-sec-head" data-reveal="up">
-        <span class="lp-kicker">LIQUID GLASS CONTROL PLANE</span>
-        <h2>Experience the Console Before You Sign Up</h2>
-        <p>Test the live accent themes and watch the interactive Web CLI right here — everything you see runs natively inside RedRelay Central Hub.</p>
+        <span class="lp-kicker">Sample Console Preview</span>
+        <h2>Preview the management console</h2>
+        <p>The interface below displays sample metrics and scripted CLI output to illustrate how RedRelay Central Hub organizes telemetry and diagnostics.</p>
       </div>
 
       <div class="lp-preview-accent-bar" data-reveal="up">
-        <span>Try Live Accent Glow:</span>
+        <span>Preview Accent:</span>
         <button type="button" class="lp-swatch active" data-lp-accent="coral"><i style="background:#ff405e"></i>Coral</button>
         <button type="button" class="lp-swatch" data-lp-accent="cyan"><i style="background:#38bdf8"></i>Cyan</button>
         <button type="button" class="lp-swatch" data-lp-accent="emerald"><i style="background:#10b981"></i>Emerald</button>
@@ -558,22 +557,22 @@
         <div class="lp-mock-topbar">
           <div class="lp-dots"><span></span><span></span><span></span></div>
           <div class="lp-mock-url">https://redrelay.onrender.com/console</div>
-          <span class="lp-pill-live"><i class="lp-pulse-dot"></i>LIVE WSS · 5G NR</span>
+          <span class="lp-pill-live"><i class="lp-pulse-dot"></i>SAMPLE PREVIEW · ILLUSTRATIVE DATA</span>
         </div>
         <div class="lp-mock-body">
           <div class="lp-mock-kpis">
-            <div class="lp-mock-kpi"><span>REDIS MEMORY</span><strong>1.42 MB</strong><small>Max 512MB · AOF ON</small></div>
-            <div class="lp-mock-kpi"><span>THROUGHPUT</span><strong id="lpMockOps">48 ops/s</strong><small>Avg Exec 0.4ms</small></div>
-            <div class="lp-mock-kpi"><span>CACHE HIT RATE</span><strong>99.4%</strong><small>0 Evictions</small></div>
-            <div class="lp-mock-kpi"><span>PHONE HEALTH</span><strong>31°C · 84%</strong><small>Battery Safe Guard</small></div>
+            <div class="lp-mock-kpi"><span>Sample Memory</span><strong>1.42 MB</strong><small>Max 512MB · AOF enabled</small></div>
+            <div class="lp-mock-kpi"><span>Sample Throughput</span><strong id="lpMockOps">48 ops/s</strong><small>Illustrative load</small></div>
+            <div class="lp-mock-kpi"><span>Sample Hit Rate</span><strong>99.4%</strong><small>0 evictions</small></div>
+            <div class="lp-mock-kpi"><span>Sample Device</span><strong>31°C · 84%</strong><small>Thermal guard active</small></div>
           </div>
           <div class="lp-mock-split">
             <div class="lp-mock-panel">
-              <div class="lp-mock-panel-hdr"><span>LIVE WEB CLI SESSION (DB 0)</span><span class="lp-badge lp-b-green">TLS WSS</span></div>
+              <div class="lp-mock-panel-hdr"><span>Sample Web CLI Output (DB 0)</span><span class="lp-badge lp-b-green">DEMO</span></div>
               <div class="lp-mock-term" id="lpMockTerm"></div>
             </div>
             <div class="lp-mock-panel">
-              <div class="lp-mock-panel-hdr"><span>REQUEST LATENCY WATERFALL</span><span class="lp-badge lp-b-cyan">REAL STAGES</span></div>
+              <div class="lp-mock-panel-hdr"><span>Request Stage Breakdown</span><span class="lp-badge lp-b-cyan">SAMPLE STAGES</span></div>
               <div class="lp-mock-wf">
                 <div class="lp-wf-item">
                   <div class="lp-wf-top"><span>SET session:user_42</span><strong>15.8ms</strong></div>
@@ -605,8 +604,8 @@
   <section class="lp-section" id="story">
     <div class="lp-container">
       <div class="lp-sec-head" data-reveal="up">
-        <span class="lp-kicker">KAB BANA · KISNE BANAYA · KYUN BANA</span>
-        <h2>Built by an Indie Builder in India for Real-World Edge Infrastructure</h2>
+        <span class="lp-kicker">Origin &amp; Architecture</span>
+        <h2>Built in India for practical self-hosted Redis infrastructure</h2>
         <p>Why pay monthly cloud Redis bills or fight CGNAT port-forwarding when you already own hardware capable of serving thousands of ops/sec?</p>
       </div>
 
@@ -706,23 +705,23 @@
     </div>
   </section>
 
-  <!-- ==================== 11. GRAND CTA BANNER ==================== -->
+  <!-- Bottom call to action -->
   <section class="lp-section lp-cta-sec">
     <div class="lp-container">
       <div class="lp-cta-card lp-spot" data-reveal="scale">
-        <span class="lp-badge lp-b-brand">READY IN 3 MINUTES</span>
-        <h2>Launch Your Private Edge Redis Cloud Today.</h2>
-        <p>Create a free Central Hub account, link your Android Termux phone or PC with one command, and get a live <code>REDRELAY_URI</code> immediately.</p>
+        <span class="lp-badge lp-b-brand">Get Started</span>
+        <h2>Set up your private Redis relay</h2>
+        <p>Create a Central Hub workspace, link your Android Termux device or PC, and generate a scoped <code>REDRELAY_URI</code> for your apps.</p>
         <div class="lp-hero-ctas" style="justify-content:center;">
-          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpBottomCtaBtn">Create Free Account →</a>
-          <a href="/login" class="lp-btn lp-btn-glass lp-btn-lg">Sign In to Console</a>
+          <a href="/signup" class="lp-btn lp-btn-primary lp-btn-lg" id="lpBottomCtaBtn">Create Account →</a>
+          <a href="/login" class="lp-btn lp-btn-glass lp-btn-lg">Sign In</a>
         </div>
       </div>
     </div>
   </section>
 </main>
 
-<!-- ==================== PREMIUM FOOTER ==================== -->
+<!-- Footer -->
 <footer class="lp-footer">
   <div class="lp-container lp-footer-grid">
     <div>

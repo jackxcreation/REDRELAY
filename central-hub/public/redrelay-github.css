@@ -297,6 +297,45 @@
   margin-bottom: 8px;
 }
 
+/* v5.8 GitHub Identity & Permission Upgrade Banner + Risk Disclaimer Modal */
+.rr-gh-perm-banner {
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--bg-surface, #0f1420);
+  border: 1px solid rgba(56, 189, 248, 0.34);
+}
+[data-theme="light"] .rr-gh-perm-banner {
+  background: #ffffff;
+  border-color: rgba(14, 165, 233, 0.32);
+}
+.rr-gh-perm-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.rr-gh-disc-warn {
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.rr-gh-disc-acct {
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+}
+[data-theme="light"] .rr-gh-disc-acct {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
 @media (max-width: 1280px) {
   .rr-gh-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

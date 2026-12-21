@@ -1,10 +1,38 @@
 "use strict";
 
+const zlib = require("zlib");
 const { Node, DatabaseRecord, ApiToken, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest, DistributedLock } = require("./models");
+
+const MAX_HUB_SNAPSHOT_BYTES_PER_USER = Math.max(512 * 1024, Number(process.env.MAX_HUB_SNAPSHOT_BYTES_PER_USER || (4 * 1024 * 1024)));
+
+function packSnapshotRecords(jsonStr) {
+  const rawBuf = Buffer.from(String(jsonStr || "[]"), "utf8");
+  if (rawBuf.length >= 256) {
+    try {
+      const gz = zlib.gzipSync(rawBuf, { level: 6 });
+      const encoded = "gz:" + gz.toString("base64");
+      if (encoded.length < rawBuf.length) return encryptSecret(encoded);
+    } catch {}
+  }
+  return encryptSecret(jsonStr);
+}
+
+function unpackSnapshotRecords(decryptedStr) {
+  if (typeof decryptedStr !== "string") return null;
+  if (decryptedStr.startsWith("gz:")) {
+    try {
+      return zlib.gunzipSync(Buffer.from(decryptedStr.slice(3), "base64")).toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+  return decryptedStr;
+}
 const { primaryHubLease } = require("./hub-lease");
 const { encryptSecret, decryptSecret, sha256, randomHex } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const { dispatchUserIntegrations } = require("./alerts");
+const { sendAdminOpsAlert } = require("./utils/telegram-bridge");
 const {
   activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache, getActiveNodeForOwner,
   hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId,
@@ -13,6 +41,7 @@ const {
 
 const offlineFailoverTimers = new Map(); // logicalNodeId -> timer
 const snapshotInProgress = new Set();
+const lastSnapshotAttemptByNode = new Map(); // logicalNodeId -> last attempt ms
 const localLocks = new Map();            // fallback in-memory mutex for non-DB unit tests
 const preemptiveCooldown = new Map();    // nodeId -> lastTs
 let snapshotSchedulerTimer = null;
@@ -57,9 +86,24 @@ async function renewDistributedLock(lockKey, holderId, ttlMs) {
 }
 
 function startLockRenewer(lockKey, holderId, ttlMs) {
-  const timer = setInterval(() => { renewDistributedLock(lockKey, holderId, ttlMs).catch(() => {}); }, Math.max(5000, Math.floor((ttlMs || 90000) / 3)));
+  let lost = false;
+  const timer = setInterval(() => {
+    renewDistributedLock(lockKey, holderId, ttlMs)
+      .then((renewed) => { if (!renewed) lost = true; })
+      .catch(() => { lost = true; });
+  }, Math.max(5000, Math.floor((ttlMs || 90000) / 3)));
   if (typeof timer.unref === "function") timer.unref();
-  return () => clearInterval(timer);
+  const stop = () => clearInterval(timer);
+  stop.isLost = () => lost;
+  stop.assertHeld = () => {
+    if (lost) {
+      throw Object.assign(new Error("FAILOVER_LOCK_LOST: distributed lock expired or lost during failover"), {
+        statusCode: 409,
+        code: "FAILOVER_LOCK_LOST"
+      });
+    }
+  };
+  return stop;
 }
 
 async function releaseDistributedLock(lockKey, holderId) {
@@ -178,7 +222,7 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
     const runIdBefore = String(red.runId || "");
     const maxPagesPerDb = Math.max(10, Number(o.maxPagesPerDb || 250));
     let totalKeys = 0, totalBytes = 0, totalSkipped = 0, dbsCaptured = 0;
-    let expectedChunkCount = 0, storedChunkCount = 0;
+    let expectedChunkCount = 0, storedChunkCount = 0, storedCompressedBytes = 0;
     const chunkChecksums = [];
     const stagedDbSnaps = [];
     let allComplete = true;
@@ -228,8 +272,24 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
         if (deduped.length > 0 || (page === 0 && !exp.hasMore)) {
           const jsonStr = JSON.stringify(deduped);
           const chunkSha = sha256(jsonStr);
-          const encryptedRecords = encryptSecret(jsonStr);
+          const encryptedRecords = packSnapshotRecords(jsonStr);
           const chunkBytes = Buffer.byteLength(jsonStr, "utf8");
+          const storedEncBytes = Buffer.byteLength(encryptedRecords, "utf8");
+          storedCompressedBytes += storedEncBytes;
+
+          if (storedCompressedBytes > MAX_HUB_SNAPSHOT_BYTES_PER_USER) {
+            const mongoUp = Boolean(NodeSnapshotChunk.db && NodeSnapshotChunk.db.readyState === 1);
+            if (mongoUp && typeof NodeSnapshotChunk.deleteMany === "function") {
+              await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId }).catch(() => {});
+            }
+            await NodeSnapshotManifest.updateOne({ generationId }, { $set: { completedAt: new Date(), state: "incomplete_snapshot" } }).catch(() => {});
+            lastSnapshotAttemptByNode.set(logicalNodeId, Date.now());
+            await Node.updateOne({ nodeId: logicalNodeId, ownerId }, { $set: { "failover.lastSnapshotAttemptAt": new Date().toISOString(), "failover.lastSnapshotState": "incomplete_snapshot" } }).catch(() => {});
+            throw Object.assign(
+              new Error("HUB_SNAPSHOT_QUOTA_EXCEEDED: compressed snapshot exceeds " + Math.round(MAX_HUB_SNAPSHOT_BYTES_PER_USER / 1048576) + "MB Hub quota — configure S3/R2 offsite backup or your own Bridge MongoDB URI"),
+              { statusCode: 413, code: "HUB_SNAPSHOT_QUOTA_EXCEEDED" }
+            );
+          }
 
           await NodeSnapshotChunk.findOneAndUpdate(
             { logicalNodeId, generationId, dbIndex: dbIdx, chunkIndex },
@@ -246,7 +306,6 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
             { upsert: true }
           );
           if (chunkIndex === 0) {
-            singleChunkEnc = encryptedRecords;
             singleChunkSha = chunkSha;
           }
           expectedChunkCount++;
@@ -267,6 +326,7 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
       if (!dbComplete) allComplete = false;
       const meta = (nodeDoc.dbMeta && nodeDoc.dbMeta[String(dbIdx)]) || null;
 
+      // v6.1: Never duplicate encryptedRecords in NodeSnapshot (stored compressed once in NodeSnapshotChunk)
       stagedDbSnaps.push({
         dbIdx,
         doc: {
@@ -280,7 +340,7 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
           complete: dbComplete,
           skippedCount: dbSkipped,
           sha256: chunkIndex === 1 ? singleChunkSha : "",
-          encryptedRecords: chunkIndex === 1 ? singleChunkEnc : "",
+          encryptedRecords: "",
           capturedAt: new Date()
         }
       });
@@ -349,26 +409,47 @@ async function captureNodeSnapshot(logicalNodeId, ownerId, opts) {
       durabilityClass: nextDurability,
       "failover.snapshotComplete": isConsistentComplete,
       "failover.lastSnapshotState": snapshotState,
+      "failover.lastSnapshotAttemptAt": nowIso,
       "failover.configuredDbCount": configuredDbCount
     };
     if (isConsistentComplete) {
       nodePatch["failover.lastSnapshotAt"] = nowIso;
       nodePatch["failover.lastCompleteGenerationId"] = generationId;
     }
+    lastSnapshotAttemptByNode.set(logicalNodeId, Date.now());
 
     // Atomically switch active-generation pointer AFTER manifest + all immutable DB docs are verified & committed!
     await Node.updateOne({ nodeId: logicalNodeId, ownerId }, { $set: nodePatch });
 
-    // Prune only old generations beyond the last 2 complete verified generations (AFTER pointer commit!)
-    if (isConsistentComplete) {
+    // v6.1 Storage-Safety: Keep ONLY active verified generation + max 5 manifests (zero Atlas bloat!)
+    const mongoLive = Boolean(NodeSnapshotChunk.db && NodeSnapshotChunk.db.readyState === 1);
+    if (!isConsistentComplete) {
+      if (mongoLive && typeof NodeSnapshotChunk.deleteMany === "function") {
+        await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId }).catch(() => {});
+      }
+    } else {
       const oldChunks = await NodeSnapshotChunk.distinct("generationId", { logicalNodeId, ownerId, generationId: { $ne: generationId } }).catch(() => []);
-      if (oldChunks.length > 2) {
-        const sortedOld = oldChunks.sort().slice(0, oldChunks.length - 2);
-        await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId: { $in: sortedOld } }).catch(() => {});
-        if (typeof NodeSnapshot.deleteMany === "function") {
-          await NodeSnapshot.deleteMany({ logicalNodeId, ownerId, generationId: { $in: sortedOld } }).catch(() => {});
+      if (oldChunks.length > 0) {
+        if (mongoLive && typeof NodeSnapshotChunk.deleteMany === "function") {
+          await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId: { $in: oldChunks } }).catch(() => {});
+        }
+        if (mongoLive && typeof NodeSnapshot.deleteMany === "function") {
+          await NodeSnapshot.deleteMany({ logicalNodeId, ownerId, generationId: { $in: oldChunks } }).catch(() => {});
         }
       }
+    }
+
+    if (mongoLive && NodeSnapshotManifest.db && NodeSnapshotManifest.db.readyState === 1 && typeof NodeSnapshotManifest.find === "function") {
+      try {
+        const oldManifests = await NodeSnapshotManifest.find({ logicalNodeId, ownerId }).sort({ startedAt: -1 }).skip(5).select("_id generationId").lean();
+        if (Array.isArray(oldManifests) && oldManifests.length) {
+          await NodeSnapshotManifest.deleteMany({ _id: { $in: oldManifests.map((m) => m._id) } }).catch(() => {});
+          const staleGens = oldManifests.map((m) => m.generationId).filter((g) => g && g !== generationId);
+          if (staleGens.length && typeof NodeSnapshotChunk.deleteMany === "function") {
+            await NodeSnapshotChunk.deleteMany({ logicalNodeId, ownerId, generationId: { $in: staleGens } }).catch(() => {});
+          }
+        }
+      } catch {}
     }
 
     if (!o.silent || !allComplete) {
@@ -466,7 +547,8 @@ async function restoreSnapshotToTarget(logicalNodeId, targetNodeId, ownerId, opt
 
     const decodedChunks = [];
     for (const ch of chunks) {
-      const plain = decryptSecret(ch.encryptedRecords);
+      const rawDecrypted = decryptSecret(ch.encryptedRecords);
+      const plain = rawDecrypted ? unpackSnapshotRecords(rawDecrypted) : null;
       if (!plain) {
         throw Object.assign(new Error("Snapshot decryption failed for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500, snapshotState: "corrupt_snapshot" });
       }
@@ -699,7 +781,15 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     let tokensMoved = 0;
     const nowIso = new Date().toISOString();
 
-    await sendToNode(effectiveTargetId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    if (typeof stopLockRenew.assertHeld === "function") stopLockRenew.assertHeld();
+    const targetAck = await sendToNode(effectiveTargetId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    if (!targetAck || Number(targetAck.epoch || 0) !== nextEpoch || targetAck.writeFenced !== false || targetAck.serverFenced !== false) {
+      throw Object.assign(new Error("TARGET_UNFENCE_UNCONFIRMED: standby node did not confirm writable epoch " + nextEpoch), {
+        statusCode: 503,
+        code: "TARGET_UNFENCE_UNCONFIRMED"
+      });
+    }
+    if (typeof stopLockRenew.assertHeld === "function") stopLockRenew.assertHeld();
     setAuthoritativeNodeEpoch(effectiveTargetId, nextEpoch, false);
     await Node.updateOne(
       { nodeId: effectiveTargetId, ownerId },
@@ -754,7 +844,18 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     });
 
     broadcastToOwner(ownerId, "failover_event", summary);
-    dispatchUserIntegrations(ownerId, { nodeId: logicalNodeId, code: "FAILOVER_ACTIVATED", severity: "critical", title: migrateTokensPermanently ? "Device Migrated" : "HA Failover Activated", message: primary.nodeName + " -> " + targetDoc.nodeName + " (" + restoreRes.keysRestored + " keys verified)" }).catch(() => {});
+    const foAlertObj = {
+      nodeId: logicalNodeId,
+      nodeName: primary.nodeName,
+      code: "FAILOVER_ACTIVATED",
+      severity: "critical",
+      title: migrateTokensPermanently ? "Live Node Switch Completed" : "HA Failover Activated",
+      message: primary.nodeName + " -> " + targetDoc.nodeName + " (" + restoreRes.keysRestored + " keys verified across " + restoreRes.dbsRestored + " DBs).",
+      fields: { Target: targetDoc.nodeName, Epoch: String(nextEpoch), Keys: String(restoreRes.keysRestored || 0) },
+      tab: "devices"
+    };
+    dispatchUserIntegrations(ownerId, foAlertObj).catch(() => {});
+    sendAdminOpsAlert(foAlertObj).catch(() => {});
     return summary;
   } finally {
     stopLockRenew();
@@ -842,7 +943,15 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
       syncedDbs = res.dbsRestored;
     }
 
-    await sendToNode(logicalNodeId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    if (typeof stopLockRenew.assertHeld === "function") stopLockRenew.assertHeld();
+    const primUnfenceAck = await sendToNode(logicalNodeId, ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: nextEpoch, fenced: false }, 4000);
+    if (!primUnfenceAck || Number(primUnfenceAck.epoch || 0) !== nextEpoch || primUnfenceAck.writeFenced !== false || primUnfenceAck.serverFenced !== false) {
+      throw Object.assign(new Error("PRIMARY_UNFENCE_UNCONFIRMED: primary node did not confirm writable epoch " + nextEpoch), {
+        statusCode: 503,
+        code: "PRIMARY_UNFENCE_UNCONFIRMED"
+      });
+    }
+    if (typeof stopLockRenew.assertHeld === "function") stopLockRenew.assertHeld();
     setAuthoritativeNodeEpoch(logicalNodeId, nextEpoch, false);
 
     await Node.updateOne(
@@ -859,7 +968,18 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
       message: "Safe failback verified & completed to " + primary.nodeName + " (epoch=" + nextEpoch + ", " + syncedKeys + " keys synced across " + syncedDbs + " DBs)"
     });
     broadcastToOwner(ownerId, "failover_event", { ...out, mode: "failback" });
-    dispatchUserIntegrations(ownerId, { nodeId: logicalNodeId, code: "FAILBACK_COMPLETED", severity: "info", title: "HA Safe Failback Completed", message: "Traffic restored to " + primary.nodeName + " (" + syncedKeys + " keys synced)" }).catch(() => {});
+    const fbAlertObj = {
+      nodeId: logicalNodeId,
+      nodeName: primary.nodeName,
+      code: "FAILBACK_COMPLETED",
+      severity: "resolved",
+      title: "HA Safe Failback Completed",
+      message: "Live traffic restored to primary node " + primary.nodeName + " (" + syncedKeys + " keys synced across " + syncedDbs + " DBs).",
+      fields: { Epoch: String(nextEpoch), SyncedKeys: String(syncedKeys || 0), DBs: String(syncedDbs || 0) },
+      tab: "devices"
+    };
+    dispatchUserIntegrations(ownerId, fbAlertObj).catch(() => {});
+    sendAdminOpsAlert(fbAlertObj).catch(() => {});
     return out;
   } finally {
     stopLockRenew();
@@ -1021,9 +1141,13 @@ async function initFailoverEngine() {
           if (!activeNodes.has(effId)) continue;
           const fCfg = mergeFailoverConfig(doc.failover);
           if (!fCfg.enabled && doc.runtimeType !== "render" && doc.runtimeType !== "github") continue;
-          const intervalMin = doc.runtimeType === "github" ? Math.min(5, fCfg.snapshotIntervalMin) : fCfg.snapshotIntervalMin;
-          const lastAt = fCfg.lastSnapshotAt ? new Date(fCfg.lastSnapshotAt).getTime() : 0;
-          if (Date.now() - lastAt >= intervalMin * 60 * 1000) {
+          const intervalMin = doc.runtimeType === "github" ? Math.max(10, fCfg.snapshotIntervalMin) : Math.max(5, fCfg.snapshotIntervalMin);
+          const lastOkAt = fCfg.lastSnapshotAt ? new Date(fCfg.lastSnapshotAt).getTime() : 0;
+          const dbAttemptAt = doc.failover && doc.failover.lastSnapshotAttemptAt ? new Date(doc.failover.lastSnapshotAttemptAt).getTime() : 0;
+          const memAttemptAt = lastSnapshotAttemptByNode.get(doc.nodeId) || 0;
+          const lastAttemptAt = Math.max(lastOkAt, dbAttemptAt, memAttemptAt);
+          if (Date.now() - lastAttemptAt >= intervalMin * 60 * 1000) {
+            lastSnapshotAttemptByNode.set(doc.nodeId, Date.now());
             await captureNodeSnapshot(doc.nodeId, doc.ownerId, { sourceNodeId: effId, silent: true }).catch(() => {});
           }
         } catch {}
@@ -1039,6 +1163,84 @@ function stopFailoverEngine() {
   offlineFailoverTimers.clear();
 }
 
+async function streamDirectNodeToNodeCopy(sourceNodeId, targetNodeId, ownerId, opts) {
+  const o = opts || {};
+  const liveSrc = activeNodes.get(sourceNodeId);
+  const liveTgt = activeNodes.get(targetNodeId);
+  if (!liveSrc || !liveSrc.ws || liveSrc.ws.readyState !== 1) {
+    throw Object.assign(new Error("Direct copy source node is offline"), { statusCode: 503 });
+  }
+  if (!liveTgt || !liveTgt.ws || liveTgt.ws.readyState !== 1) {
+    throw Object.assign(new Error("Direct copy target node is offline"), { statusCode: 503 });
+  }
+
+  const overview = await sendToNode(sourceNodeId, ownerId, { type: "admin_op", _directNode: true, op: "overview", payload: {} }, 8000).catch(() => null);
+  const dbSet = new Set([0]);
+  if (overview && Array.isArray(overview.dbs)) {
+    for (const d of overview.dbs) {
+      if (d && Number.isInteger(Number(d.db)) && Number(d.db) >= 0 && Number(d.db) < 32 && Number(d.keys || 0) > 0) {
+        dbSet.add(Number(d.db));
+      }
+    }
+  }
+  if (o.dbMeta && typeof o.dbMeta === "object") {
+    for (const k of Object.keys(o.dbMeta)) {
+      const idx = Number(k);
+      if (Number.isInteger(idx) && idx >= 0 && idx < 32) dbSet.add(idx);
+    }
+  }
+
+  const dbList = Array.from(dbSet).sort((a, b) => a - b);
+  let dbsRestored = 0, keysRestored = 0, failedKeys = 0;
+
+  for (const dbIdx of dbList) {
+    let cursor = "0";
+    const seenKeys = new Set();
+    let importedInDb = 0;
+    for (let page = 0; page < 250; page++) {
+      const exp = await sendToNode(sourceNodeId, ownerId, {
+        type: "admin_op",
+        _directNode: true,
+        op: "db_export",
+        payload: { db: dbIdx, cursor, maxKeys: 400, maxKeyBytes: 524288, maxTotalBytes: 1536 * 1024 }
+      }, 25000);
+      const rawRecs = Array.isArray(exp && exp.records) ? exp.records : [];
+      const deduped = rawRecs.filter((r) => {
+        if (!r || !r.key || seenKeys.has(r.key)) return false;
+        seenKeys.add(r.key);
+        return true;
+      });
+      if (deduped.length > 0) {
+        const imp = await sendToNode(targetNodeId, ownerId, {
+          type: "admin_op",
+          _directNode: true,
+          epoch: o.epoch,
+          allowWhenFenced: Boolean(o.allowWhenFenced),
+          op: "db_import",
+          payload: { db: dbIdx, records: deduped, flushBeforeImport: false }
+        }, 30000);
+        importedInDb += Number((imp && imp.imported) || 0);
+        failedKeys += Number((imp && imp.failedCount) || 0);
+      }
+      cursor = String((exp && exp.nextCursor) || "0");
+      if (!exp || !exp.hasMore || cursor === "0") break;
+    }
+    keysRestored += importedInDb;
+    dbsRestored++;
+  }
+
+  return {
+    ok: failedKeys === 0,
+    directRamCopy: true,
+    snapshotState: "direct_ram_handover",
+    dbsRestored,
+    keysRestored,
+    failedKeys,
+    restoredDbMeta: {},
+    snapshotCount: dbsRestored
+  };
+}
+
 module.exports = {
   mergeFailoverConfig,
   acquireDistributedLock,
@@ -1047,6 +1249,7 @@ module.exports = {
   selectBestStandbyNode,
   captureNodeSnapshot,
   restoreSnapshotToTarget,
+  streamDirectNodeToNodeCopy,
   migrateOrFailoverNode,
   failbackNode,
   initFailoverEngine,

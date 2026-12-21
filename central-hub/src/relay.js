@@ -1040,12 +1040,21 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
       reject(Object.assign(new Error("Edge node request timed out (" + effectiveTimeout + "ms)"), { statusCode: 504 }));
     }, effectiveTimeout);
     rec.pending.set(reqId, entry);
-    rec.ws.send(encodedFrame, (err) => {
-      if (err) {
-        const p = rec.pending.get(reqId);
-        if (p) { clearTimeout(p.timer); releasePendingBytes(rec, p); rec.pending.delete(reqId); recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType }); reject(Object.assign(new Error("Failed to transmit to edge node"), { statusCode: 502 })); }
+    const cleanupSendErr = () => {
+      const p = rec.pending.get(reqId);
+      if (p === entry) {
+        clearTimeout(p.timer);
+        releasePendingBytes(rec, p);
+        rec.pending.delete(reqId);
+        recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
+        reject(Object.assign(new Error("Failed to transmit to edge node"), { statusCode: 502 }));
       }
-    });
+    };
+    try {
+      rec.ws.send(encodedFrame, (err) => { if (err) cleanupSendErr(); });
+    } catch {
+      cleanupSendErr();
+    }
   });
 }
 
@@ -1320,13 +1329,23 @@ function isRelayBootReady() { return relayBootReady; }
 async function gracefulShutdownRelay() {
   if (cloudPingLoopTimer) { clearInterval(cloudPingLoopTimer); cloudPingLoopTimer = null; }
   shutdownInProgress = true;
-  // Send jittered reconnect hints before closing to avoid reconnect storms on deploy!
+  // Send jittered reconnect hints first, then drain in-flight operations up to 3s
   for (const [, ws] of clientSocketsByConnId.entries()) {
     try {
       const jitter = 500 + Math.floor(Math.random() * 4500);
       if (ws.readyState === 1) ws.send(JSON.stringify({ type: "reconnect", afterMs: jitter, reason: "Hub restarting" }));
-      ws.close(1001, "Hub shutting down");
     } catch {}
+  }
+  // v5.6: Bounded drain wait for in-flight requests
+  const drainDeadline = Date.now() + 3000;
+  while (Date.now() < drainDeadline) {
+    let inFlightTotal = 0;
+    for (const rec of activeNodes.values()) inFlightTotal += (rec.pending ? rec.pending.size : 0);
+    if (inFlightTotal === 0) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  for (const [, ws] of clientSocketsByConnId.entries()) {
+    try { ws.close(1001, "Hub shutting down"); } catch {}
   }
   for (const [, rec] of activeNodes.entries()) {
     rec.intentionalDisconnect = true;
@@ -1346,7 +1365,7 @@ function attachWebSockets(httpServer) {
   const clientWss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024, perMessageDeflate: false });
 
   httpServer.on("upgrade", async (req, socket, head) => {
-    // P0-2 FIXED: attach socket error handler IMMEDIATELY before any await!
+    // Register socket error handler before asynchronous setup begins.
     let socketClosed = false;
     socket.on("error", () => { socketClosed = true; try { socket.destroy(); } catch {} });
     socket.on("close", () => { socketClosed = true; });
@@ -1715,7 +1734,7 @@ function attachWebSockets(httpServer) {
         if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, error: 'Send {"id":1,"cmd":["GET","key"]}' }));
       } catch (err) {
         meta.errorCount++;
-        if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, code: err.statusCode || 500, error: err.message }));
+        if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, code: err.statusCode || 500, errCode: err.code || "REDRELAY_REQUEST_FAILED", error: err.message }));
       } finally { meta.inFlight--; if (trackedReqId) meta.pendingAgentReqIds.delete(trackedReqId); if (id !== undefined && id !== null && meta.clientToAgentReqId) meta.clientToAgentReqId.delete(String(id)); }
     });
 

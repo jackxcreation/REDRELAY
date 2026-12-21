@@ -570,6 +570,69 @@ body[data-auth-page] #signupSubmitBtn {
   margin-top: 4px;
 }
 
+/* GitHub OAuth Divider & Button */
+.ap-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.ap-divider::before,
+.ap-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.12);
+}
+[data-theme="light"] .ap-divider::before,
+[data-theme="light"] .ap-divider::after {
+  background: rgba(15, 23, 42, 0.12);
+}
+.ap-oauth-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+.ap-oauth-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+.ap-oauth-btn:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  border-color: rgba(255, 255, 255, 0.34);
+  background: rgba(30, 41, 59, 0.92);
+}
+.ap-oauth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+[data-theme="light"] .ap-oauth-btn {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+[data-theme="light"] .ap-oauth-btn:hover:not(:disabled) {
+  background: #1e293b;
+}
+.ap-oauth-note {
+  margin-top: 7px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
 /* Security Badge Strip Under Form */
 .ap-trust-grid {
   display: grid;

@@ -342,6 +342,11 @@ async function runStart(opts) {
 
   const redisMgr = new RedisManager(cfg);
   await redisMgr.startServer();
+  // v6.1: Confirm local Redis answers PING before connecting uplink to Hub
+  for (let rTry = 0; rTry < 10; rTry++) {
+    if (await redisMgr.isLocalPingOk().catch(() => false)) break;
+    await new Promise((r) => setTimeout(r, 400));
+  }
   writeAudit("[GITHUB_BOOT] Redis UP (maxmemory=" + cfg.redisMaxMemory + ", budget=" + meta.maxRuntimeMin + "m, run=" + meta.runId + ")");
 
   uplink = new HubUplink(cfg, redisMgr, (st) => {

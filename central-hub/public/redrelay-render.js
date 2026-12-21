@@ -64,7 +64,7 @@
         '<div class="rr-ren-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-cyan">RENDER CLOUD COMMAND CENTER v4.3</span>' +
+              '<span class="badge b-cyan">Render Cloud</span>' +
               '<span class="rr-ren-beacon"><i></i><span id="rrRenHeroLiveTxt">CHECKING FLEET...</span></span>' +
               '<span class="badge b-purple" id="rrRenHeroRttBadge">AVG RTT --</span>' +
             "</div>" +

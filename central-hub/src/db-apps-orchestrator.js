@@ -75,7 +75,7 @@ async function rehydrateIpFirewallsOnStartup() {
 function attachDbAppsRoutes(app, deps) {
   const { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp } = deps;
 
-  // ==================== PART A: ULTRA-FAST LIVE SYNC & ADVANCED DATABASE ROUTES ====================
+  // Database routes and live sync handlers
 
   // 1. Lightweight Low-Ping Live Sync (zero heavy aggregation — fast delta refresh for DB cards!)
   app.get("/api/nodes/:nodeId/dbs/live-sync", requireAuth, loadOwnedNode, async (req, res) => {

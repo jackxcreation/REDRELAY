@@ -99,58 +99,41 @@
           '<div class="rr-flt-hero-left">' +
             '<div class="rr-pf-avatar-lg" id="rrPfAvatarHero">RR</div>' +
             "<div>" +
-              '<div class="flex items-center gap-6 wrap">' +
-                '<span class="badge b-purple">OPERATOR PROFILE HUB v5.3</span>' +
+              '<!-- v5.7 clean profile --><div class="flex items-center gap-6 wrap">' +
+                '<span class="badge b-purple">Profile</span>' +
                 '<span class="badge b-green" id="rrPfRoleBadge">USER</span>' +
-                '<span class="badge b-cyan mono" id="rrPfCompBadge">0% PROFILE</span>' +
+                '<span class="badge b-cyan mono" id="rrPfCompBadge">0% COMPLETE</span>' +
               "</div>" +
-              '<h3 id="rrPfHeroName">Loading operator profile...</h3>' +
+              '<h3 id="rrPfHeroName">Loading profile...</h3>' +
               '<p id="rrPfHeroMeta">@username · email · Member since --</p>' +
             "</div>" +
           "</div>" +
-          '<div class="flex items-center gap-10 wrap">' +
-            '<div id="rrPfSecRingHost">' + scoreRingSvg(100, "A+") + "</div>" +
-            '<div class="flex gap-6 wrap">' +
-              '<button type="button" class="btn btn-cyan btn-sm" id="rrPfJumpIntegBtn">' + IC.telegram + " Integrations</button>" +
-              '<button type="button" class="btn btn-ghost btn-sm" id="rrPfExportBtn">' + IC.dl + " Export Data</button>" +
-              '<button type="button" class="btn btn-ghost btn-icon" id="rrPfRefBtn" title="Refresh Profile" aria-label="Refresh">' + IC.sync + "</button>" +
-            "</div>" +
+          '<div class="flex items-center gap-8 wrap">' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrPfJumpIntegBtn">' + IC.telegram + " Integrations</button>" +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrPfExportBtn">' + IC.dl + " Export Data</button>" +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrPfRefBtn" title="Refresh Profile" aria-label="Refresh">' + IC.sync + "</button>" +
           "</div>" +
         "</div>" +
       "</div>" +
 
-      // 2. 6-CELL PROFILE KPI STRIP
+      // 2. FOCUSED 3-CELL ACCOUNT SUMMARY STRIP
       '<div class="rr-pf-kpi-grid" data-pf-reveal="up">' +
-        '<div class="rr-pf-kpi"><span>Security Score</span><strong id="rrPfKpiSec">100%</strong><small id="rrPfKpiGrade">Grade A+</small></div>' +
-        '<div class="rr-pf-kpi"><span>Connected Accounts</span><strong id="rrPfKpiConn">0 / 4</strong><small id="rrPfKpiConnSub">GH · Ren · TG · Hook</small></div>' +
+        '<div class="rr-pf-kpi"><span>Connected Accounts</span><strong id="rrPfKpiConn">0 / 4</strong><small id="rrPfKpiConnSub">GitHub · Render · Telegram · Webhook</small></div>' +
         '<div class="rr-pf-kpi"><span>Active Sessions</span><strong id="rrPfKpiSess">1</strong><small id="rrPfKpiLogins">0 total logins</small></div>' +
-        '<div class="rr-pf-kpi"><span>Linked Fleet</span><strong id="rrPfKpiNodes">0</strong><small id="rrPfKpiOn">0 online now</small></div>' +
-        '<div class="rr-pf-kpi"><span>Scoped API Keys</span><strong id="rrPfKpiToks">0</strong><small id="rrPfKpiDbs">0 configured DBs</small></div>' +
-        '<div class="rr-pf-kpi"><span>Snapshots &amp; Logs</span><strong id="rrPfKpiSnaps">0</strong><small id="rrPfKpiAud">0 audit events</small></div>' +
+        '<div class="rr-pf-kpi"><span>Linked Nodes</span><strong id="rrPfKpiNodes">0</strong><small id="rrPfKpiOn">0 online now</small></div>' +
       "</div>" +
 
       // 3. SUB-TAB NAVIGATION
-      '<div class="rr-pf-subtabs" role="tablist" aria-label="Profile Hub Sections">' +
-        '<button type="button" class="rr-pf-subtab active" data-pf-sub="identity">' + IC.user + " Identity &amp; Swipe Hub</button>" +
-        '<button type="button" class="rr-pf-subtab" data-pf-sub="integrations">' + IC.telegram + ' Connected Accounts <span class="rr-tok-cnt" id="rrPfCntInt">0</span></button>' +
-        '<button type="button" class="rr-pf-subtab" data-pf-sub="security">' + IC.shield + " Security &amp; Sessions</button>" +
-        '<button type="button" class="rr-pf-subtab" data-pf-sub="prefs">' + IC.sparkles + " Appearance &amp; Prefs</button>" +
+      '<div class="rr-pf-subtabs" role="tablist" aria-label="Profile Sections">' +
+        '<button type="button" class="rr-pf-subtab active" data-pf-sub="identity">' + IC.user + " Identity</button>" +
+        '<button type="button" class="rr-pf-subtab" data-pf-sub="integrations">' + IC.telegram + ' Integrations <span class="rr-tok-cnt" id="rrPfCntInt">0</span></button>' +
+        '<button type="button" class="rr-pf-subtab" data-pf-sub="security">' + IC.shield + " Security</button>" +
+        '<button type="button" class="rr-pf-subtab" data-pf-sub="prefs">' + IC.sparkles + " Appearance</button>" +
         '<button type="button" class="rr-pf-subtab" data-pf-sub="data">' + IC.dl + " Quotas &amp; Export</button>" +
       "</div>" +
 
-      // 4. PANE 1: IDENTITY, SWIPEABLE ACCOUNTS DECK & AVATAR STUDIO
+      // 4. PANE 1: IDENTITY & AVATAR
       '<div data-pf-pane="identity">' +
-        '<div class="rr-pf-swipe-stage" id="rrPfSwipeStage" data-pf-reveal="up">' +
-          '<div class="flex justify-between items-center wrap gap-8 mb-12">' +
-            '<span class="card-title" style="margin:0;">' + IC.cloud + ' Connected Accounts &amp; Channels Deck (Swipe or Click)</span>' +
-            '<div class="flex items-center gap-8">' +
-              '<button type="button" class="btn btn-ghost btn-xs" id="rrPfSwPrev">' + IC.left + "</button>" +
-              '<div class="rr-pf-dots" id="rrPfSwDots"></div>' +
-              '<button type="button" class="btn btn-ghost btn-xs" id="rrPfSwNext">' + IC.right + "</button>" +
-            "</div>" +
-          "</div>" +
-          '<div id="rrPfSwipeHost"></div>' +
-        "</div>" +
 
         '<div class="grid grid-2 mb-14">' +
           '<div class="card" data-pf-reveal="left">' +
@@ -219,7 +202,8 @@
               '<label class="badge b-purple" style="cursor:pointer;"><input type="checkbox" id="rrTgEvSec" checked /> Security</label>' +
             "</div>" +
             '<div class="flex gap-6 wrap mt-4">' +
-              '<button type="button" class="btn btn-sm" id="rrPfTgSaveBtn">Save Telegram</button>' +
+              '<button type="button" class="btn btn-sm" id="rrPfTgOfficialBtn">' + IC.telegram + " 1-Click Connect Official Bot</button>" +
+              '<button type="button" class="btn btn-ghost btn-sm" id="rrPfTgSaveBtn">Save Custom Bot</button>' +
               '<button type="button" class="btn btn-cyan btn-xs" id="rrPfTgTestBtn">' + IC.telegram + " Send Live Test</button>" +
               '<button type="button" class="btn btn-danger btn-xs hidden" id="rrPfTgDiscBtn">Disconnect</button>' +
             "</div>" +
@@ -247,28 +231,22 @@
 
       // 6. PANE 3: SECURITY, PASSWORD & ACTIVE SESSIONS
       '<div data-pf-pane="security" class="hidden">' +
+        '<div class="card mb-14">' +
+          '<div class="flex justify-between items-center wrap gap-10">' +
+            '<div>' +
+              '<div class="card-title" style="margin-bottom:4px;"><span>' + IC.lock + ' Password &amp; Active Sessions</span><span class="badge b-cyan" id="rrPfPwAgeB">--</span></div>' +
+              '<div class="muted text-xs">Password rotation and active browser session management live in one canonical place under Settings → Account &amp; Security.</div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrPfGoSettingsSecBtn">Manage in Settings →</button>' +
+          '</div>' +
+        '</div>' +
         '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
-            '<div class="card-title"><span>' + IC.lock + ' Change Account Password</span><span class="badge b-green" id="rrPfPwAgeB">--</span></div>' +
-            '<div class="field"><label>Current Password</label><input id="rrPfCurPw" type="password" autocomplete="current-password" /></div>' +
-            '<div class="field"><label>New Password (min 8 chars)</label><input id="rrPfNewPw" type="password" autocomplete="new-password" /></div>' +
-            '<div class="rr-pw-meter"><i id="rrPfPwBar"></i></div>' +
-            '<div class="muted text-xs mono mb-10" id="rrPfPwHint">Strength: enter new password</div>' +
-            '<button type="button" class="btn btn-sm" id="rrPfPwSaveBtn">Update Password &amp; Revoke Other Sessions</button>' +
-          "</div>" +
-          '<div class="card">' +
-            '<div class="card-title"><span>' + IC.shield + ' Account Security Posture Checks</span><span class="badge b-green" id="rrPfPostureB">A+</span></div>' +
+            '<div class="card-title"><span>' + IC.shield + ' Account Security Checks</span><span class="badge b-green" id="rrPfPostureB">--</span></div>' +
             '<div id="rrPfSecChecksBox" class="muted text-xs">Loading security checks...</div>' +
           "</div>" +
-        "</div>" +
-
-        '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
-            '<div class="card-title"><span>Active Login Sessions</span><button type="button" class="btn btn-amber btn-xs" id="rrPfRevOthersBtn">Sign Out All Others</button></div>' +
-            '<div id="rrPfSessList" style="max-height:280px;overflow-y:auto;" class="muted text-xs">Loading sessions...</div>' +
-          "</div>" +
-          '<div class="card">' +
-            '<div class="card-title"><span>Recent Account Security Audit Trail</span><span class="badge b-purple">MONGODB 90D</span></div>' +
+            '<div class="card-title"><span>Recent Security Audit Trail</span><span class="badge b-purple">90D LOG</span></div>' +
             '<div id="rrPfSecLogsList" style="max-height:280px;overflow-y:auto;" class="muted text-xs">Loading audit trail...</div>' +
           "</div>" +
         "</div>" +
@@ -510,10 +488,21 @@
     const tg = it.telegram || {};
     document.getElementById("rrPfCardTg").classList.toggle("is-live", Boolean(tg.connected));
     const tgB = document.getElementById("rrPfTgBadge");
-    if (tgB) { tgB.textContent = tg.connected ? ("CONNECTED · " + tg.chatId) : "READY TO CONNECT"; tgB.className = "badge " + (tg.connected ? "b-green" : "b-cyan"); }
+    if (tgB) {
+      const lbl = tg.connected
+        ? (tg.mode === "official" ? ("OFFICIAL BOT · " + (tg.telegramUsername ? ("@" + tg.telegramUsername) : tg.chatId)) : ("CUSTOM · " + tg.chatId))
+        : "READY TO CONNECT";
+      tgB.textContent = lbl;
+      tgB.className = "badge " + (tg.connected ? "b-green" : "b-cyan");
+    }
+    const offBtn = document.getElementById("rrPfTgOfficialBtn");
+    if (offBtn) offBtn.classList.toggle("hidden", !tg.officialBotAvailable && tg.mode !== "official");
     document.getElementById("rrPfTgDiscBtn").classList.toggle("hidden", !tg.connected);
     setVal("rrPfTgChatIn", tg.chatId || "");
-    if (tg.connected) setTxt("rrPfTgHint", "Encrypted Bot Token: " + tg.tokenHint + (tg.lastTestAt ? (" · Last test: " + (tg.lastTestOk ? "OK" : "FAILED")) : ""));
+    if (tg.connected) {
+      const modeTxt = tg.mode === "official" ? ("Connected via Official Bot @" + (tg.botUsername || "RedRelayBot")) : ("Encrypted Bot Token: " + tg.tokenHint);
+      setTxt("rrPfTgHint", modeTxt + (tg.lastTestAt ? (" · Last test: " + (tg.lastTestOk ? "OK" : "FAILED")) : ""));
+    }
 
     const wh = it.webhook || {};
     document.getElementById("rrPfCardWh").classList.toggle("is-live", Boolean(wh.connected));
@@ -538,17 +527,31 @@
     // Security & Sessions
     setTxt("rrPfPwAgeB", "Updated " + (u.passwordAgeDays || 0) + "d ago");
     setTxt("rrPfPostureB", sec.grade + " (" + sec.score + "%)");
-    document.getElementById("rrPfSecChecksBox").innerHTML = (sec.checks || []).map((c) =>
-      '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
-    ).join("");
+    const chkEl = document.getElementById("rrPfSecChecksBox");
+    if (chkEl) {
+      chkEl.innerHTML = (sec.checks || []).map((c) =>
+        '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
+      ).join("");
+    }
 
-    document.getElementById("rrPfSessList").innerHTML = (profileCache.sessions || []).map((s) =>
-      '<div class="rr-tok-check-row"><div><strong>' + esc(s.parsed && s.parsed.label || "Browser") + (s.current ? ' <span class="badge b-green">THIS DEVICE</span>' : "") + '</strong><div class="muted text-xs mono">' + esc(s.ip) + " · " + esc(new Date(s.createdAt).toLocaleString()) + '</div></div>' + (!s.current ? ('<button type="button" class="btn btn-danger btn-xs" data-pf-rev-sess="' + esc(s.id) + '">Revoke</button>') : "") + "</div>"
-    ).join("") || '<div class="muted">No active sessions.</div>';
+    const sessEl = document.getElementById("rrPfSessList");
+    if (sessEl) {
+      sessEl.innerHTML = (profileCache.sessions || []).map((s) =>
+        '<div class="rr-tok-check-row"><div><strong>' + esc(s.parsed && s.parsed.label || "Browser") + (s.current ? ' <span class="badge b-green">THIS DEVICE</span>' : "") + '</strong><div class="muted text-xs mono">' + esc(s.ip) + " · " + esc(new Date(s.createdAt).toLocaleString()) + '</div></div>' + (!s.current ? ('<button type="button" class="btn btn-danger btn-xs" data-pf-rev-sess="' + esc(s.id) + '">Revoke</button>') : "") + "</div>"
+      ).join("") || '<div class="muted">No active sessions.</div>';
+    }
 
-    document.getElementById("rrPfSecLogsList").innerHTML = (profileCache.recentSecLogs || []).map((l) =>
-      '<div class="rr-tok-check-row"><div><strong class="mono">' + esc(l.action) + '</strong><div class="muted text-xs">' + esc(l.message) + '</div></div><span class="mono muted text-xs">' + esc(new Date(l.timestamp).toLocaleTimeString()) + "</span></div>"
-    ).join("") || '<div class="muted">No security logs yet.</div>';
+    const secLogEl = document.getElementById("rrPfSecLogsList");
+    if (secLogEl) {
+      secLogEl.innerHTML = (profileCache.recentSecLogs || []).map((l) =>
+        '<div class="rr-tok-check-row"><div><strong class="mono">' + esc(l.action) + '</strong><div class="muted text-xs">' + esc(l.message) + '</div></div><span class="mono muted text-xs">' + esc(new Date(l.timestamp).toLocaleTimeString()) + "</span></div>"
+      ).join("") || '<div class="muted">No security logs yet.</div>';
+    }
+    const goSetBtn = document.getElementById("rrPfGoSettingsSecBtn");
+    if (goSetBtn && !goSetBtn.dataset.bound) {
+      goSetBtn.dataset.bound = "1";
+      goSetBtn.addEventListener("click", () => { if (typeof window.switchTab === "function") window.switchTab("settings"); });
+    }
 
     // Appearance & Prefs
     document.querySelectorAll("[data-pf-theme]").forEach((b) => b.classList.toggle("selected", b.getAttribute("data-pf-theme") === (pr.theme || "dark")));
@@ -721,6 +724,16 @@
           catch (err) { window.toast(err.message, { type: "error" }); }
         }
       });
+    });
+
+    on("rrPfTgOfficialBtn", "click", async () => {
+      try {
+        const r = await window.api("/api/profile/integrations/telegram/official-link", { method: "POST" });
+        if (r && r.deepLink) {
+          window.open(r.deepLink, "_blank", "noopener,noreferrer");
+          window.toast("Telegram opened! Tap START in @" + (r.botUsername || "RedRelayBot") + " to finish linking.", { type: "success", duration: 5500 });
+        }
+      } catch (err) { window.toast(err.message, { type: "error" }); }
     });
 
     on("rrPfTgSaveBtn", "click", async () => {

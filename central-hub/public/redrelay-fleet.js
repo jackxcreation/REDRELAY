@@ -65,7 +65,7 @@
             '<div id="rrFltHeroRingHost">' + scoreRingSvg(100, "A+", "hero") + "</div>" +
             "<div>" +
               '<div class="flex items-center gap-8 wrap">' +
-                '<span class="badge b-green">FLEET COMMAND CENTER v5.0</span>' +
+                '<span class="badge b-green">Fleet &amp; Devices</span>' +
                 '<span class="rr-live-sync-pill"><i></i><span id="rrFltHeroBeacon">0 / 0 ONLINE</span></span>' +
                 '<span class="badge b-purple mono" id="rrFltHeroVerBadge">TARGET v3.2.2</span>' +
               "</div>" +

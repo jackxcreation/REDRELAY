@@ -385,7 +385,7 @@ async function loadNodes(preferredId) {
 
     if (!state.nodes.length) {
       sel.innerHTML = '<option value="">No phones linked</option>';
-      $("emptyBanner").classList.toggle("hidden", state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile");
+      $("emptyBanner").classList.toggle("hidden", state.tab === "overview" || state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile");
       state.activeNodeId = null;
       populateDbSelects({});
       renderTopbarAndViews();
@@ -538,21 +538,21 @@ async function adminOp(op, payload) {
 // ==============================================================================
 const NAV_GROUPS = {
   overview: [
-    { tab: "overview", label: "⚡ Live Monitor & Doctor" },
-    { tab: "perf", label: "📈 Latency & E2E Probe" }
+    { tab: "overview", label: "Overview & Health" },
+    { tab: "perf", label: "Performance & Latency" }
   ],
   data: [
-    { tab: "browser", label: "🔍 Data Browser" },
-    { tab: "cli", label: "💻 Web CLI & Batch" }
+    { tab: "browser", label: "Data Browser" },
+    { tab: "cli", label: "Web CLI & Batch" }
   ],
   connect: [
-    { tab: "dbs", label: "🔑 URIs & Databases (0–31)" },
-    { tab: "apps", label: "🔌 Connected Apps" }
+    { tab: "dbs", label: "URIs & Databases (0–31)" },
+    { tab: "apps", label: "Connected Apps" }
   ],
   reliability: [
-    { tab: "alerts", label: "🚨 Alert Center" },
-    { tab: "backups", label: "💾 Backup & Restore" },
-    { tab: "logs", label: "🗄️ MongoDB Logs & Errors" }
+    { tab: "alerts", label: "Alert Center" },
+    { tab: "backups", label: "Backup & Restore" },
+    { tab: "logs", label: "Audit Logs & Errors" }
   ],
   devices: [],
   settings: []
@@ -591,7 +591,7 @@ function switchTab(tab) {
   $("pageTitle").textContent = TITLES[tab] || "Console";
   Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
   if ($("emptyBanner")) {
-    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile");
+    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile");
   }
   $("sidebar").classList.remove("open");
   loadTab(tab);

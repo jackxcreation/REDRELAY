@@ -9,6 +9,8 @@ const {
   assertSafeWebhookUrl, signWebhookPayload
 } = require("./utils/crypto");
 const { recordAuditLog } = require("./db-logger");
+const { dispatchUserIntegrations } = require("./alerts");
+const { sendUserTelegramAlert, requestOfficialBotLink, getTelegramBridgeStatus } = require("./utils/telegram-bridge");
 const { activeNodes, revokeTokenSessions, getActiveNodeForOwner, getCloudPingState } = require("./relay");
 
 const AVATAR_THEMES = [
@@ -304,10 +306,15 @@ function attachProfileRoutes(app, deps) {
             }))
           },
           telegram: {
-            connected: Boolean(tg.connected && tg.botTokenEnc && tg.chatId),
+            connected: Boolean(tg.connected && tg.chatId && (tg.mode === "official" || tg.botTokenEnc)),
+            mode: tg.mode === "official" ? "official" : "custom",
             enabled: tg.enabled !== false,
+            blockedByUser: Boolean(tg.blockedByUser),
             chatId: tg.chatId || "",
+            telegramUsername: tg.telegramUsername || "",
+            botUsername: tg.botUsername || "",
             tokenHint: tg.tokenHint || "",
+            officialBotAvailable: getTelegramBridgeStatus().configured,
             events: tg.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true },
             lastTestAt: tg.lastTestAt || null,
             lastTestOk: tg.lastTestOk ?? null
@@ -431,39 +438,45 @@ function attachProfileRoutes(app, deps) {
     } catch (err) { safeError(res, err, "Failed to save Telegram connector"); }
   });
 
-  // 4. Send Real Live Test Alert to Connected Telegram Bot
+  // 3b. Generate 1-Click Official RedRelay Telegram Bot Deep-Link
+  app.post("/api/profile/integrations/telegram/official-link", requireAuth, async (req, res) => {
+    try {
+      const out = await requestOfficialBotLink({
+        ownerId: String(req.user._id),
+        username: req.user.username,
+        email: req.user.email,
+        hubCallbackUrl: getBaseUrl(req)
+      });
+      res.json({ ok: true, deepLink: out.deepLink, botUsername: out.botUsername, expiresInSec: out.expiresInSec });
+    } catch (err) { safeError(res, err, "Could not generate Official Telegram Bot link"); }
+  });
+
+  // 4. Send Real Live Company-Grade Test Alert (Official Bot OR Custom Bot)
   app.post("/api/profile/integrations/telegram/test", requireAuth, async (req, res) => {
     try {
       const userDoc = await User.findById(req.user._id);
       const tg = userDoc && userDoc.integrations && userDoc.integrations.telegram;
-      if (!tg || !tg.connected || !tg.botTokenEnc || !tg.chatId) {
-        return res.status(400).json({ ok: false, error: "Connect your Telegram Bot Token & Chat ID first" });
+      if (!tg || !tg.connected || !tg.chatId || (tg.mode !== "official" && !tg.botTokenEnc)) {
+        return res.status(400).json({ ok: false, error: "Connect Official RedRelay Bot or your Custom Bot Token & Chat ID first" });
       }
-      const rawToken = decryptSecret(tg.botTokenEnc);
-      if (!rawToken) return res.status(400).json({ ok: false, error: "Could not decrypt Telegram token — please re-enter it" });
 
-      const text = "⚡ RedRelay Hub Alert Test\nOperator: @" + userDoc.username + "\nStatus: Telegram Bot delivery verified!\nTime: " + new Date().toISOString();
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6500);
-      let okDelivery = false, detail = "";
-      try {
-        const resp = await fetch("https://api.telegram.org/bot" + encodeURIComponent(rawToken) + "/sendMessage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ chat_id: tg.chatId, text }),
-          signal: ctrl.signal
-        });
-        const j = await resp.json().catch(() => ({}));
-        okDelivery = Boolean(resp.ok && j.ok);
-        detail = okDelivery ? ("Delivered message #" + (j.result && j.result.message_id || "ok")) : (j.description || ("HTTP " + resp.status));
-      } catch (fe) {
-        detail = fe && fe.name === "AbortError" ? "Telegram API timeout (6.5s)" : (fe.message || "Network error");
-      } finally {
-        clearTimeout(timer);
-      }
+      const sendRes = await sendUserTelegramAlert(userDoc, {
+        code: "TEST_ALERT",
+        severity: "resolved",
+        title: "Telegram Alert Pipeline Verified",
+        actor: userDoc.username,
+        message: "Live test notification from RedRelay Central Hub delivered cleanly via " + (tg.mode === "official" ? "Official RedRelay Bot" : "Custom Bot") + ".",
+        fields: { Channel: tg.mode === "official" ? "Official Bot" : "Custom Bot", ChatID: String(tg.chatId) },
+        tab: "profile"
+      }, { ignoreEnabled: true, direct: true });
+
+      const okDelivery = Boolean(sendRes && sendRes.ok);
+      const detail = okDelivery
+        ? ("Delivered" + (sendRes.messageId || (sendRes.data && sendRes.data.messageId) ? (" message #" + (sendRes.messageId || sendRes.data.messageId)) : " cleanly"))
+        : (sendRes && sendRes.error ? sendRes.error : "Delivery failed");
 
       const curInteg = Object.assign({}, userDoc.integrations || {});
-      curInteg.telegram = Object.assign({}, tg, { lastTestAt: new Date().toISOString(), lastTestOk: okDelivery });
+      curInteg.telegram = Object.assign({}, tg, { lastTestAt: new Date().toISOString(), lastTestOk: okDelivery, blockedByUser: Boolean(sendRes && sendRes.blockedByUser) });
       userDoc.integrations = curInteg;
       userDoc.markModified("integrations");
       await userDoc.save();
@@ -613,6 +626,15 @@ function attachProfileRoutes(app, deps) {
         level: "warn", actor: req.user.username, ip: extractClientIp(req),
         message: "Account-wide panic revoked " + toks.length + " token(s) across all nodes (closed " + closedSockets + " sockets)"
       });
+      dispatchUserIntegrations(req.user._id, {
+        code: "SECURITY_PANIC_REVOKE",
+        severity: "critical",
+        title: "Emergency Panic Revoke Executed",
+        actor: req.user.username,
+        message: "Revoked " + toks.length + " API token(s) across all nodes and closed " + closedSockets + " active SDK socket(s).",
+        fields: { Tokens: String(toks.length), Sockets: String(closedSockets), IP: extractClientIp(req) },
+        tab: "dbs"
+      }).catch(() => {});
       res.json({ ok: true, revokedCount: toks.length, closedSockets });
     } catch (err) { safeError(res, err, "Account-wide revoke failed"); }
   });

@@ -184,18 +184,18 @@
         '<div class="rr-cli-hero-top">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-cyan">WEB CLI PRO STUDIO v4.6</span>' +
+              '<span class="badge b-cyan">Web CLI</span>' +
               '<span class="rr-cli-beacon" id="rrCliBeacon"><i></i><span id="rrCliBeaconTxt">READY</span></span>' +
               '<span class="badge b-purple" id="rrCliNodePill">NODE --</span>' +
             "</div>" +
-            "<h3>Multi-Session Edge Redis Terminal, Atomic Pipelines &amp; Query Profiler</h3>" +
-            "<p>Execute live Redis commands with 70+ fuzzy autocomplete, Safe Read-Only mode, 4-stage RTT waterfalls, Auto-Watch polling, Cloud Macros, and 1-click SDK/cURL export.</p>" +
+            "<h3>Redis Terminal, Batch Pipelines &amp; Query Benchmark</h3>" +
+            "<p>Run Redis commands with autocomplete, optional read-only guard, stage latency breakdown, watch polling, saved macros, and code export.</p>" +
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
-            '<button type="button" class="rr-cli-safe-pill" id="rrCliSafeBtn" title="Block write and delete commands on both UI and server">🛡 Safe Read-Only: OFF</button>' +
-            '<select id="rrCliWatchSel" style="width:128px;min-height:34px;font-size:12px;" aria-label="Auto Watch Interval"><option value="0">⏱ Watch: OFF</option><option value="2">⏱ Watch: 2s</option><option value="5">⏱ Watch: 5s</option><option value="10">⏱ Watch: 10s</option></select>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrCliZenBtn">⛶ Zen Mode</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrCliExportBtn">⬇ Export</button>' +
+            '<button type="button" class="rr-cli-safe-pill" id="rrCliSafeBtn" title="Block write and delete commands on both UI and server">Read-Only Guard: Off</button>' +
+            '<select id="rrCliWatchSel" style="width:128px;min-height:34px;font-size:12px;" aria-label="Auto Watch Interval"><option value="0">Watch: Off</option><option value="2">Watch: 2s</option><option value="5">Watch: 5s</option><option value="10">Watch: 10s</option></select>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrCliZenBtn">Fullscreen</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrCliExportBtn">Export</button>' +
           "</div>" +
         "</div>" +
       "</div>" +

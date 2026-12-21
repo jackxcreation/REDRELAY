@@ -413,7 +413,7 @@
         '<div class="flex justify-between items-center wrap gap-12">' +
           "<div>" +
             '<div class="flex items-center gap-8 wrap">' +
-              '<span class="badge b-cyan">CONNECTED APPS &amp; IP FIREWALL v4.9</span>' +
+              '<span class="badge b-cyan">Connected Apps &amp; Firewall</span>' +
               '<span class="rr-live-sync-pill"><i></i><span id="rrAppsHeroBeacon">0 LIVE SOCKETS</span></span>' +
               '<span class="badge b-purple mono" id="rrAppsHeroPing">AVG PING --</span>' +
             "</div>" +
