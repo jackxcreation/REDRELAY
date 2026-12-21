@@ -216,6 +216,10 @@
       const password = pwIn.value;
       if (!identifier) { setFieldError(idIn, idErr, "Enter your username or email address."); triggerShake(); idIn.focus(); return; }
       if (!password) { setFieldError(pwIn, pwErr, "Enter your password."); triggerShake(); pwIn.focus(); return; }
+      const lgChk = document.getElementById("loginLegalChk");
+      const lgErr = document.getElementById("loginLegalErr");
+      if (lgErr) lgErr.textContent = "";
+      if (lgChk && !lgChk.checked) { if (lgErr) lgErr.textContent = "Please accept the Terms & Conditions and Privacy Policy to sign in."; triggerShake(); lgChk.focus(); return; }
 
       const btn = document.getElementById("loginSubmitBtn");
       setLoading(btn, true, "Sign In to Console →", "Authenticating...");
@@ -224,7 +228,7 @@
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", "X-Requested-With": "RedRelayUI" },
-          body: JSON.stringify({ identifier, password })
+          body: JSON.stringify({ identifier, password, acceptedTerms: true })
         });
         const data = await res.json().catch(() => ({ ok: false, error: "Unable to sign in right now." }));
         if (!res.ok || !data.ok) throw new Error(data.error || "Invalid credentials.");
@@ -331,14 +335,113 @@
     bindLiveClear(pIn, pErr);
     if (suPwConf) bindLiveClear(suPwConf, cErr);
 
+    let uCheckTimer = null;
+    let uCheckAbort = null;
+    let lastCheckedUsername = "";
+    let lastUsernameAvailable = null;
+    let uSugBox = null;
+
     if (uIn && uChip) {
-      uIn.addEventListener("input", () => {
-        const v = uIn.value.trim().toLowerCase();
-        if (!v) { uChip.textContent = "3–24 chars"; uChip.className = "ap-status-chip"; return; }
-        const ok = /^[a-z0-9_-]{3,24}$/.test(v);
-        uChip.textContent = ok ? "✓ Valid" : "a-z, 0-9, _ -";
-        uChip.className = "ap-status-chip " + (ok ? "ok" : "bad");
-      });
+      uSugBox = document.createElement("div");
+      uSugBox.id = "suUserSugs";
+      uSugBox.className = "ap-uname-sugs hidden";
+      if (uErr && uErr.parentElement) uErr.parentElement.appendChild(uSugBox);
+
+      const clearSuggestions = () => {
+        if (!uSugBox) return;
+        uSugBox.innerHTML = "";
+        uSugBox.classList.add("hidden");
+      };
+
+      const renderSuggestions = (list) => {
+        if (!uSugBox) return;
+        if (!Array.isArray(list) || !list.length) { clearSuggestions(); return; }
+        uSugBox.innerHTML = "";
+        const lblSpan = document.createElement("span");
+        lblSpan.textContent = "Try:";
+        uSugBox.appendChild(lblSpan);
+        list.forEach((cand) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "ap-uname-sug-btn";
+          b.textContent = cand;
+          b.addEventListener("click", () => {
+            uIn.value = cand;
+            clearSuggestions();
+            setFieldError(uIn, uErr, "");
+            runLiveUsernameCheck(cand, true);
+            uIn.focus();
+          });
+          uSugBox.appendChild(b);
+        });
+        uSugBox.classList.remove("hidden");
+      };
+
+      const runLiveUsernameCheck = async (val, immediate) => {
+        clearTimeout(uCheckTimer);
+        if (uCheckAbort) { try { uCheckAbort.abort(); } catch {} uCheckAbort = null; }
+        const v = String(val || "").trim().toLowerCase();
+        lastCheckedUsername = "";
+        lastUsernameAvailable = null;
+        clearSuggestions();
+
+        if (!v) {
+          uChip.textContent = "3–24 chars";
+          uChip.className = "ap-status-chip";
+          return;
+        }
+        if (!/^[a-z0-9_-]{3,24}$/.test(v)) {
+          uChip.textContent = "a-z, 0-9, _ -";
+          uChip.className = "ap-status-chip bad";
+          return;
+        }
+
+        uChip.textContent = "Checking...";
+        uChip.className = "ap-status-chip checking";
+
+        const doFetch = async () => {
+          const ctrl = new AbortController();
+          uCheckAbort = ctrl;
+          try {
+            const res = await fetch("/api/auth/check-username?username=" + encodeURIComponent(v), {
+              credentials: "same-origin",
+              headers: { "X-Requested-With": "RedRelayUI" },
+              signal: ctrl.signal
+            });
+            const data = await res.json().catch(() => null);
+            if (ctrl.signal.aborted || uIn.value.trim().toLowerCase() !== v) return;
+            if (!res.ok || !data || !data.ok) {
+              uChip.textContent = "✓ Valid";
+              uChip.className = "ap-status-chip ok";
+              return;
+            }
+            lastCheckedUsername = v;
+            lastUsernameAvailable = Boolean(data.available);
+            if (data.available) {
+              uChip.textContent = "✓ Available";
+              uChip.className = "ap-status-chip ok";
+              setFieldError(uIn, uErr, "");
+              clearSuggestions();
+            } else {
+              uChip.textContent = data.reason === "reserved" ? "✕ Reserved" : "✕ Taken";
+              uChip.className = "ap-status-chip bad";
+              setFieldError(uIn, uErr, data.message || ("@" + v + " is already taken."));
+              renderSuggestions(data.suggestions || []);
+            }
+          } catch (err) {
+            if (err && err.name === "AbortError") return;
+            if (uIn.value.trim().toLowerCase() === v) {
+              uChip.textContent = "✓ Valid";
+              uChip.className = "ap-status-chip ok";
+            }
+          }
+        };
+
+        if (immediate) doFetch();
+        else uCheckTimer = setTimeout(doFetch, 220);
+      };
+
+      uIn.addEventListener("input", () => runLiveUsernameCheck(uIn.value, false));
     }
     if (eIn && eChip) {
       eIn.addEventListener("input", () => {
@@ -373,6 +476,7 @@
       const password = pIn.value;
 
       if (!/^[a-z0-9_-]{3,24}$/.test(username)) { setFieldError(uIn, uErr, "Username must be 3–24 chars (a-z, 0-9, _, -)."); triggerShake(); uIn.focus(); return; }
+      if (lastCheckedUsername === username && lastUsernameAvailable === false) { setFieldError(uIn, uErr, "@" + username + " is not available. Pick another username."); triggerShake(); uIn.focus(); return; }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFieldError(eIn, eErr, "Enter a valid email address."); triggerShake(); eIn.focus(); return; }
       if (password.length < 8) { setFieldError(pIn, pErr, "Password must be at least 8 characters."); triggerShake(); pIn.focus(); return; }
       if (suPwConf && suPwConf.value && suPwConf.value !== password) {
@@ -382,6 +486,10 @@
         return;
       }
 
+      const suLgChk = document.getElementById("suLegalChk");
+      const suLgErr = document.getElementById("suLegalErr");
+      if (suLgErr) suLgErr.textContent = "";
+      if (suLgChk && !suLgChk.checked) { if (suLgErr) suLgErr.textContent = "You must agree to the Terms & Conditions and Privacy Policy to create an account."; triggerShake(); suLgChk.focus(); return; }
       const btn = document.getElementById("signupSubmitBtn");
       setLoading(btn, true, "Create Account & Enter Console →", "Creating workspace...");
       try {
@@ -389,7 +497,7 @@
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json", "X-Requested-With": "RedRelayUI" },
-          body: JSON.stringify({ username, email, password })
+          body: JSON.stringify({ username, email, password, acceptedTerms: true })
         });
         const data = await res.json().catch(() => ({ ok: false, error: "Signup failed." }));
         if (!res.ok || !data.ok) throw new Error(data.error || "Unable to create account.");

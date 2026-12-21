@@ -18,6 +18,7 @@
     github: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/></svg>',
     cloud: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
     telegram: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>',
+    mail: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>',
     webhook: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>',
     shield: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
     lock: '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
@@ -226,6 +227,31 @@
               '<button type="button" class="btn btn-sm" id="rrPfWhSaveBtn">Save Webhook</button>' +
               '<button type="button" class="btn btn-cyan btn-xs" id="rrPfWhTestBtn">Send Signed Test</button>' +
               '<button type="button" class="btn btn-danger btn-xs hidden" id="rrPfWhDiscBtn">Remove</button>' +
+            "</div>" +
+          "</div>" +
+
+          // Card 5: Email Alerts & Verification Bridge (In Production)
+          '<div class="rr-pf-integ-card" id="rrPfCardEmail">' +
+            '<div class="flex justify-between items-center gap-8 wrap">' +
+              '<strong style="font-size:16px;">' + IC.mail + ' Email Alerts &amp; Verification</strong>' +
+              '<div class="flex items-center gap-6"><span class="badge b-amber" id="rrPfEmStageBadge">IN PRODUCTION</span><span class="badge b-purple" id="rrPfEmVerifyBadge">UNVERIFIED</span></div>' +
+            "</div>" +
+            '<div class="muted text-xs" id="rrPfEmHint">Dedicated Email Server bridge is currently <strong>In Production</strong>. Configure your alert email &amp; verification preferences now — delivery activates automatically once the Email Server goes live.</div>' +
+            '<div class="grid grid-2" style="gap:8px;">' +
+              '<div class="field" style="margin:0;"><label>Alert &amp; Verification Email</label><input id="rrPfEmAddrIn" type="email" class="mono" placeholder="you@domain.com" autocomplete="email" /></div>' +
+              '<div class="field" style="margin:0;"><label>6-Digit Verification Code</label><div class="flex gap-6"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" style="flex:1;min-width:90px;" /><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-xs" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
+            "</div>" +
+            '<div class="flex gap-10 wrap mt-6" style="font-size:11.5px;">' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEnableChk" /> Enable Alerts</label>' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvCrit" checked /> Critical</label>' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvOff" checked /> Node Offline</label>' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvFo" checked /> Failover</label>' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvBk" /> Backup</label>' +
+              '<label class="flex items-center gap-4" style="cursor:pointer;"><input type="checkbox" id="rrPfEmEvSec" checked /> Security</label>' +
+            "</div>" +
+            '<div class="flex gap-6 wrap mt-6">' +
+              '<button type="button" class="btn btn-sm" id="rrPfEmSaveBtn">Save Email Config</button>' +
+              '<button type="button" class="btn btn-cyan btn-xs" id="rrPfEmTestBtn">' + IC.mail + ' Send Test Email</button>' +
             "</div>" +
           "</div>" +
         "</div>" +
@@ -519,6 +545,39 @@
     document.getElementById("rrPfWhDiscBtn").classList.toggle("hidden", !wh.connected);
     if (wh.connected) setTxt("rrPfWhHint", "Encrypted Endpoint: " + wh.urlHint + (wh.lastTestAt ? (" · Last test: " + (wh.lastTestOk ? "OK" : "FAILED")) : ""));
 
+    const em = it.email || {};
+    const emCard = document.getElementById("rrPfCardEmail");
+    if (emCard) emCard.classList.toggle("is-live", Boolean(em.connected));
+    const emStageB = document.getElementById("rrPfEmStageBadge");
+    if (emStageB) {
+      if (em.inProduction !== false && !em.bridgeReady) {
+        emStageB.textContent = "IN PRODUCTION";
+        emStageB.className = "badge b-amber";
+      } else {
+        emStageB.textContent = em.enabled ? "EMAIL LIVE" : "READY";
+        emStageB.className = "badge " + (em.enabled ? "b-green" : "b-cyan");
+      }
+    }
+    const emVerB = document.getElementById("rrPfEmVerifyBadge");
+    if (emVerB) {
+      emVerB.textContent = em.verified ? "VERIFIED" : "UNVERIFIED";
+      emVerB.className = "badge " + (em.verified ? "b-green" : "b-purple");
+    }
+    const emAddrIn = document.getElementById("rrPfEmAddrIn");
+    if (emAddrIn && !emAddrIn.value) emAddrIn.value = em.address || (profileCache.account && profileCache.account.email) || "";
+    const emEn = document.getElementById("rrPfEmEnableChk");
+    if (emEn) emEn.checked = Boolean(em.enabled);
+    const emEv = em.events || {};
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    setChk("rrPfEmEvCrit", emEv.critical !== false);
+    setChk("rrPfEmEvOff", emEv.nodeOffline !== false);
+    setChk("rrPfEmEvFo", emEv.failover !== false);
+    setChk("rrPfEmEvBk", Boolean(emEv.backup));
+    setChk("rrPfEmEvSec", emEv.security !== false);
+    if (em.bridgeReady) {
+      setTxt("rrPfEmHint", "Email Server bridge connected (" + (em.fromEmail || "alerts") + ")." + (em.lastTestAt ? (" Last test: " + (em.lastTestOk ? "OK" : "FAILED")) : ""));
+    }
+
     // Upcoming Roadmap Waitlist
     const votes = new Set(m.waitlistVotes || []);
     const rGrid = document.getElementById("rrPfRoadGrid");
@@ -796,6 +855,56 @@
     on("rrPfWhDiscBtn", "click", async () => {
       try { await window.api("/api/profile/integrations/webhook", { method: "POST", body: { disconnect: true } }); window.toast("Webhook removed", { type: "warning" }); refreshProfileHub(); }
       catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrPfEmSendCodeBtn", "click", async () => {
+      try {
+        const email = (document.getElementById("rrPfEmAddrIn").value || "").trim();
+        const r = await window.api("/api/profile/email/send-code", { method: "POST", body: { email } });
+        window.toast(r.message || "Verification code processed", { type: r.inProduction ? "info" : "success" });
+        refreshProfileHub();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrPfEmVerifyBtn", "click", async () => {
+      try {
+        const code = (document.getElementById("rrPfEmCodeIn").value || "").trim();
+        const r = await window.api("/api/profile/email/verify-code", { method: "POST", body: { code } });
+        document.getElementById("rrPfEmCodeIn").value = "";
+        window.toast("Email verified: " + (r.email || ""), { type: "success" });
+        refreshProfileHub();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrPfEmSaveBtn", "click", async () => {
+      try {
+        const getChk = (id) => Boolean(document.getElementById(id) && document.getElementById(id).checked);
+        await window.api("/api/profile/integrations/email", {
+          method: "POST",
+          body: {
+            enabled: getChk("rrPfEmEnableChk"),
+            address: (document.getElementById("rrPfEmAddrIn").value || "").trim(),
+            events: {
+              critical: getChk("rrPfEmEvCrit"),
+              nodeOffline: getChk("rrPfEmEvOff"),
+              failover: getChk("rrPfEmEvFo"),
+              backup: getChk("rrPfEmEvBk"),
+              security: getChk("rrPfEmEvSec")
+            }
+          }
+        });
+        window.toast("Email alert configuration saved!", { type: "success" });
+        refreshProfileHub();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrPfEmTestBtn", "click", async () => {
+      try {
+        const address = (document.getElementById("rrPfEmAddrIn").value || "").trim();
+        const r = await window.api("/api/profile/integrations/email/test", { method: "POST", body: { address } });
+        window.toast(r.message || "Test email triggered", { type: r.inProduction ? "info" : "success" });
+        refreshProfileHub();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
     });
 
     // Password strength meter + update

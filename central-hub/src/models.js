@@ -6,15 +6,28 @@ const { Schema } = mongoose;
 const UserSchema = new Schema({
   username: { type: String, required: true, unique: true, lowercase: true, trim: true },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  emailVerified: { type: Boolean, default: false },
+  emailVerifiedAt: { type: Date, default: null },
+  emailVerification: { type: Schema.Types.Mixed, default: () => ({}) },
   passwordSalt: { type: String, required: true },
   passwordHash: { type: String, required: true },
   role: { type: String, enum: ["user", "admin"], default: "user" },
+  suspended: { type: Boolean, default: false, index: true },
+  suspendedReason: { type: String, default: "" },
+  suspendedAt: { type: Date, default: null },
   loginCount: { type: Number, default: 0 },
   lastLoginAt: { type: Date, default: null },
   lastLoginIp: { type: String, default: "" },
   passwordUpdatedAt: { type: Date, default: Date.now },
+  legalAcceptedAt: { type: Date, default: null },
+  legalVersion: { type: String, default: "" },
+  passwordReset: { type: Schema.Types.Mixed, default: () => ({}) },
   cloudBootstrapKeyHash: { type: String, default: null, index: true, sparse: true },
   cloudBootstrapKeyHint: { type: String, default: "" },
+  userStorage: {
+    type: Schema.Types.Mixed,
+    default: () => ({ enabled: false, mongoUriEnc: null, mongoHint: "", useForSnapshots: true, useForBridge: true, verifiedAt: null })
+  },
   githubAuth: {
     type: Schema.Types.Mixed,
     default: () => ({
@@ -479,8 +492,79 @@ const GithubWorkflowRunSchema = new Schema({
 }, { timestamps: true });
 GithubWorkflowRunSchema.index({ ownerId: 1, startedAt: -1 });
 
+const SupportTicketSchema = new Schema({
+  ticketCode: { type: String, required: true, unique: true, index: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  username: { type: String, required: true, index: true },
+  email: { type: String, default: "" },
+  category: { type: String, enum: ["bug", "collaboration", "meeting", "suggestion", "support"], default: "support", index: true },
+  priority: { type: String, enum: ["low", "normal", "high", "urgent"], default: "normal" },
+  status: { type: String, enum: ["open", "in_progress", "replied", "resolved", "closed"], default: "open", index: true },
+  subject: { type: String, required: true },
+  message: { type: String, required: true },
+  contactHandle: { type: Schema.Types.Mixed, default: () => ({}) },
+  context: { type: Schema.Types.Mixed, default: () => ({}) },
+  attachments: [{
+    attId: { type: String, required: true },
+    filename: { type: String, required: true },
+    mimeType: { type: String, required: true },
+    kind: { type: String, enum: ["image", "video", "log"], default: "image" },
+    sizeBytes: { type: Number, default: 0 },
+    data: { type: Buffer }
+  }],
+  messages: [{
+    msgId: { type: String, required: true },
+    senderRole: { type: String, enum: ["user", "admin"], required: true },
+    senderName: { type: String, required: true },
+    text: { type: String, required: true },
+    deliveryChannels: { type: [String], default: ["hub"] },
+    createdAt: { type: Date, default: Date.now }
+  }],
+  unreadByUser: { type: Boolean, default: false, index: true },
+  unreadByAdmin: { type: Boolean, default: true, index: true },
+  lastActivityAt: { type: Date, default: Date.now, index: true },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
+
+const SponsorTipSchema = new Schema({
+  tipCode: { type: String, required: true, unique: true, index: true },
+  channel: { type: String, enum: ["upi", "paypal", "bmc", "other"], default: "upi" },
+  amount: { type: Number, required: true },
+  currency: { type: String, default: "INR" },
+  utr: { type: String, default: "", index: true },
+  supporterName: { type: String, default: "" },
+  note: { type: String, default: "" },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", default: null },
+  username: { type: String, default: "" },
+  ipHash: { type: String, default: "" },
+  status: { type: String, enum: ["pending", "verified", "rejected"], default: "pending", index: true }
+}, { timestamps: true });
+
+
+const PlatformSettingSchema = new Schema({
+  key: { type: String, required: true, unique: true, index: true },
+  value: { type: Schema.Types.Mixed, default: () => ({}) },
+  updatedBy: { type: String, default: "system" }
+}, { timestamps: true });
+
+const AdminVaultSessionSchema = new Schema({
+  tokenHash: { type: String, required: true, unique: true, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  username: { type: String, required: true },
+  mainSessionId: { type: Schema.Types.ObjectId, ref: "Session", required: true, index: true },
+  csrfNonce: { type: String, required: true },
+  ip: { type: String, default: "" },
+  uaHash: { type: String, default: "" },
+  userAgent: { type: String, default: "" },
+  lastActiveAt: { type: Date, default: Date.now },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
+  absoluteExpiresAt: { type: Date, required: true }
+}, { timestamps: true });
+
 module.exports = {
+  SponsorTip: mongoose.model("SponsorTip", SponsorTipSchema),
   User: mongoose.model("User", UserSchema),
+  SupportTicket: mongoose.model("SupportTicket", SupportTicketSchema),
   Session: mongoose.model("Session", SessionSchema),
   Node: mongoose.model("Node", NodeSchema),
   DatabaseRecord: mongoose.model("DatabaseRecord", DatabaseRecordSchema),
@@ -501,5 +585,7 @@ module.exports = {
   HubInstanceLease: mongoose.model("HubInstanceLease", HubInstanceLeaseSchema),
   IdempotencyRecord: mongoose.model("IdempotencyRecord", IdempotencyRecordSchema),
   DistributedLock: mongoose.model("DistributedLock", DistributedLockSchema),
-  GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema)
+  GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema),
+  PlatformSetting: mongoose.model("PlatformSetting", PlatformSettingSchema),
+  AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema)
 };

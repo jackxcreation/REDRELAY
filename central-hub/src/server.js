@@ -1,12 +1,13 @@
 "use strict";
 
 require("dotenv").config();
+const crypto = require("crypto");
 const http = require("http");
 const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun, HubInstanceLease, IdempotencyRecord } = require("./models");
+const { SponsorTip, User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun, HubInstanceLease, IdempotencyRecord } = require("./models");
 const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
   sha256, hmacTokenHash, getCandidateTokenHashes, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
@@ -16,8 +17,9 @@ const {
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { mergeAlertConfig, dispatchUserIntegrations, markAlertResolvedCooldown } = require("./alerts");
-const { sendAdminOpsAlert, getBridgeConfig } = require("./utils/telegram-bridge");
-const { mergeFailoverConfig, selectBestStandbyNode, captureNodeSnapshot, restoreSnapshotToTarget, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
+const { sendAdminOpsAlert, sendUserTelegramAlert, getBridgeConfig } = require("./utils/telegram-bridge");
+const { sendEmailAlert, sendAdminEmailAlert, sendEmailVerificationCode, isEmailBridgeConfigured } = require("./utils/email-bridge");
+const { mergeFailoverConfig, inspectStandbyCandidates, selectBestStandbyNode, captureNodeSnapshot, restoreSnapshotToTarget, streamDirectNodeToNodeCopy, wipeNodeAllDbs, getFailbackSoakState, migrateOrFailoverNode, failbackNode, initFailoverEngine, stopFailoverEngine } = require("./failover");
 const { attachGithubRoutes, initGithubOrchestrator, stopGithubOrchestrator, ensureCanonicalGithubNode, consolidateLegacyGithubNodes, autoAttachLiveGithubRunnerIfNeeded } = require("./github-orchestrator");
 const { attachRenderRoutes } = require("./render-orchestrator");
 const { attachLogsRoutes } = require("./logs-orchestrator");
@@ -30,6 +32,11 @@ const { attachFleetRoutes } = require("./fleet-orchestrator");
 const { attachPerfRoutes } = require("./perf-orchestrator");
 const { attachOverviewRoutes } = require("./overview-orchestrator");
 const { attachProfileRoutes } = require("./profile-orchestrator");
+const { attachSupportRoutes, isSupportAdmin } = require("./support-orchestrator");
+const { publishToScope, handlePubSubInfoCommand } = require("./pubsub-broker");
+const { initPlatformGuard, stopPlatformGuard } = require("./platform-guard");
+const { attachUserStorageRoutes } = require("./user-storage");
+const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest } = require("./admin-vault-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
@@ -60,8 +67,8 @@ const hubReadiness = {
 
 const app = express();
 app.set("trust proxy", 1);
-const largeJsonBody = express.json({ limit: "5mb" });
-app.use((req, res, next) => req.path.endsWith("/db-import") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
+const largeJsonBody = express.json({ limit: "6mb" });
+app.use((req, res, next) => (req.path.endsWith("/db-import") || req.path === "/api/support/tickets") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -74,6 +81,18 @@ app.use((req, res, next) => {
   const cid = String(req.headers["x-correlation-id"] || ("cid_" + randomHex(6))).slice(0, 64);
   req.correlationId = cid;
   res.setHeader("X-Correlation-Id", cid);
+  const reqIp = extractClientIp(req);
+  if (isGlobalIpBanned(reqIp) && !req.path.startsWith("/health")) {
+    return res.status(403).json({ ok: false, error: "Access denied by platform firewall." });
+  }
+  const platCfg = getPlatformSettings();
+  if (platCfg && platCfg.maintenanceMode && req.path.startsWith("/api/") && !req.path.startsWith("/api/public/") && !req.path.startsWith("/api/auth/") && !req.path.startsWith("/api/_sys/v/")) {
+    resolveSessionUser(req).then((r) => {
+      if (r && r.user && isSuperAdminUser(r.user)) return next();
+      return res.status(503).json({ ok: false, error: platCfg.maintenanceMessage || "Platform maintenance in progress." });
+    }).catch(() => res.status(503).json({ ok: false, error: platCfg.maintenanceMessage || "Platform maintenance in progress." }));
+    return;
+  }
   next();
 });
 
@@ -139,6 +158,7 @@ async function resolveSessionUser(req) {
   const sess = await Session.findOne({ tokenHash: sha256(raw), status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } }).lean();
   if (!sess) return null;
   const user = await User.findById(sess.userId).lean();
+  if (user && user.suspended) return null;
   if (user && (!sess.lastActiveAt || Date.now() - new Date(sess.lastActiveAt).getTime() > 60000)) {
     Session.updateOne({ _id: sess._id }, { $set: { lastActiveAt: new Date() } }).catch(() => {});
   }
@@ -208,6 +228,218 @@ app.get("/health", (req, res) => {
   });
 });
 
+function isSponsorAdminUser(userDoc) {
+  if (!userDoc) return false;
+  if (String(userDoc.role || "").toLowerCase() === "admin") return true;
+  const raw = String(process.env.SUPPORT_ADMIN_USERNAMES || process.env.ADMIN_USERNAMES || process.env.FOUNDER_USERNAME || "jack09");
+  const allow = new Set(raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  return allow.has(String(userDoc.username || "").trim().toLowerCase());
+}
+
+app.get("/api/public/sponsor", (_req, res) => {
+  const isTrue = (v, defVal) => {
+    const s = String(v === undefined || v === "" ? (defVal ? "true" : "false") : v).trim().toLowerCase();
+    return s === "true" || s === "1" || s === "yes";
+  };
+  const cleanHttps = (raw) => {
+    const s = String(raw || "").trim().slice(0, 300);
+    if (!s || /your[-_]?handle|example\.com|placeholder/i.test(s)) return "";
+    try {
+      const u = new URL(s);
+      return u.protocol === "https:" ? u.toString() : "";
+    } catch { return ""; }
+  };
+
+  const masterEnabled = isTrue(process.env.SPONSOR_ENABLED, true);
+
+  // India UPI toggle + handle
+  const rawUpi = String(process.env.SPONSOR_UPI_ID || "").trim().slice(0, 80);
+  const upiId = (/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(rawUpi) && !/^yourname@/i.test(rawUpi)) ? rawUpi : "";
+  const upiEnabled = masterEnabled && isTrue(process.env.SPONSOR_UPI_ENABLED, Boolean(upiId)) && Boolean(upiId);
+
+  // PayPal toggle + handle (accepts handle or full paypal.me URL)
+  const rawPp = String(process.env.SPONSOR_PAYPAL_HANDLE || process.env.SPONSOR_PAYPAL_URL || "").trim().slice(0, 200);
+  let ppHandle = "";
+  let ppUrl = "";
+  if (rawPp && !/your[-_]?handle|example\.com|placeholder/i.test(rawPp)) {
+    if (/^https?:\/\//i.test(rawPp)) {
+      ppUrl = cleanHttps(rawPp);
+      const pm = ppUrl.match(/paypal\.me\/([^/?#]+)/i);
+      if (pm) ppHandle = pm[1];
+    } else {
+      ppHandle = rawPp.replace(/^@+/, "").replace(/[^a-zA-Z0-9._-]/g, "");
+      if (ppHandle) ppUrl = "https://paypal.me/" + encodeURIComponent(ppHandle);
+    }
+  }
+  const paypalEnabled = masterEnabled && isTrue(process.env.SPONSOR_PAYPAL_ENABLED, Boolean(ppUrl)) && Boolean(ppUrl);
+
+  // Buy Me a Coffee toggle + URL/handle
+  const rawBmc = String(process.env.SPONSOR_BMC_URL || process.env.SPONSOR_BMC_HANDLE || "").trim().slice(0, 260);
+  let bmcUrl = "";
+  if (rawBmc && !/your[-_]?handle|example\.com|placeholder/i.test(rawBmc)) {
+    if (/^https?:\/\//i.test(rawBmc)) bmcUrl = cleanHttps(rawBmc);
+    else {
+      const bh = rawBmc.replace(/^@+/, "").replace(/[^a-zA-Z0-9._-]/g, "");
+      if (bh) bmcUrl = "https://buymeacoffee.com/" + encodeURIComponent(bh);
+    }
+  }
+  const bmcEnabled = masterEnabled && isTrue(process.env.SPONSOR_BMC_ENABLED, Boolean(bmcUrl)) && Boolean(bmcUrl);
+
+  res.json({
+    ok: true,
+    sponsor: {
+      enabled: masterEnabled,
+      headline: String(process.env.SPONSOR_HEADLINE || "Buy the creator a coffee").trim().slice(0, 90),
+      note: String(process.env.SPONSOR_NOTE || "Built out of necessity by @jackxcreation in Odisha, India. RedRelay has no paywalls—voluntary tips help keep the relay servers online.").trim().slice(0, 260),
+      upi: { enabled: upiEnabled, id: upiEnabled ? upiId : "", name: String(process.env.SPONSOR_UPI_NAME || "Chandan Tripathy").trim().slice(0, 60) },
+      paypal: { enabled: paypalEnabled, handle: paypalEnabled ? ppHandle : "", url: paypalEnabled ? ppUrl : "" },
+      bmc: { enabled: bmcEnabled, url: bmcEnabled ? bmcUrl : "" },
+      ghSponsorsUrl: masterEnabled ? cleanHttps(process.env.SPONSOR_GH_URL || "") : "",
+      kofiUrl: masterEnabled ? cleanHttps(process.env.SPONSOR_KOFI_URL || "") : "",
+      repoUrl: "https://github.com/jackxcreation/REDRELAY"
+    }
+  });
+});
+
+app.post("/api/public/sponsor/utr", async (req, res) => {
+  try {
+    if (req.headers["x-requested-with"] !== "RedRelayUI") return res.status(403).json({ ok: false, error: "CSRF header missing" });
+    const ip = extractClientIp(req);
+    if (hitRateLimit("sponsor_utr:" + ip, 12, 60 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Too many submissions recently. Please try again later." });
+    }
+    const b = req.body || {};
+    const amount = Math.round(Number(b.amount || 0));
+    if (!Number.isFinite(amount) || amount < 1 || amount > 100000) {
+      return res.status(400).json({ ok: false, error: "Invalid tip amount (₹1 – ₹1,00,000)." });
+    }
+    const utr = String(b.utr || "").trim().slice(0, 36);
+    if (utr && !/^[a-zA-Z0-9._-]{6,36}$/.test(utr)) {
+      return res.status(400).json({ ok: false, error: "UTR / Reference ID must be 6–36 alphanumeric characters." });
+    }
+    const supporterName = String(b.supporterName || "").trim().slice(0, 60);
+    const note = String(b.note || "").trim().slice(0, 180);
+    if (!utr && !supporterName && !note) {
+      return res.json({ ok: true, skipped: true });
+    }
+    const sessInfo = await resolveSessionUser(req).catch(() => null);
+    const tipCode = "TIP-" + randomHex(3).toUpperCase();
+    const doc = await SponsorTip.create({
+      tipCode,
+      channel: "upi",
+      amount,
+      currency: "INR",
+      utr,
+      supporterName,
+      note,
+      ownerId: (sessInfo && sessInfo.user && sessInfo.user._id) || null,
+      username: (sessInfo && sessInfo.user && sessInfo.user.username) || "",
+      ipHash: sha256("rr_tip_ip:" + ip).slice(0, 16),
+      status: "pending"
+    });
+
+    const tipAlert = {
+      code: "SPONSOR_TIP_UTR",
+      severity: "info",
+      title: "New Coffee Tip (" + tipCode + " · ₹" + amount + ")",
+      actor: supporterName || (sessInfo && sessInfo.user && sessInfo.user.username) || "supporter",
+      message: (utr ? ("UTR: " + utr + " — ") : "") + (note || "Verify this UPI transfer in your bank/UPI app."),
+      fields: { Amount: "INR " + amount, UTR: utr || "Not provided", Name: supporterName || "Anon" },
+      tab: "overview"
+    };
+    sendAdminOpsAlert(tipAlert).catch(() => {});
+    try {
+      const emBridge = require("./utils/email-bridge");
+      if (typeof emBridge.sendAdminEmailAlert === "function") emBridge.sendAdminEmailAlert(tipAlert).catch(() => {});
+    } catch {}
+
+    res.json({ ok: true, tipCode: doc.tipCode });
+  } catch (err) { safeError(res, err, "Failed to save tip reference"); }
+});
+
+app.get("/api/admin/sponsor/tips", requireAuth, async (req, res) => {
+  try {
+    if (!isSponsorAdminUser(req.user)) return res.status(403).json({ ok: false, error: "Admin access required" });
+    const rows = await SponsorTip.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    res.json({
+      ok: true,
+      tips: rows.map((t) => ({
+        id: String(t._id), tipCode: t.tipCode, channel: t.channel, amount: t.amount, currency: t.currency,
+        utr: t.utr, supporterName: t.supporterName, note: t.note, username: t.username, status: t.status, createdAt: t.createdAt
+      }))
+    });
+  } catch (err) { safeError(res, err, "Failed to load sponsor tips"); }
+});
+
+app.post("/api/admin/sponsor/tips/:tipId/status", requireAuth, async (req, res) => {
+  try {
+    if (!isSponsorAdminUser(req.user)) return res.status(403).json({ ok: false, error: "Admin access required" });
+    if (!mongoose.Types.ObjectId.isValid(req.params.tipId)) return res.status(400).json({ ok: false, error: "Invalid tip ID" });
+    const status = String((req.body && req.body.status) || "").trim();
+    if (!["pending", "verified", "rejected"].includes(status)) return res.status(400).json({ ok: false, error: "Invalid status" });
+    await SponsorTip.updateOne({ _id: req.params.tipId }, { $set: { status } });
+    res.json({ ok: true, status });
+  } catch (err) { safeError(res, err, "Failed to update tip status"); }
+});
+
+app.delete("/api/admin/sponsor/tips/:tipId", requireAuth, async (req, res) => {
+  try {
+    if (!isSponsorAdminUser(req.user)) return res.status(403).json({ ok: false, error: "Admin access required" });
+    if (!mongoose.Types.ObjectId.isValid(req.params.tipId)) return res.status(400).json({ ok: false, error: "Invalid tip ID" });
+    await SponsorTip.deleteOne({ _id: req.params.tipId });
+    res.json({ ok: true, deleted: true });
+  } catch (err) { safeError(res, err, "Failed to delete tip"); }
+});
+
+app.get("/api/admin/sponsor/tips/export.csv", requireAuth, async (req, res) => {
+  try {
+    if (!isSponsorAdminUser(req.user)) return res.status(403).json({ ok: false, error: "Admin access required" });
+    const rows = await SponsorTip.find({}).sort({ createdAt: -1 }).limit(500).lean();
+    const safeCsv = (v) => {
+      let s = String(v ?? "").replace(/\r?\n/g, " ");
+      if (/^[=+\-@]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    };
+    const header = "TipCode,Channel,Amount,Currency,UTR,Supporter,Note,Status,CreatedAt";
+    const lines = rows.map((t) => [t.tipCode, t.channel, t.amount, t.currency, t.utr, t.supporterName || t.username, t.note, t.status, t.createdAt ? new Date(t.createdAt).toISOString() : ""].map(safeCsv).join(","));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="redrelay-sponsor-tips.csv"');
+    res.send([header].concat(lines).join("\n"));
+  } catch (err) { safeError(res, err, "Failed to export sponsor tips CSV"); }
+});
+
+app.get("/api/public/sponsor/supporters", async (_req, res) => {
+  try {
+    const rows = await SponsorTip.find({ status: "verified" })
+      .select("supporterName username note createdAt")
+      .sort({ createdAt: -1 })
+      .limit(24)
+      .lean()
+      .catch(() => []);
+    res.json({
+      ok: true,
+      supporters: rows.map((r) => ({
+        name: String(r.supporterName || (r.username ? ("@" + r.username) : "Anonymous Supporter")).slice(0, 48),
+        note: String(r.note || "").slice(0, 140),
+        date: r.createdAt
+      }))
+    });
+  } catch (err) { safeError(res, err, "Failed to load supporters"); }
+});
+
+app.get("/api/public/status", (_req, res) => {
+  const dbReady = mongoose.connection.readyState === 1;
+  const healthy = dbReady && !isShuttingDown;
+  res.status(healthy ? 200 : 503).json({
+    ok: healthy,
+    status: healthy ? "operational" : "degraded",
+    dbConnected: dbReady,
+    uptimeSec: Math.floor(process.uptime()),
+    version: HUB_VERSION,
+    timestamp: new Date().toISOString()
+  });
+});
+
 
 app.get("/metrics", (req, res) => {
   const metricsTok = String(process.env.METRICS_TOKEN || "").trim();
@@ -234,8 +466,56 @@ app.get("/api/auth/me", async (req, res) => {
     const pm = (r.user.profileMeta && typeof r.user.profileMeta === "object") ? r.user.profileMeta : {};
     const pr = (r.user.preferences && typeof r.user.preferences === "object") ? r.user.preferences : {};
     const ga = (r.user.githubAuth && typeof r.user.githubAuth === "object") ? r.user.githubAuth : {};
-    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
+    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, isAdmin: isSupportAdmin(r.user), githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
   } catch (err) { safeError(res, err); }
+});
+
+const RESERVED_USERNAMES = new Set([
+  "admin", "administrator", "root", "system", "support", "help", "redrelay",
+  "founder", "staff", "moderator", "mod", "official", "security", "billing",
+  "api", "console", "dashboard", "login", "signup", "logout", "pair", "health", "null", "undefined"
+]);
+const usernameCheckCache = new Map(); // username -> { available, expMs }
+
+app.get("/api/auth/check-username", async (req, res) => {
+  try {
+    if (hitRateLimit("uname_chk:" + extractClientIp(req), 60, 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Slow down — too many availability checks." });
+    }
+    const username = String(req.query.username || "").trim().toLowerCase();
+    if (!/^[a-z0-9_-]{3,24}$/.test(username)) {
+      return res.json({ ok: true, username, available: false, reason: "invalid", message: "Use 3–24 chars (a-z, 0-9, _ or -).", suggestions: [] });
+    }
+    if (RESERVED_USERNAMES.has(username)) {
+      return res.json({ ok: true, username, available: false, reason: "reserved", message: "This username is reserved.", suggestions: [] });
+    }
+
+    const now = Date.now();
+    const cached = usernameCheckCache.get(username);
+    if (cached && cached.expMs > now && cached.available) {
+      return res.json({ ok: true, username, available: true, reason: "available", cached: true, suggestions: [] });
+    }
+
+    const exists = Boolean(await User.exists({ username }));
+    if (usernameCheckCache.size > 1000) usernameCheckCache.clear();
+    usernameCheckCache.set(username, { available: !exists, expMs: now + 5000 });
+
+    if (!exists) {
+      return res.json({ ok: true, username, available: true, reason: "available", suggestions: [] });
+    }
+
+    // Build 3 instant verified suggestions in 1 indexed $in query
+    const base = username.slice(0, 18);
+    const suffixes = ["_dev", "_io", "_hq", "_" + ((now % 89) + 10), String((now % 899) + 100), "_01"];
+    const pool = suffixes
+      .map((sf) => (base + sf).slice(0, 24))
+      .filter((c) => /^[a-z0-9_-]{3,24}$/.test(c) && !RESERVED_USERNAMES.has(c));
+    const takenDocs = await User.find({ username: { $in: pool } }).select("username").lean().catch(() => []);
+    const takenSet = new Set(takenDocs.map((d) => d.username));
+    const suggestions = pool.filter((c) => !takenSet.has(c)).slice(0, 3);
+
+    return res.json({ ok: true, username, available: false, reason: "taken", message: "@" + username + " is already taken.", suggestions });
+  } catch (err) { safeError(res, err, "Username check failed"); }
 });
 
 app.post("/api/auth/signup", async (req, res) => {
@@ -244,16 +524,27 @@ app.post("/api/auth/signup", async (req, res) => {
     if (hitRateLimit("signup:" + extractClientIp(req), 10, 15 * 60 * 1000)) return res.status(429).json({ ok: false, error: "Too many signup attempts." });
     const username = String(req.body.username || "").trim().toLowerCase(), email = String(req.body.email || "").trim().toLowerCase(), password = String(req.body.password || "");
     if (!/^[a-z0-9_-]{3,24}$/.test(username)) return res.status(400).json({ ok: false, error: "Username must be 3-24 chars (a-z, 0-9, _, -)." });
+    if (RESERVED_USERNAMES.has(username)) return res.status(400).json({ ok: false, error: "This username is reserved. Please choose another." });
+    if (getPlatformSettings().signupsDisabled) return res.status(403).json({ ok: false, error: "New account registrations are temporarily paused." });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: "Valid email required." });
     if (password.length < 8) return res.status(400).json({ ok: false, error: "Password must be at least 8 characters." });
     if (await User.findOne({ $or: [{ username }, { email }] }).lean()) return res.status(409).json({ ok: false, error: "Username or email already registered." });
+    usernameCheckCache.delete(username);
     const { salt, hash } = await hashPasswordAsync(password);
     const ip = extractClientIp(req);
-    const user = await User.create({ username, email, passwordSalt: salt, passwordHash: hash, loginCount: 1, lastLoginAt: new Date(), lastLoginIp: ip, passwordUpdatedAt: new Date() });
+    const user = await User.create({ username, email, passwordSalt: salt, passwordHash: hash, loginCount: 1, lastLoginAt: new Date(), lastLoginIp: ip, passwordUpdatedAt: new Date(), legalAcceptedAt: new Date(), legalVersion: "2026-12" });
     const rawTok = randomHex(32);
     await Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) });
     recordAuditLog({ ownerId: user._id, category: "AUTH", action: "user_signup", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "New user account registered (" + user.email + ")" });
-    sendAdminOpsAlert({ code: "USER_SIGNUP", severity: "info", title: "New RedRelay Account Registered", actor: user.username, message: "New user signed up via Email (" + user.email + ").", fields: { Method: "Email", IP: ip }, tab: "logs" }).catch(() => {});
+    const signupAlertPayload = { code: "USER_SIGNUP", severity: "info", title: "New RedRelay Account Registered", actor: user.username, message: "New user signed up via Email (" + user.email + ").", fields: { Method: "Email", IP: ip }, tab: "logs" };
+    sendAdminOpsAlert(signupAlertPayload).catch(() => {});
+    sendAdminEmailAlert(signupAlertPayload).catch(() => {});
+    if (isEmailBridgeConfigured() && user.email) {
+      const suOtp = String(crypto.randomInt(100000, 1000000));
+      const suExp = new Date(Date.now() + 10 * 60 * 1000);
+      User.updateOne({ _id: user._id }, { $set: { emailVerification: { pendingEmail: user.email, codeHash: sha256("rr_email_otp:" + String(user._id) + ":" + user.email + ":" + suOtp), expiresAt: suExp.toISOString(), sentAt: new Date().toISOString(), attempts: 0 } } }).catch(() => {});
+      sendEmailVerificationCode({ toEmail: user.email, username: user.username, code: suOtp, expiresMinutes: 10 }).catch(() => {});
+    }
     setSessionCookie(req, res, rawTok, Math.floor(SESSION_TTL_MS / 1000));
     res.json({ ok: true, user: { id: String(user._id), username: user.username, email: user.email } });
   } catch (err) { safeError(res, err, "Signup failed"); }
@@ -275,7 +566,7 @@ app.post("/api/auth/login", async (req, res) => {
     const rawTok = randomHex(32);
     await Promise.all([
       Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) }),
-      User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date(), lastLoginIp: ip }, $inc: { loginCount: 1 } })
+      User.updateOne({ _id: user._id }, { $set: Object.assign({ lastLoginAt: new Date(), lastLoginIp: ip }, req.body && req.body.acceptedTerms ? { legalAcceptedAt: new Date(), legalVersion: "2026-12" } : {}), $inc: { loginCount: 1 } })
     ]);
     recordAuditLog({ ownerId: user._id, category: "SESSION", action: "user_login", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "User signed in from " + ip });
     setSessionCookie(req, res, rawTok, Math.floor(SESSION_TTL_MS / 1000));
@@ -288,6 +579,7 @@ app.post("/api/auth/logout", async (req, res) => {
     const c = parseCookies(req);
     if (c[COOKIE_NAME]) await Session.deleteOne({ tokenHash: sha256(c[COOKIE_NAME]) }).catch(() => {});
     setSessionCookie(req, res, "", 0);
+    await revokeVaultCookieForRequest(req, res);
     res.json({ ok: true });
   } catch (err) { safeError(res, err); }
 });
@@ -319,6 +611,151 @@ app.post("/api/auth/change-password", requireAuth, async (req, res) => {
     dispatchUserIntegrations(req.user._id, { code: "SECURITY_PASSWORD_CHANGED", severity: "warn", title: "Account Password Changed", actor: req.user.username, message: "Your RedRelay account password was updated and all other browser sessions were logged out.", fields: { IP: extractClientIp(req) }, tab: "settings" }).catch(() => {});
     res.json({ ok: true, message: "Account password updated & other sessions logged out!" });
   } catch (err) { safeError(res, err); }
+});
+
+app.post("/api/auth/forgot-password", async (req, res) => {
+  try {
+    if (req.headers["x-requested-with"] !== "RedRelayUI") return res.status(403).json({ ok: false, error: "CSRF header missing" });
+    const ip = extractClientIp(req);
+    if (hitRateLimit("pw_forgot:" + ip, 5, 15 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Too many password reset requests. Wait 15 minutes." });
+    }
+    const identifier = String((req.body && req.body.identifier) || "").trim().toLowerCase();
+    if (!identifier) return res.status(400).json({ ok: false, error: "Enter your username or email address." });
+
+    const genericMsg = "If an account matches that username or email, a 6-digit password reset code has been sent (valid for 10 minutes).";
+    const user = await User.findOne({ $or: [{ email: identifier }, { username: identifier }] }).lean();
+    if (!user || user.suspended) {
+      return res.json({ ok: true, message: genericMsg });
+    }
+
+    const prev = (user.passwordReset && typeof user.passwordReset === "object") ? user.passwordReset : {};
+    if (prev.sentAt && Date.now() - new Date(prev.sentAt).getTime() < 60 * 1000) {
+      return res.json({ ok: true, message: genericMsg });
+    }
+
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const codeHash = sha256("rr_pw_reset:" + String(user._id) + ":" + otp);
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { passwordReset: { codeHash, expiresAt, sentAt: new Date().toISOString(), attempts: 0, ip } } }
+    );
+
+    const tasks = [];
+    if (isEmailBridgeConfigured() && user.email) {
+      tasks.push(sendEmailAlert({
+        channel: "password_reset",
+        severity: "warn",
+        code: "SECURITY_PASSWORD_RESET_OTP",
+        to: user.email,
+        actor: user.username,
+        title: "RedRelay Password Reset Code",
+        subject: "[RedRelay] Your 6-digit password reset code: " + otp,
+        message: "Use the 6-digit verification code below to reset your RedRelay account password. This code expires in 10 minutes. If you did not request this, you can safely ignore this email.",
+        fields: { ResetCode: otp, Username: "@" + user.username, ExpiresIn: "10 minutes", RequestedFromIP: ip }
+      }).catch(() => {}));
+    }
+    if (user.integrations && user.integrations.telegram && user.integrations.telegram.connected) {
+      tasks.push(sendUserTelegramAlert(user._id, {
+        code: "SECURITY_PASSWORD_RESET_OTP",
+        severity: "warn",
+        title: "Password Reset OTP Requested",
+        actor: user.username,
+        message: "Your 6-digit RedRelay password reset code is: " + otp + " (valid for 10 minutes).",
+        fields: { OTP: otp, IP: ip }
+      }).catch(() => {}));
+    }
+    await Promise.allSettled(tasks);
+    recordAuditLog({ ownerId: user._id, category: "PASSWORD", action: "password_reset_requested", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "Password reset 6-digit OTP issued" });
+    return res.json({ ok: true, message: genericMsg });
+  } catch (err) { safeError(res, err, "Password reset request failed"); }
+});
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  try {
+    if (req.headers["x-requested-with"] !== "RedRelayUI") return res.status(403).json({ ok: false, error: "CSRF header missing" });
+    const ip = extractClientIp(req);
+    if (hitRateLimit("pw_reset_apply:" + ip, 10, 15 * 60 * 1000)) {
+      return res.status(429).json({ ok: false, error: "Too many reset attempts. Wait 15 minutes." });
+    }
+    const identifier = String((req.body && req.body.identifier) || "").trim().toLowerCase();
+    const code = String((req.body && req.body.code) || "").trim();
+    const newPassword = String((req.body && req.body.newPassword) || "");
+    if (!identifier || !/^\d{6}$/.test(code)) return res.status(400).json({ ok: false, error: "Valid username/email and 6-digit code are required." });
+    if (newPassword.length < 8) return res.status(400).json({ ok: false, error: "New password must be at least 8 characters." });
+
+    const user = await User.findOne({ $or: [{ email: identifier }, { username: identifier }] }).lean();
+    const pr = user && user.passwordReset && typeof user.passwordReset === "object" ? user.passwordReset : null;
+    if (!user || user.suspended || !pr || !pr.codeHash || !pr.expiresAt) {
+      return res.status(400).json({ ok: false, error: "Invalid or expired reset code." });
+    }
+    if (Date.now() > new Date(pr.expiresAt).getTime() || Number(pr.attempts || 0) >= 5) {
+      await User.updateOne({ _id: user._id }, { $set: { passwordReset: {} } }).catch(() => {});
+      return res.status(400).json({ ok: false, error: "Reset code expired or exceeded attempts. Please request a new code." });
+    }
+
+    const expected = sha256("rr_pw_reset:" + String(user._id) + ":" + code);
+    if (!safeEqual(expected, pr.codeHash)) {
+      await User.updateOne({ _id: user._id }, { $inc: { "passwordReset.attempts": 1 } }).catch(() => {});
+      return res.status(400).json({ ok: false, error: "Invalid 6-digit reset code." });
+    }
+
+    const { salt, hash } = await hashPasswordAsync(newPassword);
+    await Promise.all([
+      User.updateOne({ _id: user._id }, { $set: { passwordSalt: salt, passwordHash: hash, passwordUpdatedAt: new Date(), passwordReset: {} } }),
+      Session.deleteMany({ userId: user._id })
+    ]);
+    recordAuditLog({ ownerId: user._id, category: "PASSWORD", action: "password_reset_completed", level: "warn", actor: user.username, ip, correlationId: req.correlationId, message: "Password reset completed via 6-digit OTP; all sessions revoked" });
+    dispatchUserIntegrations(user._id, { code: "SECURITY_PASSWORD_RESET", severity: "warn", title: "Account Password Reset Completed", actor: user.username, message: "Your RedRelay password was reset via 6-digit OTP and all active browser sessions were signed out.", fields: { IP: ip }, tab: "settings" }).catch(() => {});
+    return res.json({ ok: true, message: "Password reset successful! You can now sign in with your new password." });
+  } catch (err) { safeError(res, err, "Password reset failed"); }
+});
+
+app.post("/api/auth/delete-account", requireAuth, async (req, res) => {
+  try {
+    const ip = extractClientIp(req);
+    const confirmUsername = String((req.body && req.body.confirmUsername) || "").trim().toLowerCase();
+    const password = String((req.body && req.body.password) || "");
+    if (isSupportAdmin(req.user)) {
+      return res.status(403).json({ ok: false, error: "Founder/Admin account self-deletion is protected to prevent platform lockout." });
+    }
+    if (!confirmUsername || confirmUsername !== req.user.username) {
+      return res.status(400).json({ ok: false, error: "Type your exact username to confirm permanent account deletion." });
+    }
+    const passOk = await verifyPasswordAsync(password, req.user.passwordSalt, req.user.passwordHash);
+    if (!passOk) {
+      return res.status(401).json({ ok: false, error: "Current password is incorrect." });
+    }
+
+    const uid = req.user._id;
+    const uname = req.user.username;
+    const uNodes = await Node.find({ ownerId: uid }).select("nodeId").lean();
+    for (const n of uNodes) {
+      revokeNodeClientSessions(n.nodeId, "Account deleted by owner");
+      disconnectNode(n.nodeId, 4003, "Account deleted by owner");
+    }
+    const modelsAll = require("./models");
+    const delJobs = [
+      Session.deleteMany({ userId: uid }),
+      Node.deleteMany({ ownerId: uid }),
+      ApiToken.deleteMany({ ownerId: uid }),
+      DatabaseRecord.deleteMany({ ownerId: uid }),
+      SystemConfig.deleteMany({ ownerId: uid }),
+      Alert.deleteMany({ ownerId: uid }),
+      NodeSnapshot.deleteMany({ ownerId: uid }),
+      GithubWorkflowRun.deleteMany({ ownerId: uid }),
+      User.deleteOne({ _id: uid })
+    ];
+    if (modelsAll.NodeSnapshotChunk) delJobs.push(modelsAll.NodeSnapshotChunk.deleteMany({ ownerId: uid }));
+    if (modelsAll.NodeSnapshotManifest) delJobs.push(modelsAll.NodeSnapshotManifest.deleteMany({ ownerId: uid }));
+    if (modelsAll.AdminVaultSession) delJobs.push(modelsAll.AdminVaultSession.deleteMany({ userId: uid }));
+    await Promise.all(delJobs);
+    invalidateAuthCache();
+    setSessionCookie(req, res, "", 0);
+    recordAuditLog({ category: "AUTH", action: "user_self_deleted", level: "warn", actor: uname, ip, correlationId: req.correlationId, message: "User @" + uname + " permanently self-deleted account and all linked hub data" });
+    return res.json({ ok: true, deleted: true, message: "Account permanently deleted." });
+  } catch (err) { safeError(res, err, "Account deletion failed"); }
 });
 
 function sanitizeUserPreferences(raw, existing) {
@@ -456,6 +893,7 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
     const pairAlert = { nodeId: node.nodeId, nodeName: node.nodeName, code: "DEVICE_PAIRED", severity: "info", title: "New Edge Node Linked", actor: req.user.username, message: "Edge node " + node.nodeName + " (" + node.nodeId + ") was approved and linked to your workspace.", fields: { IP: extractClientIp(req) }, tab: "devices" };
     dispatchUserIntegrations(req.user._id, pairAlert).catch(() => {});
     sendAdminOpsAlert(pairAlert).catch(() => {});
+    sendAdminEmailAlert(pairAlert).catch(() => {});
     const connUri = generatedMasterPass ? buildConnectionUri({ baseUrl: getBaseUrl(req), secret: generatedMasterPass, db: 0, nodeId: node.nodeId, app: "admin" }) : null;
     res.json({ ok: true, nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass, connectionUri: connUri, envLine: connUri ? ("REDRELAY_URI=" + connUri) : null });
   } catch (err) {
@@ -1413,26 +1851,68 @@ app.post("/api/nodes/:nodeId/failover/failback", requireAuth, loadOwnedNode, asy
   } catch (err) { safeError(res, err); }
 });
 
+app.get("/api/nodes/:nodeId/switch-candidates", requireAuth, loadOwnedNode, async (req, res) => {
+  try {
+    await autoAttachLiveGithubRunnerIfNeeded(req.user._id).catch(() => {});
+    const srcLive = getActiveNodeForOwner(req.nodeDoc.nodeId, req.user._id);
+    const srcRed = (srcLive && srcLive.lastRedis) ? srcLive.lastRedis : (req.nodeDoc.lastRedisSummary || {});
+    const requiredBytes = Math.max(0, Number(srcRed.usedMemoryBytes || 0));
+    const fCfg = mergeFailoverConfig(req.nodeDoc.failover);
+    const list = await inspectStandbyCandidates(req.user._id, req.nodeDoc.nodeId, fCfg.preferredBackupNodeIds, requiredBytes);
+    res.json({
+      ok: true,
+      sourceNodeId: req.nodeDoc.nodeId,
+      sourceUsedMb: Number((requiredBytes / 1048576).toFixed(2)),
+      soakState: getFailbackSoakState(req.nodeDoc.nodeId),
+      candidates: list.map((c) => ({
+        nodeId: c.nodeId, nodeName: c.nodeName, runtimeType: c.runtimeType,
+        online: c.online, eligible: c.eligible, hasEnoughSpace: c.hasEnoughSpace,
+        recommended: c.recommended, score: c.score,
+        totalKeys: c.totalKeys, usedRedisMb: c.usedRedisMb, maxRedisMb: c.maxRedisMb,
+        freeRedisMb: c.freeRedisMb, redisMemPct: c.redisMemPct, ewmaRttMs: c.ewmaRttMs
+      }))
+    });
+  } catch (err) { safeError(res, err, "Failed to inspect switch candidates"); }
+});
+
 app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, async (req, res) => {
   const sourceNodeId = req.nodeDoc.nodeId;
   const ownerId = req.user._id;
   const ownerIdStr = String(ownerId);
-  const targetNodeId = String((req.body && req.body.targetNodeId) || "").trim();
+  let targetNodeId = String((req.body && req.body.targetNodeId) || "").trim();
+  const autoSelect = !targetNodeId || targetNodeId.toLowerCase() === "auto" || Boolean(req.body && req.body.autoSelectTarget);
   const transferData = req.body && req.body.transferData !== false;
   const transferTokens = req.body && req.body.transferTokens !== false;
   const transferDbMeta = req.body && req.body.transferDbMeta !== false;
+  const wipeSourceAfterSwitch = Boolean(req.body && req.body.wipeSourceAfterSwitch);
+  const disconnectSourceAfterSwitch = Boolean(req.body && req.body.disconnectSourceAfterSwitch);
 
   let bridgeActivatedBySwitch = false;
   let cutoverDone = false;
   let sourceLiveForRollback = null;
   try {
-    if (!targetNodeId || targetNodeId === sourceNodeId) {
-      return res.status(400).json({ ok: false, error: "Select a different target node to switch into." });
-    }
-    const targetDoc = await Node.findOne({ nodeId: targetNodeId, ownerId, revoked: false, isEphemeralSlot: { $ne: true } }).lean();
-    if (!targetDoc) return res.status(404).json({ ok: false, error: "Target node not found." });
-
     await autoAttachLiveGithubRunnerIfNeeded(ownerId).catch(() => {});
+    const sourceLive = getActiveNodeForOwner(sourceNodeId, ownerId);
+    sourceLiveForRollback = sourceLive;
+    const srcRed = (sourceLive && sourceLive.lastRedis) ? sourceLive.lastRedis : (req.nodeDoc.lastRedisSummary || {});
+    const requiredBytes = Math.max(0, Number(srcRed.usedMemoryBytes || 0));
+
+    let targetDoc = null;
+    if (autoSelect) {
+      const fCfg = mergeFailoverConfig(req.nodeDoc.failover);
+      targetDoc = await selectBestStandbyNode(ownerId, sourceNodeId, fCfg.preferredBackupNodeIds, { requiredBytes });
+      if (!targetDoc) {
+        return res.status(503).json({ ok: false, error: "No healthy online node with enough free Redis space is available for auto switch." });
+      }
+      targetNodeId = targetDoc.nodeId;
+    } else {
+      if (targetNodeId === sourceNodeId) {
+        return res.status(400).json({ ok: false, error: "Select a different target node to switch into." });
+      }
+      targetDoc = await Node.findOne({ nodeId: targetNodeId, ownerId, revoked: false, isEphemeralSlot: { $ne: true } }).lean();
+      if (!targetDoc) return res.status(404).json({ ok: false, error: "Target node not found." });
+    }
+
     const targetDirectOnly = targetDoc.runtimeType !== "github";
     const targetLive = getActiveNodeForOwner(targetNodeId, ownerId, targetDirectOnly);
     if (!targetLive || !targetLive.ws || targetLive.ws.readyState !== 1) {
@@ -1443,9 +1923,6 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
     if (!pingOut || pingOut.result !== "PONG") {
       return res.status(503).json({ ok: false, error: "Target node Redis did not respond to PING." });
     }
-
-    const sourceLive = getActiveNodeForOwner(sourceNodeId, ownerId);
-    sourceLiveForRollback = sourceLive;
 
     // Step 1: Activate instant zero-drop memory bridge on source node during cutover
     if (!isBridging(sourceNodeId)) {
@@ -1459,18 +1936,26 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
       }).then(() => { bridgeActivatedBySwitch = true; }).catch(() => {});
     }
 
-    // Step 2: Capture fresh live snapshot from source node (if online)
+    // Step 2 & 3: Direct RAM-to-RAM transfer when both online (milliseconds, 0 MB Atlas bloat!), else snapshot restore
     let capturedKeys = 0;
-    if (transferData && sourceLive && sourceLive.ws && sourceLive.ws.readyState === 1) {
-      const cap = await captureNodeSnapshot(sourceNodeId, ownerId, { sourceNodeId: sourceLive.nodeId, silent: true }).catch(() => null);
-      if (cap) capturedKeys = Number(cap.totalKeys || 0);
-    }
-
-    // Step 3: Restore all DBs (0-31), keys & TTLs onto target node
+    let usedDirectRam = false;
     let rest = { dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 };
     if (transferData) {
-      rest = await restoreSnapshotToTarget(sourceNodeId, targetLive.nodeId, ownerId, { strict: false, cleanTargetDb: false })
-        .catch(() => ({ dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 }));
+      if (sourceLive && sourceLive.ws && sourceLive.ws.readyState === 1 && sourceLive.nodeId !== targetLive.nodeId) {
+        try {
+          rest = await streamDirectNodeToNodeCopy(sourceLive.nodeId, targetLive.nodeId, ownerId, { dbMeta: req.nodeDoc.dbMeta, allowWhenFenced: true });
+          capturedKeys = Number(rest.keysRestored || 0);
+          usedDirectRam = true;
+        } catch {
+          const cap = await captureNodeSnapshot(sourceNodeId, ownerId, { sourceNodeId: sourceLive.nodeId, silent: true }).catch(() => null);
+          if (cap) capturedKeys = Number(cap.totalKeys || 0);
+          rest = await restoreSnapshotToTarget(sourceNodeId, targetLive.nodeId, ownerId, { strict: false, cleanTargetDb: false })
+            .catch(() => ({ dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 }));
+        }
+      } else {
+        rest = await restoreSnapshotToTarget(sourceNodeId, targetLive.nodeId, ownerId, { strict: false, cleanTargetDb: false })
+          .catch(() => ({ dbsRestored: 0, keysRestored: 0, failedKeys: 0, restoredDbMeta: {}, snapshotCount: 0 }));
+      }
 
       // Mirror NodeSnapshot records to targetNodeId so future rotations/failovers retain all data
       const srcSnaps = await NodeSnapshot.find({ logicalNodeId: sourceNodeId, ownerId }).lean().catch(() => []);
@@ -1580,8 +2065,23 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
       message: "Switched " + req.nodeDoc.nodeName + " -> " + targetDoc.nodeName + " with ZERO dropped connections!"
     });
 
+    // Step 7 (Optional): Cleanly wipe old keys & gracefully disconnect source node so user can power off phone safely
+    let sourceWipedDbs = 0;
+    let sourceDisconnected = false;
+    if (wipeSourceAfterSwitch && sourceLive && sourceLive.ws && sourceLive.ws.readyState === 1 && sourceLive.nodeId !== targetLive.nodeId) {
+      const wRes = await wipeNodeAllDbs(sourceLive.nodeId, ownerId, { dbMeta: req.nodeDoc.dbMeta }).catch(() => ({ wipedDbs: 0 }));
+      sourceWipedDbs = Number((wRes && wRes.wipedDbs) || 0);
+    }
+    if (disconnectSourceAfterSwitch && sourceLive && sourceLive.ws && sourceLive.ws.readyState === 1 && sourceLive.nodeId !== targetLive.nodeId && !isSourceGithub) {
+      await sendToNode(sourceLive.nodeId, ownerId, { type: "control", _directNode: true, action: "graceful_disconnect" }, 3500).catch(() => {});
+      disconnectNode(sourceLive.nodeId, 1000, "Graceful disconnect after Live Switch");
+      sourceDisconnected = true;
+    }
+
     res.json({
       ok: true,
+      autoSelected: autoSelect,
+      directRamCopy: usedDirectRam,
       sourceNodeId,
       sourceNodeName: req.nodeDoc.nodeName,
       targetNodeId,
@@ -1590,6 +2090,8 @@ app.post("/api/nodes/:nodeId/seamless-transfer", requireAuth, loadOwnedNode, asy
       keysTransferred: totalKeysMoved,
       tokensTransferred,
       liveSocketsRepointed,
+      sourceWipedDbs,
+      sourceDisconnected,
       droppedConnections: 0
     });
   } catch (err) {
@@ -1769,6 +2271,17 @@ async function handleSingleCmd(req, res) {
   if (isNaN(db) || db < 0 || db > 31) return res.status(400).json({ ok: false, error: "DB must be 0-31" });
   if (!req.principal.isAdmin && !req.principal.allowedDbs.includes(db)) return res.status(403).json({ ok: false, error: "DB " + db + " not allowed" });
   if (!Array.isArray(req.body) || !req.body.length) return res.status(400).json({ ok: false, error: 'Send JSON array like ["SET","key","val"]' });
+  const cmdHead = String(req.body[0] || "").toUpperCase();
+  if (cmdHead === "PUBLISH" || cmdHead === "PUBSUB") {
+    try {
+      const t0 = performance.now();
+      const result = cmdHead === "PUBLISH"
+        ? (() => { if (req.body.length < 3) throw Object.assign(new Error("PUBLISH requires channel and message"), { statusCode: 400 }); return publishToScope(req.principal.ownerId, req.principal.nodeId, req.principal, req.body[1], req.body[2]); })()
+        : handlePubSubInfoCommand(req.principal.ownerId, req.principal.nodeId, req.principal, req.body.slice(1));
+      const ms = Number((performance.now() - t0).toFixed(2));
+      return res.json({ ok: true, correlationId: req.correlationId, result, cached: false, ms, timings: { hub_processing_ms: ms, hub_agent_rtt_ms: 0, redis_ms: 0 } });
+    } catch (err) { return safeError(res, err); }
+  }
   if (!checkKeyPrefixScope(req.principal, req.body)) return res.status(403).json({ ok: false, error: "Command violates token keyPrefix policy" });
   const appTag = String(req.headers["x-app-name"] || req.principal.name).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 20) || "http";
   const timeoutMs = Math.min(15000, Math.max(500, Number(req.headers["x-timeout-ms"] || 4000)));
@@ -1834,6 +2347,9 @@ attachFleetRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp 
 attachPerfRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
 attachOverviewRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp });
+attachSupportRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, hitRateLimit });
+attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp });
+attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
 
 // Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
 app.post("/api/webhooks/telegram-link", async (req, res) => {
@@ -2008,6 +2524,12 @@ app.get("/signup", async (req, res) => {
 app.get("/free-redis-hosting", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "free-redis-hosting.html")));
 app.get("/redis-alternative", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "redis-alternative.html")));
 app.get("/termux-redis-server", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "termux-redis-server.html")));
+app.get("/support", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "support.html")));
+app.get("/status", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "status.html")));
+app.get("/privacy", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "privacy.html")));
+app.get("/terms", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "terms.html")));
+app.get("/privacy-policy", (_req, res) => res.redirect(301, "/privacy"));
+app.get("/terms-and-conditions", (_req, res) => res.redirect(301, "/terms"));
 app.get("/", (req, res) => {
   if (req.query && typeof req.query.code === "string" && req.query.code.trim()) {
     return res.redirect(302, "/pair?code=" + encodeURIComponent(req.query.code.trim()));
@@ -2035,6 +2557,7 @@ async function gracefulShutdown(sig) {
   isShuttingDown = true;
   console.log("[Hub] Received " + sig + " — draining connections...");
   server.close(() => {});
+  stopPlatformGuard();
   await gracefulShutdownRelay();
   await primaryHubLease.release().catch(() => {});
   await mongoose.disconnect().catch(() => {});
@@ -2088,8 +2611,10 @@ async function start() {
       await initFailoverEngine();
       hubReadiness.failoverInitialized = true;
       await rehydrateIpFirewallsOnStartup().catch(() => {});
+      await loadPlatformSettingsOnStartup().catch(() => {});
       await initGithubOrchestrator();
       hubReadiness.githubInitialized = true;
+      initPlatformGuard();
       hubReadiness.primaryActivated = true;
       setRelayBootReady(true);
       console.log("[Hub] Activated as authoritative Primary Hub (leaseEpoch=" + primaryHubLease.leaseEpoch + ").");
@@ -2099,6 +2624,7 @@ async function start() {
       stopFailoverEngine();
       stopGithubOrchestrator();
       stopCloudPingLoop();
+      stopPlatformGuard();
       throw actErr;
     } finally {
       activationInProgress = false;
@@ -2112,6 +2638,7 @@ async function start() {
     stopFailoverEngine();
     stopGithubOrchestrator();
     stopCloudPingLoop();
+      stopPlatformGuard();
     for (const [nid] of activeNodes.entries()) {
       disconnectNode(nid, 1001, "Hub lease lost");
     }

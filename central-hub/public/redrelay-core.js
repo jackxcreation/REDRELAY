@@ -55,7 +55,8 @@ const TITLES = {
   logs: "Live Audit Stream (SSE)",
   settings: "Settings, Privacy & Security",
   guide: "Setup & Architecture Guides",
-  profile: "Operator Profile & Connected Accounts"
+  profile: "Operator Profile & Connected Accounts",
+  support: "Contact, Support & Inbox"
 };
 
 function esc(s) {
@@ -385,7 +386,7 @@ async function loadNodes(preferredId) {
 
     if (!state.nodes.length) {
       sel.innerHTML = '<option value="">No phones linked</option>';
-      $("emptyBanner").classList.toggle("hidden", state.tab === "overview" || state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile");
+      $("emptyBanner").classList.toggle("hidden", state.tab === "overview" || state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile" || state.tab === "support");
       state.activeNodeId = null;
       populateDbSelects({});
       renderTopbarAndViews();
@@ -497,7 +498,7 @@ function startSse() {
     es.addEventListener("failover_event", (ev) => {
       try {
         const d = JSON.parse(ev.data);
-        const okModes = ["failback", "seamless_switch_complete", "github_workflow_live", "blue_green_complete", "github_backup_live"];
+        const okModes = ["failback", "failback_ready", "failback_soak_progress", "seamless_switch_complete", "github_workflow_live", "blue_green_complete", "github_backup_live"];
         const isOk = okModes.includes(d.mode);
         const msg = d.message || (d.mode === "failback_ready" ? "Primary back online! " : d.mode === "failback" ? "Safe Failback OK! " : "Failover Active -> " + (d.targetNodeName || "") + " (" + (d.keysRestored || 0) + " keys)");
         toast(msg, !isOk);
@@ -515,6 +516,12 @@ function startSse() {
           if (typeof window.onRedRelayAuditLine === "function") window.onRedRelayAuditLine(d.line, d.nodeId);
         }
       } catch {}
+    });
+    es.addEventListener("support_reply", (ev) => {
+      try { if (typeof window.onSupportSseEvent === "function") window.onSupportSseEvent("support_reply", JSON.parse(ev.data)); } catch {}
+    });
+    es.addEventListener("support_new", (ev) => {
+      try { if (typeof window.onSupportSseEvent === "function") window.onSupportSseEvent("support_new", JSON.parse(ev.data)); } catch {}
     });
     state.sseObj = es;
   } catch {}
@@ -591,7 +598,7 @@ function switchTab(tab) {
   $("pageTitle").textContent = TITLES[tab] || "Console";
   Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
   if ($("emptyBanner")) {
-    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile");
+    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile" || tab === "support");
   }
   $("sidebar").classList.remove("open");
   loadTab(tab);
@@ -602,6 +609,7 @@ function loadTab(tab) {
   // Tabs that work even before linking a first device (0-node onboarding!)
   if (tab === "guide" && typeof window.renderSetupGuidesTab === "function") { window.renderSetupGuidesTab(); return; }
   if (tab === "profile" && typeof window.loadProfileHubTab === "function") { window.loadProfileHubTab(); return; }
+  if (tab === "support" && typeof window.loadSupportHubTab === "function") { window.loadSupportHubTab(); return; }
   if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") { window.loadGithubWorkflowsTab(); return; }
   if (tab === "render" && typeof window.loadRenderCloudTab === "function") { window.loadRenderCloudTab(); return; }
   if (tab === "logs") { loadLogs(); return; }

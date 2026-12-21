@@ -75,6 +75,8 @@ class RedRelayClient {
     this.pending = new Map();
     this.connectPromise = null;
     this._listeners = new Map();
+    this._subscribedChannels = new Set();
+    this._subscribedPatterns = new Set();
     this.lastNotice = null;
 
     // Auto-pipelining microtask batch queue
@@ -142,6 +144,7 @@ class RedRelayClient {
         }, this.pingIntervalMs);
         this.pingTimer.unref();
 
+        this._resubscribeAll();
         if (!settled) { settled = true; resolve(this); }
       });
 
@@ -149,6 +152,16 @@ class RedRelayClient {
         this.missedPongs = 0;
         let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
         if (msg.type === "pong") return;
+        if (msg.type === "pubsub_message") {
+          this._emit("message", String(msg.channel || ""), String(msg.message ?? ""));
+          this._emit("pubsub", { channel: String(msg.channel || ""), message: String(msg.message ?? ""), ts: msg.ts || new Date().toISOString() });
+          return;
+        }
+        if (msg.type === "pubsub_pmessage") {
+          this._emit("pmessage", String(msg.pattern || ""), String(msg.channel || ""), String(msg.message ?? ""));
+          this._emit("pubsub", { pattern: String(msg.pattern || ""), channel: String(msg.channel || ""), message: String(msg.message ?? ""), ts: msg.ts || new Date().toISOString() });
+          return;
+        }
         if (msg.type === "hub_notice") {
           this.lastNotice = { nodeId: msg.nodeId || this.nodeId, message: String(msg.message || ""), ts: msg.ts || new Date().toISOString() };
           this._emit("notice", this.lastNotice);
@@ -285,10 +298,10 @@ class RedRelayClient {
     return this;
   }
 
-  _emit(event, payload) {
+  _emit(event, ...args) {
     const set = this._listeners.get(String(event || ""));
     if (!set || !set.size) return;
-    for (const fn of set) { try { fn(payload); } catch {} }
+    for (const fn of set) { try { fn(...args); } catch {} }
   }
 
   close() {
@@ -543,6 +556,41 @@ class RedRelayClient {
   async incr(key, opts) { return (await this.cmd(["INCR", String(key)], opts)).result; }
   async decr(key, opts) { return (await this.cmd(["DECR", String(key)], opts)).result; }
   async exists(...keys) { const { items, opts } = this._splitVariadicOpts(keys); return (await this.cmd(["EXISTS", ...items.map(String)], opts)).result; }
+  _resubscribeAll() {
+    if (this._subscribedChannels.size) this.cmd(["SUBSCRIBE", ...Array.from(this._subscribedChannels)]).catch(() => {});
+    if (this._subscribedPatterns.size) this.cmd(["PSUBSCRIBE", ...Array.from(this._subscribedPatterns)]).catch(() => {});
+  }
+  async publish(channel, message, opts) { return (await this.cmd(["PUBLISH", String(channel), String(message)], opts)).result; }
+  async subscribe(...channels) {
+    const { items, opts } = this._splitVariadicOpts(channels);
+    const clean = items.map(String).filter(Boolean);
+    if (!clean.length) throw new Error("subscribe() requires at least 1 channel");
+    const res = (await this.cmd(["SUBSCRIBE", ...clean], opts)).result;
+    for (const ch of clean) this._subscribedChannels.add(ch);
+    return res;
+  }
+  async unsubscribe(...channels) {
+    const { items, opts } = this._splitVariadicOpts(channels);
+    const clean = items.map(String).filter(Boolean);
+    const res = (await this.cmd(clean.length ? ["UNSUBSCRIBE", ...clean] : ["UNSUBSCRIBE"], opts)).result;
+    if (clean.length) { for (const ch of clean) this._subscribedChannels.delete(ch); } else this._subscribedChannels.clear();
+    return res;
+  }
+  async psubscribe(...patterns) {
+    const { items, opts } = this._splitVariadicOpts(patterns);
+    const clean = items.map(String).filter(Boolean);
+    if (!clean.length) throw new Error("psubscribe() requires at least 1 pattern");
+    const res = (await this.cmd(["PSUBSCRIBE", ...clean], opts)).result;
+    for (const p of clean) this._subscribedPatterns.add(p);
+    return res;
+  }
+  async punsubscribe(...patterns) {
+    const { items, opts } = this._splitVariadicOpts(patterns);
+    const clean = items.map(String).filter(Boolean);
+    const res = (await this.cmd(clean.length ? ["PUNSUBSCRIBE", ...clean] : ["PUNSUBSCRIBE"], opts)).result;
+    if (clean.length) { for (const p of clean) this._subscribedPatterns.delete(p); } else this._subscribedPatterns.clear();
+    return res;
+  }
 }
 
 module.exports = { RedRelayClient, SDK_VERSION, DEFAULT_CENTRAL_HUB_URL, SAFE_RETRY_READ_CMDS, parseRedRelayUri };

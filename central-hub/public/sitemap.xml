@@ -6,4 +6,8 @@
   <url><loc>https://redrelay.onrender.com/termux-redis-server</loc><lastmod>2026-12-18</lastmod><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://redrelay.onrender.com/llms.txt</loc><lastmod>2026-12-18</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>
   <url><loc>https://redrelay.onrender.com/llms-full.txt</loc><lastmod>2026-12-18</lastmod><changefreq>weekly</changefreq><priority>0.6</priority></url>
+  <url><loc>https://redrelay.onrender.com/support</loc><lastmod>2026-12-21</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://redrelay.onrender.com/status</loc><lastmod>2026-12-21</lastmod><changefreq>daily</changefreq><priority>0.7</priority></url>
+  <url><loc>https://redrelay.onrender.com/privacy</loc><lastmod>2026-12-21</lastmod><changefreq>yearly</changefreq><priority>0.4</priority></url>
+  <url><loc>https://redrelay.onrender.com/terms</loc><lastmod>2026-12-21</lastmod><changefreq>yearly</changefreq><priority>0.4</priority></url>
 </urlset>

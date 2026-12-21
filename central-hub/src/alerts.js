@@ -3,6 +3,7 @@
 const { Alert, User } = require("./models");
 const { assertSafeWebhookUrl, signWebhookPayload, decryptSecret } = require("./utils/crypto");
 const { sendUserTelegramAlert, sendAdminOpsAlert } = require("./utils/telegram-bridge");
+const { sendUserEmailAlert, sendAdminEmailAlert } = require("./utils/email-bridge");
 
 const DEFAULT_ALERT_CONFIG = {
   latencyP95Ms: 120, errorRatePct: 5, cpuPct: 85, memoryPct: 85,
@@ -139,12 +140,28 @@ function shouldSendForEventFilter(events, alertObj) {
 }
 
 async function dispatchUserIntegrations(ownerId, alertObj) {
-  if (!ownerId || !alertObj) return { telegram: false, webhook: false };
-  const out = { telegram: false, webhook: false };
+  if (!ownerId || !alertObj) return { telegram: false, webhook: false, email: false };
+  const out = { telegram: false, webhook: false, email: false };
   try {
-    const userDoc = await User.findById(ownerId).select("username integrations").lean();
+    const userDoc = await User.findById(ownerId).select("username email emailVerified integrations").lean();
     const integ = userDoc && userDoc.integrations;
     if (!integ || typeof integ !== "object") return out;
+
+    const em = integ.email;
+    if (em && em.enabled === true && userDoc.emailVerified && shouldSendForEventFilter(em.events, alertObj)) {
+      const emRes = await sendUserEmailAlert(userDoc, {
+        code: alertObj.code || "SYSTEM_ALERT",
+        severity: alertObj.severity || "warn",
+        title: alertObj.title || alertObj.code || "RedRelay Alert",
+        message: alertObj.message || "",
+        nodeId: alertObj.nodeId || "fleet",
+        nodeName: alertObj.nodeName || undefined,
+        incidentId: alertObj._id ? ("INC-" + String(alertObj._id).slice(-6).toUpperCase()) : undefined,
+        fields: alertObj.fields || undefined,
+        tab: alertObj.tab || "alerts"
+      });
+      out.email = Boolean(emRes && emRes.ok);
+    }
 
     const tg = integ.telegram;
     const tgHasCreds = Boolean(tg && tg.connected && tg.enabled !== false && tg.chatId && (tg.mode === "official" || tg.botTokenEnc));

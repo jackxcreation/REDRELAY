@@ -1,16 +1,17 @@
 <div align="center">
 
-# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.2`)
+# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.2` · Platform `v8.3`)
 
 ### Turn Any Android Phone (Termux), PC/VPS, Render Container, or GitHub Runner Into a 24×7 Private Redis 7/8 Cloud Node — With Zero Open Ports
 
 [![npm version](https://img.shields.io/npm/v/redrelay?style=for-the-badge&color=00e599&logo=npm)](https://www.npmjs.com/package/redrelay)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-a78bfa?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
+[![Platform](https://img.shields.io/badge/Hub%20Platform-v8.3%20Hardened-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
 [![Targets](https://img.shields.io/badge/Targets-Termux%20%7C%20Win%20%7C%20Mac%20%7C%20Linux%20%7C%20Render%20%7C%20GH-f59e0b?style=for-the-badge)](#smart-cross-platform-auto-detection)
 [![Zero Ports](https://img.shields.io/badge/Inbound%20Ports-0%20(Outbound%20TLS%20WSS)-10b981?style=for-the-badge)](https://redrelay.onrender.com)
 [![License](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#license)
 
-[**🌐 Live Cloud Console**](https://redrelay.onrender.com/console) · [**🔌 Node.js Client SDK (`redrelay-sdk`)**](https://www.npmjs.com/package/redrelay-sdk) · [**📦 GitHub Monorepo**](https://github.com/jackxcreation/REDRELAY)
+[**🌐 Live Cloud Console**](https://redrelay.onrender.com/console) · [**🔌 Node.js & Edge SDK (`redrelay-sdk`)**](https://www.npmjs.com/package/redrelay-sdk) · [**🐍 Python SDK (`redrelay-py`)**](https://github.com/jackxcreation/REDRELAY/tree/main/redrelay-py) · [**📦 GitHub Monorepo**](https://github.com/jackxcreation/REDRELAY)
 
 </div>
 
@@ -18,13 +19,22 @@
 
 ## 🌟 What is `redrelay`?
 
-`redrelay` is the **autonomous edge daemon and CLI** for the **RedRelay Edge Redis Cloud Platform (`v3.9.5`)**. It installs, configures, hardens, and supervises a local **Redis 7/8** server on hardware you already own and connects it outbound over **TLS 1.3 WebSockets (`port 443`)** to the RedRelay Central Hub — requiring **zero router port forwarding, zero static IPs, and zero inbound ports**.
+`redrelay` is the **autonomous edge daemon and CLI** for the **RedRelay Edge Redis Cloud Platform (`v8.3`)**. It installs, configures, hardens, and supervises a local **Redis 7/8** server on hardware you already own and connects it outbound over **TLS 1.3 WebSockets (`port 443`)** to the RedRelay Central Hub — requiring **zero router port forwarding, zero static IPs, and zero inbound ports**.
 
-It works seamlessly behind **Jio / Airtel / Vi 4G & 5G CGNAT**, home Wi-Fi routers, and strict corporate/college firewalls.
+It works seamlessly behind **Jio / Airtel / Vi 4G & 5G CGNAT**, home Wi-Fi routers, and strict corporate/college firewalls. Once linked, your apps can connect from **Node.js (`redrelay-sdk`)**, **Python (`redrelay-py`)**, **Cloudflare Workers / Vercel Edge (`RedRelayEdgeClient`)**, or **cURL** using a single `REDRELAY_URI` — with **Real-Time Pub/Sub**, **Personal BYO MongoDB snapshots**, and **zero-`.env`-change 1-Click Live Switch & Auto-Failover**.
 
 ```bash
 npm install -g redrelay@latest
 ```
+
+---
+
+## ✨ What's New With Platform `v8.3`
+
+* **📡 Real-Time Redis Pub/Sub Support (Hub-Brokered):** Connected apps can now run `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, and `PUBSUB` over WSS & HTTP without adding blocking load to your phone/PC Redis process — and active subscriptions survive 1-Click Live Switch & Failover.
+* **🗄️ Personal BYO MongoDB Snapshot Storage:** Link your own free MongoDB Atlas URI in Console **Settings** so your node's encrypted cloud failover snapshots and changeover bridge OpLogs store directly in your own database (up to **64 MB** per snapshot, **0 bytes** on shared Hub Atlas).
+* **🌐 Multi-Language Client Ecosystem:** Pair your node once and query it from **Node.js** (`RedRelayIORedis` / `RedRelayClient`), **Python 3.9+** (`redrelay-py`, zero dependencies), **Cloudflare Workers / Vercel Edge** (`RedRelayEdgeClient`), or direct HTTP/cURL.
+* **🛡️ Physical Redis 7/8 ACL Split-Brain Fencing & RRB3 Backups:** Hardened `rr_admin` + `rr_runtime` ACL isolation, `-@write` split-brain fencing, streaming constant-RAM `AES-256-GCM` (`RRB3`) backups with SHA-256 verification, and 1-click Offsite S3 / Cloudflare R2 Disaster Recovery.
 
 ---
 
@@ -78,6 +88,32 @@ redrelay setup --hub https://your-private-hub.onrender.com
 
 ---
 
+## 🔌 Connect Any App After Setup (Node.js · Python · Edge)
+
+Once your node is linked, copy your single **`REDRELAY_URI`** from [**redrelay.onrender.com/console**](https://redrelay.onrender.com/console):
+
+* **Node.js (`redrelay-sdk` — Drop-in `ioredis` + Real-Time Pub/Sub):**
+  ```js
+  const { RedRelayIORedis } = require("redrelay-sdk");
+  const redis = new RedRelayIORedis(); // reads process.env.REDRELAY_URI
+  await redis.set("hello", "from-my-phone", "EX", 3600);
+  await redis.publish("chat:general", "Node is live!");
+  ```
+* **Python (`redrelay-py` — Zero-Dependency, Python 3.9+):**
+  ```python
+  from redrelay_py import RedRelay
+  r = RedRelay()  # reads REDRELAY_URI
+  print(r.ping())
+  ```
+* **Cloudflare Workers / Vercel Edge (`RedRelayEdgeClient`):**
+  ```js
+  import { RedRelayEdgeClient } from "redrelay-sdk";
+  const redis = new RedRelayEdgeClient(env.REDRELAY_URI);
+  await redis.incr("edge:hits");
+  ```
+
+---
+
 ## 🧠 Smart Cross-Platform Auto-Detection
 
 | Feature | 📱 Android Termux Mode | 💻 Windows / macOS / Linux Mode |
@@ -94,7 +130,7 @@ redrelay setup --hub https://your-private-hub.onrender.com
 * **Real Redis 7/8 ACL Isolation:** Automatically configures distinct `rr_admin` (daemon management, backups, fencing) and `rr_runtime` (app queries) ACL users.
 * **Physical Split-Brain Fencing Support:** Responds to Central Hub failover fencing by locking `-@write` on `rr_runtime` and `default`, confirming via `ACL GETUSER` readback, and killing stale runtime connections via `CLIENT KILL`.
 * **Battery-Aware Thermal Guard (Android):** Prioritizes real mobile battery temperature (ignoring harmless 53°C 5G SoC spikes). Progressively scales concurrency and Redis `hz` across `performance` → `charging_eco` (`39°C`) → `thermal_throttle` (`43°C`), and pauses writes at `46°C` to protect hardware.
-* **Edge Uplink Guardrails:** Blocks unbounded negative ranges (`LRANGE k 0 -1`, `ZRANGE k 0 -1`), caps `MGET`/`DEL` at `100` keys and `SCAN COUNT` at `500`, and disables blocking/Lua commands (`BLPOP`, `EVAL`) for thermal & uplink stability.
+* **Edge Uplink Guardrails:** Blocks unbounded negative ranges (`LRANGE k 0 -1`, `ZRANGE k 0 -1`), caps `MGET`/`DEL` at `100` keys and `SCAN COUNT` at `500`, and disables blocking/Lua commands (`BLPOP`, `EVAL`) on the edge agent for thermal & uplink stability (real-time Pub/Sub is handled safely at the Central Hub broker).
 * **Data-Safe Defaults:** Runs Redis with `appendonly yes` (`appendfsync everysec`) and `maxmemory-policy noeviction`.
 
 ---
@@ -104,7 +140,7 @@ redrelay setup --hub https://your-private-hub.onrender.com
 * **Constant-RAM Streaming Encryption:** Triggers `BGSAVE` with real `INFO persistence` polling and streams directly through **AES-256-GCM (`RRB3`)** with authenticated `keyId` AAD.
 * **Post-Write SHA-256 Verification:** Verifies archive integrity immediately after writing.
 * **True AOF-Aware Restore:** Cleanly rebuilds `appendonlydir` on restore with crash-safe rollback.
-* **Offsite S3 / Cloudflare R2 Disaster Recovery:** Supports encrypted offsite uploads so you can restore your entire 32-DB Redis instance to brand-new hardware in 1 click.
+* **Offsite S3 / Cloudflare R2 Disaster Recovery & BYO MongoDB Snapshots:** Supports encrypted S3/R2 uploads for full hardware DR and works seamlessly with user-owned BYO MongoDB cloud snapshots for instant failover.
 
 ---
 
@@ -136,7 +172,7 @@ redrelay setup --hub https://your-private-hub.onrender.com
   adb shell device_config put activity_manager max_phantom_processes 2147483647
   ```
 * **CI/CD Installs:** Set `REDRELAY_SKIP_POSTINSTALL=1` or `CI=true` to skip interactive postinstall setup.
-* **Connect Your Backend:** Once online, copy your `REDRELAY_URI` from [redrelay.onrender.com/console](https://redrelay.onrender.com/console) and install [`redrelay-sdk`](https://www.npmjs.com/package/redrelay-sdk).
+* **Privacy & Terms:** Review our DPDP-aligned [Privacy Policy](https://redrelay.onrender.com/privacy) and [Terms & Conditions](https://redrelay.onrender.com/terms).
 
 ---
 

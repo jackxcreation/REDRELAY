@@ -6,6 +6,7 @@ const { User, Session, Node, ApiToken, NodeSnapshot, CloudCredential, GithubWork
 const { encryptSecret, decryptSecret, hmacTokenHash, maskSecretHint, randomHex, parseCookies, sha256, safeEqual, hashPasswordAsync } = require("./utils/crypto");
 const { recordAuditLog, syncDatabaseRecord } = require("./db-logger");
 const { sendAdminOpsAlert } = require("./utils/telegram-bridge");
+const { sendAdminEmailAlert } = require("./utils/email-bridge");
 const {
   activeNodes, sendToNode, broadcastToOwner, setNodeFailoverRoute, getNodeFailoverRoute,
   registerLifecycleHooks, invalidateAuthCache, listLogicalNodesRoutedTo, getActiveNodeForOwner
@@ -1375,6 +1376,7 @@ function attachGithubRoutes(app, deps) {
         });
         if (isNewUser) {
           sendAdminOpsAlert({ code: "USER_SIGNUP", severity: "info", title: "New RedRelay Account (GitHub)", actor: user.username, message: "New user signed up via GitHub OAuth (@" + ghLogin + ").", fields: { Method: "GitHub OAuth", GitHub: "@" + ghLogin, IP: ip }, tab: "logs" }).catch(() => {});
+          sendAdminEmailAlert({ code: "USER_SIGNUP", severity: "info", title: "New RedRelay Account (GitHub)", actor: user.username, message: "New user signed up via GitHub OAuth (@" + ghLogin + ").", fields: { Method: "GitHub OAuth", GitHub: "@" + ghLogin, IP: ip }, tab: "logs" }).catch(() => {});
         }
         return res.redirect(sanitizeAuthRedirect(stateObj.next || "/console"));
       }

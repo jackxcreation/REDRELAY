@@ -5,6 +5,7 @@ const { WebSocketServer } = require("ws");
 const { Node, ApiToken } = require("./models");
 const { sha256, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp, assertSafeWebhookUrl } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
+const { subscribeSocket, unsubscribeSocket, psubscribeSocket, punsubscribeSocket, cleanupSocketSubscriptions, repointNodeSubscriptions, publishToScope, handlePubSubInfoCommand, getPubSubStats } = require("./pubsub-broker");
 const { HubHotCache } = require("./utils/hot-cache");
 const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, mergeAlertConfig } = require("./alerts");
 const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
@@ -310,7 +311,7 @@ function checkCommandRangeSafety(cmdArr) {
     return { ok: false, error: "All Redis command arguments must be plain strings or finite numbers (nested arrays/objects blocked)" };
   }
   const cu = String(cmdArr[0]).toUpperCase();
-  const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","PUBLISH","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER"]);
+  const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER"]);
   if (GATEWAY_BLOCKED.has(cu)) {
     return { ok: false, error: "Command '" + cu + "' is blocked on gateway for multi-tenant & stability safety" };
   }
@@ -411,6 +412,7 @@ function untrackClientSocket(ws) {
   const tSet = clientSocketsByTokenHash.get(tokenHash); if (tSet) { tSet.delete(ws); if (!tSet.size) clientSocketsByTokenHash.delete(tokenHash); }
   const nSet = clientSocketsByNodeId.get(nodeId); if (nSet) { nSet.delete(ws); if (!nSet.size) clientSocketsByNodeId.delete(nodeId); }
   if (connId) clientSocketsByConnId.delete(connId);
+  cleanupSocketSubscriptions(ws);
 }
 
 const nodeIpFirewallRules = new Map(); // nodeId -> { blocklist: [], allowlist: [], strictAllowlist: false }
@@ -630,6 +632,7 @@ function repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId) {
     }
     if (!srcSet.size) clientSocketsByNodeId.delete(sourceNodeId);
   }
+  repointNodeSubscriptions(sourceNodeId, targetNodeId, ownerId);
   hotCache.invalidateNode(sourceNodeId);
   hotCache.invalidateNode(targetNodeId);
   return moved;
@@ -1725,6 +1728,28 @@ function attachWebSockets(httpServer) {
 
         if (Array.isArray(cmd) && cmd.length) {
           const cu = String(cmd[0]).toUpperCase();
+          if (cu === "SUBSCRIBE" || cu === "UNSUBSCRIBE" || cu === "PSUBSCRIBE" || cu === "PUNSUBSCRIBE" || cu === "PUBLISH" || cu === "PUBSUB") {
+            meta.lastCmd = cu;
+            let psResult = null;
+            if (cu === "SUBSCRIBE") psResult = subscribeSocket(ws, meta.ownerId, meta.nodeId, meta.principal, cmd.slice(1));
+            else if (cu === "UNSUBSCRIBE") psResult = unsubscribeSocket(ws, cmd.slice(1));
+            else if (cu === "PSUBSCRIBE") psResult = psubscribeSocket(ws, meta.ownerId, meta.nodeId, meta.principal, cmd.slice(1));
+            else if (cu === "PUNSUBSCRIBE") psResult = punsubscribeSocket(ws, cmd.slice(1));
+            else if (cu === "PUBLISH") {
+              if (cmd.length < 3) throw Object.assign(new Error("PUBLISH requires channel and message"), { statusCode: 400 });
+              psResult = publishToScope(meta.ownerId, meta.nodeId, meta.principal, cmd[1], cmd[2]);
+            } else if (cu === "PUBSUB") {
+              psResult = handlePubSubInfoCommand(meta.ownerId, meta.nodeId, meta.principal, cmd.slice(1));
+            }
+            const ms = Number((performance.now() - t0).toFixed(2));
+            meta.recentRtts.push(ms); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
+            if (ws.readyState === 1) {
+              const respStr = JSON.stringify({ id, correlationId, ok: true, result: psResult, ms, timings: { hub_processing_ms: ms, hub_agent_rtt_ms: 0, agent_processing_ms: 0, redis_ms: 0 } });
+              meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
+              ws.send(respStr);
+            }
+            return;
+          }
           meta.lastCmd = cu;
           if (cu === "GET" || cu === "MGET") meta.getCount++; else if (cu === "SET" || cu === "MSET" || cu === "SETEX") meta.setCount++;
           if (!checkKeyPrefixScope(meta.principal, cmd)) throw Object.assign(new Error("Command violates token keyPrefix policy or invalid args"), { statusCode: 403 });
@@ -1826,7 +1851,7 @@ function attachWebSockets(httpServer) {
 
 module.exports = {
   activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
-  listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
+  listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety,
   areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,

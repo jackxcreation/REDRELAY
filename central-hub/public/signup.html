@@ -168,6 +168,14 @@
           <div class="field-err" id="suPasswordConfirmErr" role="alert"></div>
         </div>
 
+        <div class="ap-legal-box">
+          <label class="ap-legal-label" for="suLegalChk">
+            <input id="suLegalChk" type="checkbox" required />
+            <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.<button type="button" class="ap-legal-preview-btn" data-open-legal-preview="terms">Quick Summary</button></span>
+          </label>
+          <div class="field-err" id="suLegalErr" role="alert"></div>
+        </div>
+
         <button id="signupSubmitBtn" class="btn btn-block" type="submit">Create Account &amp; Enter Console →</button>
       </form>
 
@@ -217,5 +225,6 @@
 <script src="/redrelay-auth-v5.js" defer></script>
 <script src="/redrelay-glass.js" defer></script>
 <script src="/redrelay-auth-pro.js" defer></script>
+<script src="/redrelay-auth-legal.js" defer></script>
 </body>
 </html>

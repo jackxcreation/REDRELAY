@@ -1,0 +1,251 @@
+"use strict";
+
+const mongoose = require("mongoose");
+const { User, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest } = require("./models");
+const { encryptSecret, decryptSecret, assertSafeMongoUri } = require("./utils/crypto");
+const { recordAuditLog } = require("./db-logger");
+
+const BYO_CONN_IDLE_MS = 10 * 60 * 1000;
+const MAX_BYO_SNAPSHOT_BYTES = Math.max(8 * 1024 * 1024, Number(process.env.MAX_BYO_SNAPSHOT_BYTES || (64 * 1024 * 1024)));
+const DEFAULT_HUB_FALLBACK_BYTES = Math.max(512 * 1024, Number(process.env.MAX_HUB_SNAPSHOT_BYTES_PER_USER || (2 * 1024 * 1024)));
+
+const byoConnPool = new Map(); // ownerIdStr -> { plainUri, conn, models, lastUsedAt }
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, entry] of byoConnPool.entries()) {
+    if (now - entry.lastUsedAt > BYO_CONN_IDLE_MS) {
+      byoConnPool.delete(k);
+      try { entry.conn.close().catch(() => {}); } catch {}
+    }
+  }
+}, 60000).unref();
+
+function getAdminVaultMod() {
+  try { return require("./admin-vault-orchestrator"); } catch { return null; }
+}
+
+function isFounderOrAdminUser(userDoc) {
+  if (!userDoc || userDoc.suspended) return false;
+  const av = getAdminVaultMod();
+  if (av && typeof av.isSuperAdminUser === "function") return av.isSuperAdminUser(userDoc);
+  if (String(userDoc.role || "").toLowerCase() === "admin") return true;
+  const raw = String(process.env.SUPER_ADMIN_USERNAMES || process.env.SUPPORT_ADMIN_USERNAMES || process.env.ADMIN_USERNAMES || process.env.FOUNDER_USERNAME || "jack09");
+  return raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(String(userDoc.username || "").trim().toLowerCase());
+}
+
+function getSnapshotPolicy() {
+  const av = getAdminVaultMod();
+  const ps = av && typeof av.getPlatformSettings === "function" ? av.getPlatformSettings() : null;
+  const envReq = String(process.env.REQUIRE_BYO_MONGO_FOR_SNAPSHOTS || "false").toLowerCase() === "true";
+  const requireByoMongoForSnapshots = Boolean(envReq || (ps && ps.requireByoMongoForSnapshots));
+  const hubFallbackMb = Math.max(0.5, Math.min(16, Number((ps && ps.hubSnapshotCapMb) || (DEFAULT_HUB_FALLBACK_BYTES / (1024 * 1024)))));
+  return {
+    requireByoMongoForSnapshots,
+    hubFallbackBytes: Math.round(hubFallbackMb * 1024 * 1024),
+    byoMaxBytes: MAX_BYO_SNAPSHOT_BYTES
+  };
+}
+
+function maskMongoUriHint(rawUri) {
+  try {
+    const u = new URL(rawUri);
+    const dbName = (u.pathname || "").replace(/^\/+/, "") || "redrelay";
+    return u.protocol + "//" + u.host + "/" + dbName;
+  } catch {
+    return "mongodb+srv://*** (configured)";
+  }
+}
+
+async function testByoMongoConnection(rawUri, lookupFn, srvLookupFn) {
+  const cleanUri = await assertSafeMongoUri(String(rawUri || "").trim(), lookupFn, srvLookupFn);
+  const conn = await mongoose.createConnection(cleanUri, { serverSelectionTimeoutMS: 7000, maxPoolSize: 2 }).asPromise();
+  try {
+    await conn.db.admin().ping();
+    let stats = null;
+    try {
+      const st = await conn.db.stats();
+      stats = { dbName: conn.name || "default", collections: st.collections || 0, storageBytes: (st.storageSize || 0) + (st.indexSize || 0) };
+    } catch {}
+    return { ok: true, dbName: conn.name || "default", hint: maskMongoUriHint(cleanUri), stats };
+  } finally {
+    await conn.close().catch(() => {});
+  }
+}
+
+async function getOrCreateByoModels(ownerIdStr, plainUri) {
+  const existing = byoConnPool.get(ownerIdStr);
+  if (existing && existing.plainUri === plainUri && existing.conn.readyState === 1) {
+    existing.lastUsedAt = Date.now();
+    return existing.models;
+  }
+  if (existing) {
+    byoConnPool.delete(ownerIdStr);
+    try { await existing.conn.close(); } catch {}
+  }
+  await assertSafeMongoUri(plainUri);
+  const conn = await mongoose.createConnection(plainUri, { serverSelectionTimeoutMS: 8000, maxPoolSize: 4 }).asPromise();
+  const models = {
+    SnapModel: conn.models.NodeSnapshot || conn.model("NodeSnapshot", NodeSnapshot.schema, "redrelay_user_snapshots"),
+    ChunkModel: conn.models.NodeSnapshotChunk || conn.model("NodeSnapshotChunk", NodeSnapshotChunk.schema, "redrelay_user_snapshot_chunks"),
+    ManifestModel: conn.models.NodeSnapshotManifest || conn.model("NodeSnapshotManifest", NodeSnapshotManifest.schema, "redrelay_user_snapshot_manifests")
+  };
+  byoConnPool.set(ownerIdStr, { plainUri, conn, models, lastUsedAt: Date.now() });
+  return models;
+}
+
+async function closeByoConnection(ownerId) {
+  const key = String(ownerId || "");
+  const entry = byoConnPool.get(key);
+  if (!entry) return;
+  byoConnPool.delete(key);
+  try { await entry.conn.close(); } catch {}
+}
+
+async function resolveSnapshotStorageForOwner(ownerId, opts) {
+  const o = opts || {};
+  const policy = getSnapshotPolicy();
+  const fallback = {
+    SnapModel: NodeSnapshot,
+    ChunkModel: NodeSnapshotChunk,
+    ManifestModel: NodeSnapshotManifest,
+    isByo: false,
+    snapshotByteLimit: policy.hubFallbackBytes
+  };
+
+  // Keep unit tests & disconnected-DB mocks 100% intact
+  if (!ownerId || mongoose.connection.readyState !== 1 || !mongoose.Types.ObjectId.isValid(String(ownerId))) {
+    return fallback;
+  }
+
+  const userDoc = await User.findById(ownerId).select("username role suspended userStorage githubIntegration.bridgeMongoUriEnc githubIntegration.bridgeEnabled").lean().catch(() => null);
+  if (!userDoc) return fallback;
+
+  const st = (userDoc.userStorage && typeof userDoc.userStorage === "object") ? userDoc.userStorage : {};
+  const gh = (userDoc.githubIntegration && typeof userDoc.githubIntegration === "object") ? userDoc.githubIntegration : {};
+
+  let encUri = null;
+  if (st.enabled !== false && st.useForSnapshots !== false && st.mongoUriEnc) {
+    encUri = st.mongoUriEnc;
+  } else if (gh.bridgeEnabled && gh.bridgeMongoUriEnc) {
+    encUri = gh.bridgeMongoUriEnc;
+  }
+
+  if (encUri) {
+    const plainUri = decryptSecret(encUri);
+    if (plainUri) {
+      const models = await getOrCreateByoModels(String(ownerId), plainUri);
+      return Object.assign({}, models, { isByo: true, snapshotByteLimit: policy.byoMaxBytes });
+    }
+  }
+
+  // User has NOT configured BYO MongoDB: enforce BYO-only policy if enabled (founder/admin bypasses)
+  if (o.writeOp && policy.requireByoMongoForSnapshots && !isFounderOrAdminUser(userDoc)) {
+    throw Object.assign(
+      new Error("BYO_MONGO_REQUIRED: Connect your own free MongoDB Atlas URI in Settings -> Personal MongoDB Storage (BYO) to store cloud snapshots without filling shared Hub storage."),
+      { statusCode: 403, code: "BYO_MONGO_REQUIRED" }
+    );
+  }
+  return fallback;
+}
+
+function attachUserStorageRoutes(app, deps) {
+  const { requireAuth, safeError, extractClientIp } = deps;
+
+  app.get("/api/storage/byo-mongo", requireAuth, async (req, res) => {
+    try {
+      const u = await User.findById(req.user._id).select("userStorage githubIntegration.bridgeMongoHint githubIntegration.bridgeEnabled").lean();
+      const st = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+      const policy = getSnapshotPolicy();
+      res.json({
+        ok: true,
+        storage: {
+          connected: Boolean(st.mongoUriEnc && st.enabled !== false),
+          hint: st.mongoHint || "",
+          useForSnapshots: st.useForSnapshots !== false,
+          useForBridge: st.useForBridge !== false,
+          verifiedAt: st.verifiedAt || null
+        },
+        policy: {
+          requireByoMongoForSnapshots: policy.requireByoMongoForSnapshots,
+          hubFallbackMb: Number((policy.hubFallbackBytes / (1024 * 1024)).toFixed(1)),
+          byoMaxMb: Math.round(policy.byoMaxBytes / (1024 * 1024))
+        }
+      });
+    } catch (err) { safeError(res, err, "Failed to load BYO MongoDB status"); }
+  });
+
+  app.post("/api/storage/byo-mongo/test", requireAuth, async (req, res) => {
+    try {
+      let rawUri = String((req.body && req.body.mongoUri) || "").trim();
+      if (!rawUri) {
+        const u = await User.findById(req.user._id).select("userStorage.mongoUriEnc").lean();
+        if (u && u.userStorage && u.userStorage.mongoUriEnc) rawUri = decryptSecret(u.userStorage.mongoUriEnc) || "";
+      }
+      if (!rawUri) return res.status(400).json({ ok: false, error: "Paste your MongoDB Atlas URI (mongodb+srv://...) to test." });
+      const out = await testByoMongoConnection(rawUri);
+      res.json({ ok: true, dbName: out.dbName, hint: out.hint, stats: out.stats, message: "Connected successfully to your MongoDB (" + out.dbName + ")!" });
+    } catch (err) { safeError(res, err, "MongoDB connection test failed"); }
+  });
+
+  app.post("/api/storage/byo-mongo", requireAuth, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const rawUri = String(b.mongoUri || "").trim();
+      const useForSnapshots = b.useForSnapshots !== false;
+      const useForBridge = b.useForBridge !== false;
+      const u = await User.findById(req.user._id).select("userStorage").lean();
+      const prev = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+
+      let nextEnc = prev.mongoUriEnc || null;
+      let nextHint = prev.mongoHint || "";
+      let verifiedAt = prev.verifiedAt || null;
+
+      if (rawUri) {
+        const tested = await testByoMongoConnection(rawUri);
+        nextEnc = encryptSecret(rawUri);
+        nextHint = tested.hint;
+        verifiedAt = new Date().toISOString();
+        await closeByoConnection(req.user._id);
+      } else if (!nextEnc) {
+        return res.status(400).json({ ok: false, error: "Paste a valid MongoDB Atlas URI (mongodb+srv://...)." });
+      }
+
+      const updateDoc = {
+        "userStorage.enabled": true,
+        "userStorage.mongoUriEnc": nextEnc,
+        "userStorage.mongoHint": nextHint,
+        "userStorage.useForSnapshots": useForSnapshots,
+        "userStorage.useForBridge": useForBridge,
+        "userStorage.verifiedAt": verifiedAt
+      };
+      if (useForBridge) {
+        updateDoc["githubIntegration.bridgeEnabled"] = true;
+        updateDoc["githubIntegration.bridgePolicy"] = "persistent_mongodb";
+        updateDoc["githubIntegration.bridgeMongoUriEnc"] = nextEnc;
+        updateDoc["githubIntegration.bridgeMongoHint"] = nextHint + " (BYO synced)";
+      }
+      await User.updateOne({ _id: req.user._id }, { $set: updateDoc });
+      recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_mongo_saved", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Connected personal BYO MongoDB (" + nextHint + ") for snapshots=" + useForSnapshots + ", bridge=" + useForBridge });
+      res.json({ ok: true, hint: nextHint, verifiedAt, message: "Personal MongoDB connected! Your snapshots & failover data now store in your own Atlas DB." });
+    } catch (err) { safeError(res, err, "Failed to save BYO MongoDB URI"); }
+  });
+
+  app.delete("/api/storage/byo-mongo", requireAuth, async (req, res) => {
+    try {
+      await closeByoConnection(req.user._id);
+      await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.enabled": false, "userStorage.mongoUriEnc": null, "userStorage.mongoHint": "", "userStorage.verifiedAt": null } });
+      recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_mongo_removed", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Disconnected personal BYO MongoDB storage" });
+      res.json({ ok: true, message: "Personal MongoDB disconnected." });
+    } catch (err) { safeError(res, err, "Failed to disconnect BYO MongoDB"); }
+  });
+}
+
+module.exports = {
+  getSnapshotPolicy,
+  maskMongoUriHint,
+  testByoMongoConnection,
+  resolveSnapshotStorageForOwner,
+  closeByoConnection,
+  attachUserStorageRoutes
+};

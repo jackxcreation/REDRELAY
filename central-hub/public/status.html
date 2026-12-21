@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>System Status — RedRelay Central Hub</title>
+<meta name="description" content="Live operational status for RedRelay Central Hub, MongoDB Atlas control plane, and WebSocket relay." />
+<meta name="theme-color" content="#10b981" />
+<link rel="canonical" href="https://redrelay.onrender.com/status" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/redrelay-sponsor.css" />
+</head>
+<body data-sponsor-page="support">
+<header class="rs-nav-wrap">
+  <div class="rs-nav">
+    <a href="/" class="rs-brand" aria-label="RedRelay Home">
+      <svg width="26" height="26" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.6"/>
+        <path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.6"/>
+        <path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.6"/>
+        <circle cx="32" cy="20" r="3.5" fill="#10b981"/>
+      </svg>
+      <span>REDRELAY<small>SYSTEM STATUS</small></span>
+    </a>
+    <div class="rs-nav-actions">
+      <button type="button" class="rs-link-btn" id="stThemeBtn">Theme</button>
+      <a href="/console" class="rs-link-btn">Console</a>
+      <a href="/support" class="rs-link-btn">Story &amp; Coffee</a>
+    </div>
+  </div>
+</header>
+
+<main class="rs-container" style="max-width:820px;">
+  <div class="rs-tip-shell" style="margin-bottom:20px;">
+    <div class="rr-cof-box-title">
+      <span>RedRelay Central Hub Status</span>
+      <span id="stUpdatedAt">Checking...</span>
+    </div>
+    <h1 class="rs-h1" style="font-size:28px;margin-bottom:8px;" id="stHeadline">Checking live hub health...</h1>
+    <p class="rs-sub" style="margin-bottom:14px;font-size:13.5px;" id="stSub">Free-tier Render cold starts can take 30–60 seconds after inactivity; edge nodes reconnect automatically once the hub is warm.</p>
+    <div class="rs-nav-actions">
+      <button type="button" class="rs-link-btn primary" id="stRefreshBtn">↻ Check Now</button>
+      <a href="/health" target="_blank" rel="noopener noreferrer" class="rs-link-btn">Raw /health JSON ↗</a>
+    </div>
+  </div>
+
+  <div class="rs-trans-grid" style="margin-bottom:20px;">
+    <div class="rs-trans-card">
+      <strong>Control Plane &amp; API</strong>
+      <p id="stApiVal">Checking...</p>
+    </div>
+    <div class="rs-trans-card">
+      <strong>MongoDB Atlas Store</strong>
+      <p id="stDbVal">Checking...</p>
+    </div>
+    <div class="rs-trans-card">
+      <strong>Hub Uptime &amp; Version</strong>
+      <p id="stUpVal">--</p>
+    </div>
+  </div>
+
+  <div class="rs-tip-shell">
+    <div class="rr-cof-box-title"><span>Public Telemetry Notice</span><span>Privacy-First</span></div>
+    <p class="rr-cof-note" style="margin:0;">This public status page reports only Central Hub availability and database connectivity. Private node IDs, user counts, and tenant telemetry are never exposed publicly.</p>
+  </div>
+</main>
+
+<footer class="rs-footer" style="max-width:820px;">
+  <span>© 2026 Chandan Tripathy (@jackxcreation)</span>
+  <div>
+    <a href="/">Home</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+    <a href="/support">Support</a>
+  </div>
+</footer>
+
+<script src="/redrelay-status.js" defer></script>
+</body>
+</html>

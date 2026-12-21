@@ -1,0 +1,288 @@
+/* RedRelay Contact, Support & Founder Admin Inbox (v6.7) — Solid 60fps Graphite Surfaces · Strict CSP */
+
+.rr-sup-hero {
+  border-radius: 16px;
+  padding: 18px 20px;
+  margin-bottom: 14px;
+  background: #0d121d;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+[data-theme="light"] .rr-sup-hero {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+.rr-sup-hero h3 {
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  margin: 5px 0 3px;
+  color: var(--text);
+}
+.rr-sup-hero p {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 0;
+}
+
+.rr-sup-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.rr-sup-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-surface, #101624);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.rr-sup-tab:hover { color: var(--text); border-color: rgba(56, 189, 248, 0.36); }
+.rr-sup-tab.active {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: var(--text);
+}
+
+.rr-sup-cat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.rr-sup-cat-btn {
+  padding: 10px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-inset, #090e1a);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+.rr-sup-cat-btn strong { display: block; font-size: 12.5px; color: var(--text); }
+.rr-sup-cat-btn small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.rr-sup-cat-btn:hover { border-color: rgba(56, 189, 248, 0.36); }
+.rr-sup-cat-btn.active {
+  border-color: var(--cyan, #38bdf8);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+/* Drag & Drop Media Zone */
+.rr-sup-dropzone {
+  border: 1.5px dashed rgba(56, 189, 248, 0.38);
+  border-radius: 12px;
+  padding: 18px 16px;
+  text-align: center;
+  background: rgba(56, 189, 248, 0.04);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.rr-sup-dropzone:hover,
+.rr-sup-dropzone.is-drag {
+  border-color: var(--cyan, #38bdf8);
+  background: rgba(56, 189, 248, 0.1);
+}
+.rr-sup-file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.rr-sup-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--bg-inset, #090e1a);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+}
+.rr-sup-file-chip button {
+  border: none;
+  background: transparent;
+  color: var(--red, #ef4444);
+  cursor: pointer;
+  font-weight: 800;
+  padding: 0 2px;
+}
+
+/* Split Master-Detail Inbox */
+.rr-sup-split {
+  display: grid;
+  grid-template-columns: minmax(290px, 0.92fr) minmax(380px, 1.48fr);
+  gap: 14px;
+  align-items: start;
+}
+.rr-sup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 620px;
+  overflow-y: auto;
+}
+.rr-sup-row {
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.09));
+  background: var(--bg-inset, #090e1a);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease;
+}
+.rr-sup-row:hover { border-color: rgba(56, 189, 248, 0.35); }
+.rr-sup-row.active {
+  border-color: var(--cyan, #38bdf8);
+  background: rgba(56, 189, 248, 0.1);
+}
+.rr-sup-row.unread { border-left: 3px solid var(--brand, #ff405e); }
+.rr-sup-row-subj {
+  font-size: 13px;
+  font-weight: 750;
+  margin: 4px 0 3px;
+  color: var(--text);
+}
+.rr-sup-row-prev {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Detail Viewer + Media Gallery + Thread */
+.rr-sup-contact-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  margin-bottom: 12px;
+}
+.rr-sup-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+.rr-sup-media-item {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  background: #060912;
+  padding: 8px;
+}
+.rr-sup-media-item img,
+.rr-sup-media-item video {
+  width: 100%;
+  max-height: 170px;
+  object-fit: cover;
+  border-radius: 7px;
+  display: block;
+  background: #000;
+}
+.rr-sup-media-cap {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.rr-sup-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.rr-sup-msg {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-inset, #090e1a);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
+}
+.rr-sup-msg.is-admin {
+  border-left: 3px solid var(--green, #10b981);
+  background: rgba(16, 185, 129, 0.06);
+}
+.rr-sup-msg-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+.rr-sup-msg-body {
+  font-size: 12.8px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+/* Topbar 1-Click Contact Button */
+.rr-sup-top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(56, 189, 248, 0.1);
+  color: var(--cyan, #38bdf8);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+.rr-sup-top-btn:hover { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.6); }
+.rr-sup-top-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--brand, #ff405e);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 1080px) {
+  .rr-sup-cat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rr-sup-split { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rr-sup-tab, .rr-sup-cat-btn, .rr-sup-dropzone, .rr-sup-row, .rr-sup-top-btn { transition: none !important; }
+}

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Support the Creator — RedRelay Story &amp; Voluntary Tips</title>
+<meta name="description" content="Read Chandan Tripathy's story behind RedRelay and optionally support ongoing edge Redis development via UPI, PayPal, or Buy Me a Coffee." />
+<meta name="theme-color" content="#f59e0b" />
+<link rel="canonical" href="https://redrelay.onrender.com/support" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="RedRelay" />
+<meta property="og:url" content="https://redrelay.onrender.com/support" />
+<meta property="og:title" content="Built out of necessity, not a VC budget — RedRelay Creator Story" />
+<meta property="og:description" content="Read how an 18-year-old indie builder in Odisha built RedRelay on an Android phone and laptop, and optionally support ongoing development." />
+<meta property="og:image" content="https://redrelay.onrender.com/og-banner.svg" />
+<meta name="twitter:card" content="summary_large_image" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/redrelay-sponsor.css" />
+</head>
+<body data-sponsor-page="support">
+<div class="rs-progress" aria-hidden="true"><div class="rs-progress-bar" id="rsProgressBar"></div></div>
+
+<header class="rs-nav-wrap">
+  <div class="rs-nav">
+    <a href="/" class="rs-brand" aria-label="RedRelay Home">
+      <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <path d="M32 54L6 42L32 30L58 42L32 54Z" fill="#881337" stroke="#ff405e" stroke-width="1.6"/>
+        <path d="M32 43L6 31L32 19L58 31L32 43Z" fill="#e11d48" stroke="#fb7185" stroke-width="1.6"/>
+        <path d="M32 32L6 20L32 8L58 20L32 32Z" fill="#ff405e" stroke="#ffe4e6" stroke-width="1.6"/>
+        <circle cx="32" cy="20" r="3.5" fill="#10b981"/>
+      </svg>
+      <span>REDRELAY<small>CREATOR STORY</small></span>
+    </a>
+    <div class="rs-nav-actions">
+      <button type="button" class="rs-link-btn" id="rsThemeBtn" aria-label="Toggle color theme">Theme</button>
+      <a href="/console" class="rs-link-btn">Console</a>
+      <a href="#tip-section" class="rs-link-btn primary">Buy me a coffee</a>
+    </div>
+  </div>
+</header>
+
+<main class="rs-container">
+  <section class="rs-hero-grid">
+    <div class="rs-reveal is-visible">
+      <div class="rs-kicker">100% Optional · No Paywalls · Independent Builder</div>
+      <h1 class="rs-h1">Built out of necessity, <span>not a VC budget.</span></h1>
+      <p class="rs-sub">RedRelay is a self-hosted edge Redis platform created by an 18-year-old indie developer in Odisha who couldn't afford monthly cloud bills—so he turned an Android phone and a basic laptop into a production-ready Redis node. No credit cards, no open router ports, just practical engineering.</p>
+      <div class="rs-hero-ctas">
+        <a href="#tip-section" class="rs-link-btn primary">Support with a Coffee</a>
+        <a href="#story-chapters" class="rs-link-btn">Read the Story ↓</a>
+        <button type="button" class="rs-link-btn" id="rsShareBtn">Share Story</button>
+      </div>
+    </div>
+
+    <aside class="rs-profile-card rs-reveal is-visible rs-delay-1" aria-label="Creator Profile Card">
+      <div class="rs-avatar-row">
+        <div class="rs-avatar" aria-hidden="true">CT</div>
+        <div>
+          <h2 class="rs-creator-name">Chandan Tripathy (Jack)</h2>
+          <div class="rs-creator-handle">@jackxcreation</div>
+        </div>
+      </div>
+      <p class="rs-creator-role">18-year-old self-taught indie builder from India crafting edge infrastructure, CLI tools, and automation from scratch.</p>
+      <div class="rs-meta-loc">Odisha, India · RedRelay / BRAIN OS</div>
+      <div class="rs-profile-links">
+        <a href="https://github.com/jackxcreation" target="_blank" rel="noopener noreferrer" class="rs-link-btn">GitHub</a>
+        <a href="https://www.npmjs.com/~jackxcreation" target="_blank" rel="noopener noreferrer" class="rs-link-btn">npm Profile</a>
+        <a href="https://redrelay.onrender.com" target="_blank" rel="noopener noreferrer" class="rs-link-btn">RedRelay</a>
+      </div>
+    </aside>
+  </section>
+
+  <section id="story-chapters">
+    <div class="rs-sec-head rs-reveal">
+      <span class="rs-sec-kicker">The Story Behind RedRelay</span>
+      <h2>Four chapters from a ₹0 budget to live infrastructure</h2>
+    </div>
+
+    <div class="rs-story-list">
+      <article class="rs-chapter rs-reveal">
+        <div class="rs-chap-num">Chapter 01 — The Spark</div>
+        <h3>Refusing to let a ₹0 cloud budget stop real software</h3>
+        <p>When you're juggling tight finances, a local shop job, and family loan responsibilities, paying monthly for managed cloud databases isn't even an option. I needed reliable Redis for my own Node.js apps, so I tried running it on my Android phone via Termux—only to hit carrier-grade NAT (CGNAT) and locked routers. RedRelay started as a refusal to let a ₹0 cloud budget stop me from shipping real software.</p>
+      </article>
+
+      <article class="rs-chapter rs-reveal rs-delay-1">
+        <div class="rs-chap-num">Chapter 02 — The Grind</div>
+        <h3>Late nights, real constraints, steady shipping</h3>
+        <p>Life hasn't followed a neat textbook script—I failed my 12th board exams and I'm currently preparing to retake them, while working during the day to stay afloat financially. Most of RedRelay was written late at night on a modest laptop and a phone, debugging Android background kills, WebSocket fallbacks, and free-tier cold starts. I didn't wait for a degree or better hardware; I just kept fixing what broke.</p>
+      </article>
+
+      <article class="rs-chapter rs-reveal rs-delay-2">
+        <div class="rs-chap-num">Chapter 03 — What I Built</div>
+        <h3>Working code over marksheets</h3>
+        <p>What began as a rough workaround is now a full multi-platform system with a CLI, SDK, and central hub running across Termux, PC, Render, and GitHub Actions. Alongside RedRelay, I ship open-source tools like edgenode-agent and edgenode-vs, full-stack web apps, and my own AI automation framework, BRAIN OS. A marksheet doesn't define what you can build—working code does.</p>
+      </article>
+
+      <article class="rs-chapter rs-reveal rs-delay-3">
+        <div class="rs-chap-num">Chapter 04 — Why It's Free</div>
+        <h3>No paywalls, no pressure—just voluntary support</h3>
+        <p>I keep RedRelay free because I know firsthand how frustrating it is to have ideas when money is tight. There are no paywalls or locked core features here. I'm not asking for charity—I'm building my way forward—but if RedRelay saves you time or a monthly hosting bill, a voluntary coffee genuinely helps keep the relay servers online and buys me more hours to build.</p>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <div class="rs-sec-head rs-reveal">
+      <span class="rs-sec-kicker">Transparency</span>
+      <h2>Where your support actually goes</h2>
+    </div>
+
+    <div class="rs-trans-grid">
+      <div class="rs-trans-card rs-reveal">
+        <strong>Relay Servers &amp; Domains</strong>
+        <p>Directly covers the lightweight cloud relay hosting, DNS, and domain renewals that keep RedRelay running 24/7.</p>
+      </div>
+      <div class="rs-trans-card rs-reveal rs-delay-1">
+        <strong>Real-World Testing Setup</strong>
+        <p>Helps maintain the local Android/Termux and PC hardware used to test edge cases before every release.</p>
+      </div>
+      <div class="rs-trans-card rs-reveal rs-delay-2">
+        <strong>Buying Time to Ship</strong>
+        <p>Eases day-to-day financial pressure so I can spend more late-night hours improving the SDK, docs, and free tools instead of burning out.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="tip-section" class="rs-reveal">
+    <div class="rs-sec-head" style="margin-top:10px;">
+      <span class="rs-sec-kicker">Voluntary Support</span>
+      <h2>Buy the creator a coffee</h2>
+    </div>
+
+    <div class="rs-tip-shell" id="rsInlineTipMount">
+      <div class="rr-cof-note">Loading available support methods...</div>
+    </div>
+
+    <div class="rs-tip-shell hidden" id="rsSupportersSec" style="margin-top:20px;">
+      <div class="rr-cof-box-title">
+        <span>Recent Verified Supporters</span>
+        <span id="rsSupportersCnt">0</span>
+      </div>
+      <div class="rs-trans-grid" id="rsSupportersGrid" style="margin-bottom:0;"></div>
+    </div>
+
+    <div class="rs-tip-shell hidden" id="rsAdminTipsWrap" style="margin-top:20px;">
+      <div class="rr-cof-box-title">
+        <span>Submitted Tips &amp; UTR Ledger (Admin Only)</span>
+        <div style="display:flex;gap:6px;">
+          <a href="/api/admin/sponsor/tips/export.csv" class="rr-cof-mini-copy" style="text-decoration:none;">Export CSV</a>
+          <button type="button" class="rr-cof-mini-copy" id="rsAdminTipsRefBtn">Refresh</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;" id="rsAdminTipsMount"></div>
+    </div>
+  </section>
+</main>
+
+<footer class="rs-footer">
+  <span>© 2026 Chandan Tripathy (@jackxcreation) · Odisha, India</span>
+  <div>
+    <a href="/">Home</a>
+    <a href="/console">Console</a>
+    <a href="https://github.com/jackxcreation/REDRELAY" target="_blank" rel="noopener noreferrer">GitHub</a>
+  </div>
+</footer>
+
+<div class="rs-toast" id="rsToast" role="status" aria-live="polite"></div>
+
+<script src="/redrelay-qr.js" defer></script>
+<script src="/redrelay-sponsor.js" defer></script>
+</body>
+</html>

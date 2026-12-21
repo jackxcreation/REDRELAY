@@ -60,12 +60,16 @@
     let selectedSourceId = (window.state && window.state.activeNodeId) || nodes[0].nodeId;
     if (!nodes.some((n) => n.nodeId === selectedSourceId)) selectedSourceId = nodes[0].nodeId;
 
-    const pickDefaultTarget = (srcId) => {
-      const candidates = nodes.filter((n) => n.nodeId !== srcId);
-      const live = candidates.find((n) => n.online) || candidates[0];
-      return live ? live.nodeId : "";
+    let selectedTargetId = "auto";
+    let candCache = null;
+
+    const loadCandidates = async (srcId) => {
+      candCache = null;
+      try {
+        candCache = await reqApi("/api/nodes/" + encodeURIComponent(srcId) + "/switch-candidates");
+      } catch {}
     };
-    let selectedTargetId = pickDefaultTarget(selectedSourceId);
+    await loadCandidates(selectedSourceId);
 
     const m = document.createElement("div");
     m.id = "rrLiveSwitchModal";
@@ -77,7 +81,8 @@
     const renderModalContent = () => {
       const srcNode = nodes.find((n) => n.nodeId === selectedSourceId) || nodes[0];
       const others = nodes.filter((n) => n.nodeId !== srcNode.nodeId);
-      if (!others.some((n) => n.nodeId === selectedTargetId)) selectedTargetId = pickDefaultTarget(srcNode.nodeId);
+      const candList = (candCache && Array.isArray(candCache.candidates)) ? candCache.candidates : [];
+      const bestAuto = candList.find((c) => c.recommended) || candList.find((c) => c.eligible) || null;
 
       const fromOpts = nodes.map((n) =>
         '<option value="' + esc(n.nodeId) + '"' + (n.nodeId === srcNode.nodeId ? " selected" : "") + '>' +
@@ -85,83 +90,113 @@
         "</option>"
       ).join("");
 
-      const targetCards = others.map((n) => {
+      const autoSel = selectedTargetId === "auto";
+      const autoBorder = autoSel ? "border:1.5px solid var(--green);background:rgba(16,185,129,0.12);" : "border:1px solid rgba(255,255,255,0.12);background:rgba(10,15,28,0.55);";
+      const autoCard =
+        '<button type="button" data-sw-target="auto" style="width:100%;text-align:left;padding:11px 13px;border-radius:12px;margin-bottom:8px;cursor:pointer;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:10px;' + autoBorder + '">' +
+          '<div><div style="font-weight:800;font-size:13.5px;">Auto-Select Best Node <span class="badge b-green" style="margin-left:6px;">SMART SPACE + RTT</span></div>' +
+          '<div class="mono muted" style="font-size:11px;margin-top:3px;">' +
+            (bestAuto
+              ? ("Winner: " + esc(bestAuto.nodeName) + " (" + bestAuto.freeRedisMb + " MB free · " + bestAuto.ewmaRttMs + "ms)")
+              : "Checks all online nodes and picks highest free space + lowest latency") +
+          "</div></div>" +
+          '<span class="badge ' + (bestAuto ? "b-green" : "b-amber") + '">' + (bestAuto ? "READY" : "CHECK") + "</span>" +
+        "</button>";
+
+      const targetCards = autoCard + others.map((n) => {
+        const cInfo = candList.find((x) => x.nodeId === n.nodeId);
         const sel = n.nodeId === selectedTargetId;
         const border = sel ? "border:1.5px solid var(--cyan);background:rgba(56,189,248,0.14);" : "border:1px solid rgba(255,255,255,0.12);background:rgba(10,15,28,0.55);";
+        const spaceMeta = cInfo
+          ? (" | Free: " + cInfo.freeRedisMb + " MB | RTT: " + cInfo.ewmaRttMs + "ms" + (!cInfo.hasEnoughSpace ? " [LOW SPACE]" : ""))
+          : (" | Keys: " + Number((n.redis && n.redis.totalKeys) || 0));
         return '<button type="button" data-sw-target="' + esc(n.nodeId) + '" style="width:100%;text-align:left;padding:11px 13px;border-radius:12px;margin-bottom:8px;cursor:pointer;color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:10px;' + border + '">' +
-          '<div><div style="font-weight:800;font-size:13.5px;">' + esc(n.nodeName) + ' <span class="badge b-purple" style="margin-left:6px;">' + esc(runtimeLabel(n.runtimeType)) + '</span></div>' +
-          '<div class="mono muted" style="font-size:11px;margin-top:3px;">' + esc(n.nodeId) + ' | Keys: ' + Number((n.redis && n.redis.totalKeys) || 0) + ' | Apps: ' + Number(n.activeAppConnections || 0) + '</div></div>' +
+          '<div><div style="font-weight:800;font-size:13.5px;">' + esc(n.nodeName) + ' <span class="badge b-purple" style="margin-left:6px;">' + esc(runtimeLabel(n.runtimeType)) + '</span>' + (cInfo && cInfo.recommended ? ' <span class="badge b-cyan">BEST FIT</span>' : "") + '</div>' +
+          '<div class="mono muted" style="font-size:11px;margin-top:3px;">' + esc(n.nodeId) + spaceMeta + '</div></div>' +
           '<span class="badge ' + (n.online ? "b-green" : "b-red") + '">' + (n.online ? "ONLINE" : "OFFLINE") + '</span>' +
         "</button>";
       }).join("");
 
+      const soakBanner = (candCache && candCache.soakState && candCache.soakState.active)
+        ? ('<div class="alert alert-info mb-10" style="font-size:12px;">5-Min Stability Soak Active: ' + candCache.soakState.passedChecks + "/" + candCache.soakState.totalChecks + " SET/GET/DEL checks passed (" + candCache.soakState.remainingSec + "s left)</div>")
+        : "";
+
       m.innerHTML =
-        '<div class="modal modal-lg" style="max-width:580px;border-color:rgba(56,189,248,0.45);">' +
+        '<div class="modal modal-lg" style="max-width:600px;border-color:rgba(56,189,248,0.45);">' +
           '<div class="modal-head">' +
-            '<div><h3 style="margin:0;">1-Click Zero-Downtime Live Switch</h3><div class="muted" style="font-size:12px;margin-top:3px;">Transfer DBs, Keys, Secret URLs and Live App Connections with 0ms drop</div></div>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrSwClose">X</button>' +
+            '<div><h3 style="margin:0;">Smart Zero-Drop Live Switch</h3><div class="muted" style="font-size:12px;margin-top:3px;">Direct RAM transfer of DBs, Keys, Tokens &amp; live app WebSockets (0 dropped frames)</div></div>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrSwClose">✕</button>' +
           "</div>" +
+          soakBanner +
           '<div class="field">' +
             '<label>FROM (SOURCE NODE)</label>' +
             '<select id="rrSwFromSel" style="width:100%;">' + fromOpts + "</select>" +
             '<div class="mono muted" style="font-size:11px;margin-top:5px;">' +
               (srcNode.online
-                ? ("Live keys: " + Number((srcNode.redis && srcNode.redis.totalKeys) || 0) + " | Active Apps: " + Number(srcNode.activeAppConnections || 0))
-                : "Source node is OFFLINE - latest Hub snapshot + all secret URLs will be transferred safely.") +
+                ? ("Live keys: " + Number((srcNode.redis && srcNode.redis.totalKeys) || 0) + " | Used RAM: " + (candCache ? candCache.sourceUsedMb : 0) + " MB | Active Apps: " + Number(srcNode.activeAppConnections || 0))
+                : "Source node is OFFLINE — latest Hub snapshot + all secret URLs will be transferred safely.") +
             "</div>" +
           "</div>" +
           '<div class="field">' +
-            '<label>TO (SELECT TARGET ONLINE NODE)</label>' +
+            '<label>TO (TARGET ONLINE NODE — SPACE &amp; LATENCY VERIFIED)</label>' +
             '<div id="rrSwTargets">' + targetCards + "</div>" +
           "</div>" +
           '<div class="card mb-12" style="padding:10px 12px;background:rgba(16,185,129,0.08);border-color:rgba(16,185,129,0.28);font-size:12px;">' +
-            '<label class="flex items-center gap-8 mb-6" style="cursor:pointer;"><input type="checkbox" id="rrSwDataChk" checked /> Transfer all Databases (0-31), Keys, TTLs and Labels</label>' +
-            '<label class="flex items-center gap-8 mb-6" style="cursor:pointer;"><input type="checkbox" id="rrSwTokChk" checked /> Transfer all Secret URLs (<code>REDRELAY_URI</code> / <code>jrt_</code> tokens) - no .env edit</label>' +
-            '<div class="muted" style="font-size:11px;margin-top:4px;">Open WebSocket apps stay connected in-place - server ko pata bhi nahi chalega!</div>' +
+            '<label class="flex items-center gap-8 mb-6" style="cursor:pointer;"><input type="checkbox" id="rrSwDataChk" checked /> Transfer all Databases (0–31), Keys, TTLs &amp; Labels (Direct RAM-to-RAM)</label>' +
+            '<label class="flex items-center gap-8 mb-6" style="cursor:pointer;"><input type="checkbox" id="rrSwTokChk" checked /> Transfer all Secret URLs (<code>REDRELAY_URI</code> / <code>jrt_</code> tokens) — zero .env edits</label>' +
+            '<label class="flex items-center gap-8 mb-6" style="cursor:pointer;"><input type="checkbox" id="rrSwWipeChk" checked /> Wipe old keys on source node AFTER target is verified</label>' +
+            '<label class="flex items-center gap-8" style="cursor:pointer;"><input type="checkbox" id="rrSwDiscChk" checked /> Gracefully disconnect source node after switch (safe to power off phone)</label>' +
           "</div>" +
           '<div id="rrSwStatus" class="hidden alert alert-info mb-12" style="font-size:12.5px;"></div>' +
           '<div class="flex gap-8">' +
             '<button type="button" class="btn btn-ghost" id="rrSwCancel" style="flex:1;">Cancel</button>' +
-            '<button type="button" class="btn btn-cyan" id="rrSwRun" style="flex:2;font-weight:800;">Switch + Transfer Now</button>' +
+            '<button type="button" class="btn btn-cyan" id="rrSwRun" style="flex:2;font-weight:800;">Run Smart Live Switch</button>' +
           "</div>" +
         "</div>";
 
       m.querySelector("#rrSwClose").addEventListener("click", () => m.remove());
       m.querySelector("#rrSwCancel").addEventListener("click", () => m.remove());
-      m.querySelector("#rrSwFromSel").addEventListener("change", (ev) => {
+      m.querySelector("#rrSwFromSel").addEventListener("change", async (ev) => {
         selectedSourceId = ev.target.value;
-        selectedTargetId = pickDefaultTarget(selectedSourceId);
+        selectedTargetId = "auto";
+        await loadCandidates(selectedSourceId);
         renderModalContent();
       });
 
       m.querySelector("#rrSwRun").addEventListener("click", async () => {
-        const targetObj = others.find((x) => x.nodeId === selectedTargetId);
-        if (!targetObj) return showToast("Target node select karo", "error");
-        if (!targetObj.online) return showToast(targetObj.nodeName + " abhi OFFLINE hai. Pehle use online lao.", "error");
+        if (selectedTargetId !== "auto") {
+          const targetObj = others.find((x) => x.nodeId === selectedTargetId);
+          if (!targetObj) return showToast("Select a target node", "error");
+          if (!targetObj.online) return showToast(targetObj.nodeName + " is currently OFFLINE.", "error");
+        }
 
         const runBtn = m.querySelector("#rrSwRun");
         const stBox = m.querySelector("#rrSwStatus");
         runBtn.disabled = true;
-        runBtn.textContent = "Transferring Live (Zero Drop)...";
+        runBtn.textContent = "Switching Live (Zero Drop)...";
         stBox.className = "alert alert-info mb-12";
-        stBox.textContent = "Syncing all DBs, keys, TTLs, and secret URLs inside Zero-Drop Bridge...";
+        stBox.textContent = "Verifying free space, buffering live requests, and transferring DBs via Direct RAM...";
 
         try {
           const res = await reqApi("/api/nodes/" + encodeURIComponent(srcNode.nodeId) + "/seamless-transfer", {
             method: "POST",
             body: {
               targetNodeId: selectedTargetId,
+              autoSelectTarget: selectedTargetId === "auto",
               transferData: Boolean(m.querySelector("#rrSwDataChk").checked),
               transferTokens: Boolean(m.querySelector("#rrSwTokChk").checked),
-              transferDbMeta: true
+              transferDbMeta: true,
+              wipeSourceAfterSwitch: Boolean(m.querySelector("#rrSwWipeChk").checked),
+              disconnectSourceAfterSwitch: Boolean(m.querySelector("#rrSwDiscChk").checked)
             }
           });
 
+          const cleanNote = (res.sourceWipedDbs ? (" · Wiped " + res.sourceWipedDbs + " source DB(s)") : "") + (res.sourceDisconnected ? " · Source disconnected cleanly" : "");
           stBox.className = "alert alert-ok mb-12";
-          stBox.textContent = "LIVE SWITCH DONE! " + res.keysTransferred + " keys (" + res.dbsTransferred + " DBs), " + res.tokensTransferred + " secret URLs -> " + res.targetNodeName + ". Live sockets kept alive: " + res.liveSocketsRepointed + " (0 dropped!).";
+          stBox.textContent = "LIVE SWITCH DONE! " + res.keysTransferred + " keys (" + res.dbsTransferred + " DBs), " + res.tokensTransferred + " tokens -> " + res.targetNodeName + ". Live sockets kept alive: " + res.liveSocketsRepointed + cleanNote + ".";
           showToast("Switched to " + res.targetNodeName + " with 0 dropped connections!");
 
-          if (typeof window.loadNodes === "function") await window.loadNodes(selectedTargetId).catch(() => {});
+          if (typeof window.loadNodes === "function") await window.loadNodes(res.targetNodeId || selectedTargetId).catch(() => {});
           if (typeof window.syncAllCustomSelects === "function") window.syncAllCustomSelects();
           if (window.state && typeof window.loadTab === "function") window.loadTab(window.state.tab);
           setTimeout(() => { if (document.body.contains(m)) m.remove(); }, 1800);

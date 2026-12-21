@@ -46,8 +46,8 @@ export interface RedRelayHubNotice {
 export class RedRelayClient {
   lastNotice: RedRelayHubNotice | null;
   constructor(opts?: string | RedRelayClientOptions);
-  on(event: "notice" | "revoked" | "disconnected", listener: (payload: any) => void): this;
-  off(event: "notice" | "revoked" | "disconnected", listener: (payload: any) => void): this;
+  on(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage", listener: (...args: any[]) => void): this;
+  off(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage", listener: (...args: any[]) => void): this;
   connect(): Promise<this>;
   connectWithTicket(): Promise<this>;
   fetchWsTicket(): Promise<string>;
@@ -68,6 +68,11 @@ export class RedRelayClient {
   incr(key: string, opts?: ExecOptions): Promise<number>;
   decr(key: string, opts?: ExecOptions): Promise<number>;
   exists(...keys: string[]): Promise<number>;
+  publish(channel: string, message: string, opts?: ExecOptions): Promise<number>;
+  subscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;
+  unsubscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;
+  psubscribe(...patterns: string[]): Promise<{ patterns: string[]; count: number }>;
+  punsubscribe(...patterns: string[]): Promise<{ patterns: string[]; count: number }>;
 }
 export class RedRelayIORedis {
   constructor(opts?: string | RedRelayClientOptions | RedRelayClient, extraOpts?: RedRelayClientOptions);
@@ -96,5 +101,28 @@ export class RedRelayIORedis {
   multi(): any;
   getLatencyMetrics(): Record<string, unknown>;
   disconnect(): void;
+  publish(channel: string, message: string): Promise<number>;
+  subscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;
+  unsubscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;
+  psubscribe(...patterns: string[]): Promise<{ patterns: string[]; count: number }>;
+  punsubscribe(...patterns: string[]): Promise<{ patterns: string[]; count: number }>;
   quit(): Promise<string>;
+}
+export class RedRelayEdgeClient {
+  constructor(opts?: string | (RedRelayClientOptions & { fetch?: typeof fetch }));
+  cmd<T = any>(cmdArray: (string | number)[], opts?: ExecOptions): Promise<T>;
+  pipeline(commands: (string | number)[][], opts?: { atomic?: boolean; signal?: AbortSignal }): Promise<any[]>;
+  multi(commands: (string | number)[][], opts?: { signal?: AbortSignal }): Promise<any[]>;
+  ping(opts?: ExecOptions): Promise<string>;
+  get(key: string, opts?: ExecOptions): Promise<string | null>;
+  set(key: string, val: string | number, exSec?: number, opts?: ExecOptions): Promise<string>;
+  del(...keys: string[]): Promise<number>;
+  incr(key: string, opts?: ExecOptions): Promise<number>;
+  decr(key: string, opts?: ExecOptions): Promise<number>;
+  expire(key: string, sec: number, opts?: ExecOptions): Promise<number>;
+  ttl(key: string, opts?: ExecOptions): Promise<number>;
+  hget(key: string, field: string, opts?: ExecOptions): Promise<string | null>;
+  hset(key: string, field: string, val: string | number, opts?: ExecOptions): Promise<number>;
+  hgetall(key: string, opts?: ExecOptions): Promise<Record<string, string>>;
+  publish(channel: string, message: string, opts?: ExecOptions): Promise<number>;
 }

@@ -131,7 +131,7 @@
         </div>
 
         <div class="field">
-          <label for="loginPassword">Password</label>
+          <div class="ap-pw-label-row"><label for="loginPassword">Password</label><button type="button" id="openForgotPwBtn" class="ap-forgot-link">Forgot password?</button></div>
           <div class="input-pw-wrap ap-input-wrap">
             <span class="ap-input-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
             <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" data-caps-target="loginCapsWarn" aria-describedby="loginPasswordErr" required />
@@ -139,6 +139,14 @@
           </div>
           <div id="loginCapsWarn" class="ap-capslock hidden" role="status">⚠ Caps Lock is ON</div>
           <div class="field-err" id="loginPasswordErr" role="alert"></div>
+        </div>
+
+        <div class="ap-legal-box">
+          <label class="ap-legal-label" for="loginLegalChk">
+            <input id="loginLegalChk" type="checkbox" checked />
+            <span>I accept the <a href="/terms" target="_blank" rel="noopener noreferrer">Terms &amp; Conditions</a> and <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.<button type="button" class="ap-legal-preview-btn" data-open-legal-preview="terms">Quick Summary</button></span>
+          </label>
+          <div class="field-err" id="loginLegalErr" role="alert"></div>
         </div>
 
         <button id="loginSubmitBtn" class="btn btn-block" type="submit">Sign In to Console →</button>
@@ -190,5 +198,6 @@
 <script src="/redrelay-auth-v5.js" defer></script>
 <script src="/redrelay-glass.js" defer></script>
 <script src="/redrelay-auth-pro.js" defer></script>
+<script src="/redrelay-auth-legal.js" defer></script>
 </body>
 </html>

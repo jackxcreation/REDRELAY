@@ -4,13 +4,15 @@ const {
   User, Session, Node, DatabaseRecord, ApiToken, CloudCredential,
   NodeSnapshotManifest, AuditLog, ErrorLog, Alert
 } = require("./models");
+const crypto = require("crypto");
 const {
-  encryptSecret, decryptSecret, maskSecretHint,
+  encryptSecret, decryptSecret, maskSecretHint, sha256, safeEqual,
   assertSafeWebhookUrl, signWebhookPayload
 } = require("./utils/crypto");
 const { recordAuditLog } = require("./db-logger");
 const { dispatchUserIntegrations } = require("./alerts");
 const { sendUserTelegramAlert, requestOfficialBotLink, getTelegramBridgeStatus } = require("./utils/telegram-bridge");
+const { sendUserEmailAlert, sendEmailVerificationCode, getEmailBridgeStatus } = require("./utils/email-bridge");
 const { activeNodes, revokeTokenSessions, getActiveNodeForOwner, getCloudPingState } = require("./relay");
 
 const AVATAR_THEMES = [
@@ -232,11 +234,15 @@ function attachProfileRoutes(app, deps) {
         ? Math.max(0, Math.floor((Date.now() - new Date(userDoc.passwordUpdatedAt).getTime()) / 86400000))
         : 0;
       const completionPct = computeProfileCompletion(userDoc, meta);
+      const em = integ.email || {};
+      const emailBridgeSt = getEmailBridgeStatus();
+      const emailConnected = Boolean(em.enabled && (em.address || userDoc.email) && userDoc.emailVerified && emailBridgeSt.configured);
       const connectedCount =
         (gh.connected ? 1 : 0) +
         ((renderNodes.length > 0 || renderActiveCreds.length > 0) ? 1 : 0) +
         (tg.connected ? 1 : 0) +
-        (wh.connected ? 1 : 0);
+        (wh.connected ? 1 : 0) +
+        (emailConnected ? 1 : 0);
 
       const security = computeAccountSecurityScore({
         passwordAgeDays,
@@ -327,6 +333,21 @@ function attachProfileRoutes(app, deps) {
             events: wh.events || { critical: true, failover: true, security: true },
             lastTestAt: wh.lastTestAt || null,
             lastTestOk: wh.lastTestOk ?? null
+          },
+          email: {
+            connected: emailConnected,
+            enabled: Boolean(em.enabled),
+            address: em.address || userDoc.email || "",
+            accountEmail: userDoc.email || "",
+            verified: Boolean(userDoc.emailVerified),
+            verifiedAt: userDoc.emailVerifiedAt || null,
+            pendingEmail: (userDoc.emailVerification && userDoc.emailVerification.pendingEmail) || "",
+            bridgeReady: emailBridgeSt.configured,
+            inProduction: emailBridgeSt.inProduction,
+            fromEmail: emailBridgeSt.fromEmail,
+            events: em.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true },
+            lastTestAt: em.lastTestAt || null,
+            lastTestOk: em.lastTestOk ?? null
           }
         },
         sessions: sessions.map((s) => ({
@@ -372,6 +393,10 @@ function attachProfileRoutes(app, deps) {
           const dup = await User.findOne({ email: cleanEmail, _id: { $ne: userDoc._id } }).select("_id").lean();
           if (dup) return res.status(409).json({ ok: false, error: "Email address is already in use by another account" });
           userDoc.email = cleanEmail;
+          userDoc.emailVerified = false;
+          userDoc.emailVerifiedAt = null;
+          userDoc.emailVerification = {};
+          userDoc.markModified("emailVerification");
         }
       }
 
@@ -580,6 +605,209 @@ function attachProfileRoutes(app, deps) {
       if (!okDelivery) return res.status(502).json({ ok: false, error: "Webhook returned HTTP " + statusCode });
       res.json({ ok: true, statusCode, provider: wh.provider });
     } catch (err) { safeError(res, err, "Webhook test failed"); }
+  });
+
+  // 6B. Send 6-Digit Email Verification Code (via Email Server Bridge)
+  app.post("/api/profile/email/send-code", requireAuth, async (req, res) => {
+    try {
+      const userDoc = await User.findById(req.user._id);
+      if (!userDoc) return res.status(404).json({ ok: false, error: "Account not found" });
+
+      const rawEmail = String((req.body && req.body.email) || userDoc.email || "").trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        return res.status(400).json({ ok: false, error: "Enter a valid email address" });
+      }
+      if (rawEmail !== userDoc.email) {
+        const dup = await User.findOne({ email: rawEmail, _id: { $ne: userDoc._id } }).select("_id").lean();
+        if (dup) return res.status(409).json({ ok: false, error: "Email address is already used by another account" });
+      }
+
+      const prevVer = (userDoc.emailVerification && typeof userDoc.emailVerification === "object") ? userDoc.emailVerification : {};
+      if (prevVer.sentAt && (Date.now() - new Date(prevVer.sentAt).getTime()) < 60000) {
+        return res.status(429).json({ ok: false, error: "Please wait 60 seconds before requesting another verification code." });
+      }
+
+      const otpCode = String(crypto.randomInt(100000, 1000000));
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      const codeHash = sha256("rr_email_otp:" + String(userDoc._id) + ":" + rawEmail + ":" + otpCode);
+
+      userDoc.emailVerification = {
+        pendingEmail: rawEmail,
+        codeHash,
+        expiresAt: expiresAt.toISOString(),
+        sentAt: new Date().toISOString(),
+        attempts: 0
+      };
+      userDoc.markModified("emailVerification");
+      await userDoc.save();
+
+      const delivery = await sendEmailVerificationCode({
+        toEmail: rawEmail,
+        username: userDoc.username,
+        code: otpCode,
+        expiresMinutes: 10
+      });
+
+      recordAuditLog({
+        ownerId: req.user._id, category: "AUTH", action: "email_verify_code_requested",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Email verification code generated for " + rawEmail + (delivery.inProduction ? " (Email Server in production)" : (delivery.ok ? " (sent)" : " (delivery failed)"))
+      });
+
+      if (delivery.inProduction) {
+        return res.json({
+          ok: true,
+          sent: false,
+          inProduction: true,
+          email: rawEmail,
+          expiresInSec: 600,
+          message: "Email Server is currently in production. Verification code delivery will activate automatically once EMAIL_BRIDGE_ENABLED=true is enabled."
+        });
+      }
+      if (!delivery.ok) {
+        return res.status(502).json({ ok: false, error: delivery.error || "Email Server failed to send verification code" });
+      }
+      res.json({ ok: true, sent: true, inProduction: false, email: rawEmail, expiresInSec: 600, message: "6-digit verification code sent to " + rawEmail });
+    } catch (err) { safeError(res, err, "Failed to send email verification code"); }
+  });
+
+  // 6C. Verify 6-Digit Email Code (Timing-Safe Hash Check + Max 5 Attempts)
+  app.post("/api/profile/email/verify-code", requireAuth, async (req, res) => {
+    try {
+      const userDoc = await User.findById(req.user._id);
+      if (!userDoc) return res.status(404).json({ ok: false, error: "Account not found" });
+
+      const code = String((req.body && req.body.code) || "").trim();
+      if (!/^\d{6}$/.test(code)) {
+        return res.status(400).json({ ok: false, error: "Enter the exact 6-digit verification code" });
+      }
+
+      const ver = (userDoc.emailVerification && typeof userDoc.emailVerification === "object") ? userDoc.emailVerification : null;
+      if (!ver || !ver.codeHash || !ver.pendingEmail || !ver.expiresAt) {
+        return res.status(400).json({ ok: false, error: "No active verification code. Click Send Code first." });
+      }
+      if (Date.now() > new Date(ver.expiresAt).getTime()) {
+        return res.status(400).json({ ok: false, error: "Verification code expired. Request a new code." });
+      }
+      if (Number(ver.attempts || 0) >= 5) {
+        return res.status(429).json({ ok: false, error: "Too many incorrect attempts. Request a new verification code." });
+      }
+
+      const expectedHash = sha256("rr_email_otp:" + String(userDoc._id) + ":" + ver.pendingEmail + ":" + code);
+      if (!safeEqual(expectedHash, String(ver.codeHash))) {
+        ver.attempts = Number(ver.attempts || 0) + 1;
+        userDoc.emailVerification = ver;
+        userDoc.markModified("emailVerification");
+        await userDoc.save();
+        return res.status(400).json({ ok: false, error: "Invalid verification code (" + (5 - ver.attempts) + " attempt(s) left)" });
+      }
+
+      if (ver.pendingEmail !== userDoc.email) {
+        const dup = await User.findOne({ email: ver.pendingEmail, _id: { $ne: userDoc._id } }).select("_id").lean();
+        if (dup) return res.status(409).json({ ok: false, error: "Email address is already in use by another account" });
+        userDoc.email = ver.pendingEmail;
+      }
+      userDoc.emailVerified = true;
+      userDoc.emailVerifiedAt = new Date();
+      userDoc.emailVerification = {};
+      userDoc.markModified("emailVerification");
+      await userDoc.save();
+
+      recordAuditLog({
+        ownerId: req.user._id, category: "AUTH", action: "email_verified",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Verified email address " + userDoc.email
+      });
+      res.json({ ok: true, verified: true, email: userDoc.email });
+    } catch (err) { safeError(res, err, "Email verification failed"); }
+  });
+
+  // 6D. Configure Email Alert Preferences (Same Event Filters as Telegram)
+  app.post("/api/profile/integrations/email", requireAuth, async (req, res) => {
+    try {
+      const userDoc = await User.findById(req.user._id);
+      if (!userDoc) return res.status(404).json({ ok: false, error: "Account not found" });
+
+      const b = req.body || {};
+      const curInteg = Object.assign({}, userDoc.integrations || {});
+      const prevEm = curInteg.email || {};
+
+      if (b.disconnect) {
+        curInteg.email = { enabled: false, address: userDoc.email || "", events: prevEm.events || { critical: true, nodeOffline: true, failover: true, backup: false, security: true } };
+        userDoc.integrations = curInteg;
+        userDoc.markModified("integrations");
+        await userDoc.save();
+        return res.json({ ok: true, enabled: false });
+      }
+
+      const address = String(b.address || prevEm.address || userDoc.email || "").trim().toLowerCase();
+      if (!address || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+        return res.status(400).json({ ok: false, error: "Enter a valid alert email address" });
+      }
+      const ev = (b.events && typeof b.events === "object") ? b.events : (prevEm.events || {});
+      curInteg.email = {
+        enabled: b.enabled !== false,
+        address,
+        events: {
+          critical: ev.critical !== false,
+          nodeOffline: ev.nodeOffline !== false,
+          failover: ev.failover !== false,
+          backup: Boolean(ev.backup),
+          security: ev.security !== false
+        },
+        updatedAt: new Date().toISOString(),
+        lastTestAt: prevEm.lastTestAt || null,
+        lastTestOk: prevEm.lastTestOk ?? null
+      };
+      userDoc.integrations = curInteg;
+      userDoc.markModified("integrations");
+      await userDoc.save();
+
+      recordAuditLog({
+        ownerId: req.user._id, category: "CONFIG", action: "email_alerts_updated",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Saved Email alert configuration for " + address + " (enabled=" + curInteg.email.enabled + ")"
+      });
+      res.json({ ok: true, email: curInteg.email, bridge: getEmailBridgeStatus() });
+    } catch (err) { safeError(res, err, "Failed to save Email alert settings"); }
+  });
+
+  // 6E. Send Live Test Email Alert
+  app.post("/api/profile/integrations/email/test", requireAuth, async (req, res) => {
+    try {
+      const userDoc = await User.findById(req.user._id);
+      if (!userDoc) return res.status(404).json({ ok: false, error: "Account not found" });
+      const em = (userDoc.integrations && userDoc.integrations.email) || {};
+      const targetEmail = String((req.body && req.body.address) || em.address || userDoc.email || "").trim().toLowerCase();
+      if (!targetEmail) return res.status(400).json({ ok: false, error: "Configure an email address first" });
+
+      const result = await sendUserEmailAlert(userDoc, {
+        code: "EMAIL_BRIDGE_TEST",
+        severity: "info",
+        title: "Email Alert Bridge Verified",
+        message: "Test operational alert triggered from RedRelay Central Hub for @" + userDoc.username + ".",
+        fields: { Recipient: targetEmail, Bridge: "Email Server" },
+        tab: "profile"
+      }, { ignoreEnabled: true, ignoreVerified: true, overrideEmail: targetEmail });
+
+      if (result.inProduction) {
+        return res.json({
+          ok: true,
+          inProduction: true,
+          sent: false,
+          message: "Email Server is currently in production. Once deployed and EMAIL_BRIDGE_ENABLED=true is set, test alerts will deliver to " + targetEmail + "."
+        });
+      }
+
+      const curInteg = Object.assign({}, userDoc.integrations || {});
+      curInteg.email = Object.assign({}, em, { address: targetEmail, lastTestAt: new Date().toISOString(), lastTestOk: Boolean(result.ok) });
+      userDoc.integrations = curInteg;
+      userDoc.markModified("integrations");
+      await userDoc.save();
+
+      if (!result.ok) return res.status(502).json({ ok: false, error: result.error || "Email Server test delivery failed" });
+      res.json({ ok: true, sent: true, inProduction: false, message: "Test email alert delivered to " + targetEmail });
+    } catch (err) { safeError(res, err, "Email test delivery failed"); }
   });
 
   // 7. Toggle Upcoming Connector Waitlist / Early-Access Votes

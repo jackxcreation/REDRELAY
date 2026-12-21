@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Privacy Policy — RedRelay Edge Redis Cloud</title>
+<meta name="description" content="How RedRelay Central Hub handles account credentials, node telemetry, personal BYO MongoDB storage, Redis snapshots, and your deletion rights." />
+<link rel="canonical" href="https://redrelay.onrender.com/privacy" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="stylesheet" href="/redrelay-sponsor.css" />
+<link rel="stylesheet" href="/redrelay-legal.css" />
+</head>
+<body data-sponsor-page="support">
+<header class="rs-nav-wrap">
+  <div class="rs-nav">
+    <a href="/" class="rs-brand"><span>REDRELAY<small>PRIVACY POLICY</small></span></a>
+    <div class="rs-nav-actions">
+      <a href="/" class="rs-link-btn">Home</a>
+      <a href="/terms" class="rs-link-btn">Terms</a>
+      <a href="/login" class="rs-link-btn">Sign In</a>
+      <a href="/console" class="rs-link-btn primary">Console</a>
+    </div>
+  </div>
+</header>
+
+<main class="rs-container" style="max-width:1040px;">
+  <section class="lg-hero">
+    <div class="lg-hero-pills">
+      <span class="lg-pill brand">EFFECTIVE: DECEMBER 2026</span>
+      <span class="lg-pill green">ZERO AD TRACKERS</span>
+      <span class="lg-pill">INDIA DPDP ALIGNED</span>
+    </div>
+    <h1 class="rs-h1" style="font-size:30px;margin:0 0 10px;">Privacy Policy</h1>
+    <p class="rs-sub" style="font-size:14.2px;margin:0;max-width:780px;">
+      RedRelay is built so your live Redis data stays on hardware you control (Android Termux, desktop PC, Render container, or GitHub Actions). This policy explains clearly what metadata RedRelay Central Hub collects, how it is protected, and how you can export or permanently erase your account at any time.
+    </p>
+    <div class="lg-summary-grid">
+      <div class="lg-summary-card">
+        <strong>Your Redis Stays Yours</strong>
+        <span>Live keys remain on your own device/cloud node. Central Hub only relays encrypted TLS commands.</span>
+      </div>
+      <div class="lg-summary-card">
+        <strong>BYO MongoDB Support</strong>
+        <span>Connect your own MongoDB Atlas URI so failover snapshots and bridge queues never touch shared Hub storage.</span>
+      </div>
+      <div class="lg-summary-card">
+        <strong>Full Export &amp; Erase</strong>
+        <span>Download your account data as JSON or permanently delete your account and linked metadata in 1 click.</span>
+      </div>
+    </div>
+  </section>
+
+  <div class="lg-layout">
+    <nav class="lg-toc" aria-label="Privacy Policy Sections">
+      <div class="lg-toc-title">Contents</div>
+      <a href="#sec-1">1. Account &amp; Auth Data</a>
+      <a href="#sec-2">2. Live Redis &amp; Snapshots</a>
+      <a href="#sec-3">3. BYO MongoDB Storage</a>
+      <a href="#sec-4">4. Telemetry &amp; Opt-In GPS</a>
+      <a href="#sec-5">5. Logs, Support &amp; Tips</a>
+      <a href="#sec-6">6. Cookies &amp; Strict CSP</a>
+      <a href="#sec-7">7. Your Rights &amp; Deletion</a>
+      <a href="#sec-8">8. Contact &amp; Updates</a>
+    </nav>
+
+    <div>
+      <article class="lg-sec" id="sec-1">
+        <h2>1. Account &amp; Authentication Information</h2>
+        <p>When you create a RedRelay workspace, we store only the minimum data required to authenticate and secure your account:</p>
+        <ul>
+          <li><strong>Identity:</strong> Username, email address, email verification status, and optional GitHub OAuth profile ID/avatar (minimal <code>read:user</code> and <code>user:email</code> scope only).</li>
+          <li><strong>Credentials:</strong> Passwords are never stored in plaintext — they are salted and hashed using asynchronous <code>scrypt</code>. API tokens (<code>jrt_</code>) and master passwords are stored as HMAC-SHA256 peppered hashes.</li>
+          <li><strong>Session Security:</strong> Active login session hashes, user-agent summary, login timestamps, IP addresses (used for rate limiting, firewall rules, and session management), and Terms/Privacy acceptance timestamps.</li>
+        </ul>
+      </article>
+
+      <article class="lg-sec" id="sec-2">
+        <h2>2. Live Redis Data &amp; Encrypted Cloud Snapshots</h2>
+        <p>Your live Redis keys and values reside on your own hardware (Termux phone, Windows/Linux/macOS PC, Render service, or GitHub Actions runner). Central Hub acts as an encrypted reverse-WebSocket relay and does not inspect or sell your database contents.</p>
+        <ul>
+          <li>If you trigger cloud failover or snapshots, records are compressed and encrypted at rest using <strong>AES-256-GCM</strong> before storage.</li>
+          <li>Snapshot chunks stored on the shared Hub automatically expire via a 7-day MongoDB TTL index and are pruned whenever a newer verified generation is captured.</li>
+        </ul>
+      </article>
+
+      <article class="lg-sec" id="sec-3">
+        <h2>3. Personal BYO MongoDB Storage</h2>
+        <p>In <strong>Settings &rarr; Personal MongoDB Storage (BYO Atlas)</strong>, you may connect your own MongoDB Atlas connection URI. When enabled:</p>
+        <ul>
+          <li>Your MongoDB URI is validated against SSRF rules and encrypted at rest with AES-256-GCM.</li>
+          <li>Your failover snapshots, chunks, manifests, and bridge OpLog are written directly into your own MongoDB database instead of shared Hub storage.</li>
+          <li>You can disconnect your BYO MongoDB URI at any time; doing so immediately closes the Hub's pooled connection and deletes the encrypted URI from our database.</li>
+        </ul>
+      </article>
+
+      <article class="lg-sec" id="sec-4">
+        <h2>4. Device Telemetry &amp; Opt-In GPS</h2>
+        <p>Linked edge agents send operational telemetry (CPU, RAM, battery temperature, network type, Redis memory/ops) so you can monitor health and receive alerts.</p>
+        <div class="lg-callout">
+          <strong>GPS Location is OFF by default.</strong> Location coordinates are never collected unless you explicitly enable GPS telemetry in Settings, and you can wipe all stored telemetry and GPS history at any time with one click.
+        </div>
+      </article>
+
+      <article class="lg-sec" id="sec-5">
+        <h2>5. Logs, Support Tickets &amp; Voluntary Tips</h2>
+        <ul>
+          <li><strong>Audit &amp; Error Logs:</strong> Security audit events auto-expire after 90 days; gateway/Hub error logs auto-expire after 7 days. Command values are redacted from slowlogs.</li>
+          <li><strong>Support Submissions:</strong> Messages and attachments uploaded via Contact &amp; Support are visible only to you and the platform founder, and auto-expire after 60 days.</li>
+          <li><strong>Voluntary UPI Tips:</strong> If you submit an optional UTR reference on the Support page, it is used strictly to verify your voluntary tip and is never publicly disclosed. Only your optional display name and note appear on the Supporters Wall once verified.</li>
+        </ul>
+      </article>
+
+      <article class="lg-sec" id="sec-6">
+        <h2>6. Cookies, Zero Ads &amp; Security</h2>
+        <p>RedRelay uses strictly necessary <code>HttpOnly</code>, <code>SameSite=Lax</code>/<code>Strict</code> session cookies solely for authentication. We run zero third-party advertising pixels, zero cross-site trackers, zero external JS CDNs, and enforce a strict <code>Content-Security-Policy (script-src 'self')</code>.</p>
+      </article>
+
+      <article class="lg-sec" id="sec-7">
+        <h2>7. Your Rights (Access, Portability &amp; Permanent Erasure)</h2>
+        <p>In line with India's Digital Personal Data Protection (DPDP) principles and modern privacy standards, you have full control over your data:</p>
+        <ul>
+          <li><strong>Data Export:</strong> Download a full sanitized JSON export of your profile, nodes, token metadata, sessions, and audit logs anytime from <strong>Profile &rarr; Quotas &amp; Export</strong>.</li>
+          <li><strong>Permanent Self-Delete:</strong> Permanently delete your account from <strong>Profile &rarr; Danger Zone</strong> or <strong>Settings &rarr; Account</strong>. Deletion immediately disconnects your nodes, revokes all active WebSockets and tokens, and erases your account records from Central Hub.</li>
+          <li><strong>Password Recovery:</strong> If you forget your password, you can reset it anytime using a 6-digit one-time verification code sent to your registered email address.</li>
+        </ul>
+      </article>
+
+      <article class="lg-sec" id="sec-8">
+        <h2>8. Contact &amp; Policy Updates</h2>
+        <p>RedRelay is operated independently by <strong>Chandan Tripathy (@jackxcreation)</strong>, Odisha, India. For privacy questions or data removal requests, open a ticket inside the Console (<strong>Support</strong> tab) or visit <a href="/support" style="color:#7dd3fc;">redrelay.onrender.com/support</a>. Material updates to this policy will be reflected by updating the effective date above.</p>
+      </article>
+    </div>
+  </div>
+</main>
+
+<footer class="rs-footer" style="max-width:1040px;">
+  <span>&copy; 2026 Chandan Tripathy (@jackxcreation) &middot; Odisha, India</span>
+  <div><a href="/">Home</a><a href="/terms">Terms &amp; Conditions</a><a href="/status">Status</a><a href="/support">Support</a><a href="/login">Sign In</a></div>
+</footer>
+</body>
+</html>

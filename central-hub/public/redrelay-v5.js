@@ -76,6 +76,7 @@
       id: "system", label: "System",
       items: [
         { id: "nav-profile", tab: "profile", label: "Profile & Accounts", icon: "user" },
+        { id: "nav-support", tab: "support", label: "Contact & Support", icon: "alerts", badgeId: "navSupportBadge" },
         { id: "nav-guide", tab: "guide", label: "Setup Guides", icon: "book" },
         { id: "nav-settings", tab: "settings", label: "Settings & Security", icon: "settings" }
       ]
@@ -97,7 +98,8 @@
     logs: { crumb: "Reliability / Logs", title: "Activity & Error Logs", desc: "Audit persisted MongoDB records, inspect Hub error logs, and monitor the live SSE node stream." },
     guide: { crumb: "System / Setup Guides", title: "Setup & Architecture Guides", desc: "Step-by-step illustrated setup instructions for Android Termux, Render Cloud, GitHub Actions, PC, and App SDK." },
     settings: { crumb: "System / Settings", title: "Settings & Security", desc: "Configure Redis memory/eviction policies, power guard, telemetry privacy, account password, and sessions." },
-    profile: { crumb: "System / Profile", title: "Operator Profile & Accounts", desc: "Manage your identity, connected GitHub, Render, Telegram & Webhook integrations, sessions, appearance, and account exports." }
+    profile: { crumb: "System / Profile", title: "Operator Profile & Accounts", desc: "Manage your identity, connected GitHub, Render, Telegram & Webhook integrations, sessions, appearance, and account exports." },
+    support: { crumb: "System / Contact & Support", title: "Contact, Support & Inbox", desc: "Submit bug reports, screenshots, videos, collaboration or meeting requests and receive replies directly inside Hub or Telegram." }
   };
 
   let activeNavId = "nav-overview";

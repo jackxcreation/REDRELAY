@@ -90,6 +90,8 @@ class RedRelayIORedis extends EventEmitter {
       this.client.on("notice", (n) => this.emit("notice", n));
       this.client.on("revoked", (r) => this.emit("revoked", r));
       this.client.on("disconnected", (d) => this.emit("disconnected", d));
+      this.client.on("message", (ch, msg) => this.emit("message", ch, msg));
+      this.client.on("pmessage", (pat, ch, msg) => this.emit("pmessage", pat, ch, msg));
     }
   }
 
@@ -166,6 +168,12 @@ class RedRelayIORedis extends EventEmitter {
   zcard(key) { return this.call("ZCARD", key); }
   zscore(key, member) { return this.call("ZSCORE", key, member); }
   zrange(key, start, stop, ...rest) { return this.call("ZRANGE", key, start, stop, ...rest); }
+
+  publish(channel, message) { return this.call("PUBLISH", channel, message); }
+  async subscribe(...channels) { await this._ensureConnected(); return this.client.subscribe(...channels); }
+  async unsubscribe(...channels) { await this._ensureConnected(); return this.client.unsubscribe(...channels); }
+  async psubscribe(...patterns) { await this._ensureConnected(); return this.client.psubscribe(...patterns); }
+  async punsubscribe(...patterns) { await this._ensureConnected(); return this.client.punsubscribe(...patterns); }
 
   pipeline() { return new RedRelayBatchBuilder(this, false); }
   multi() { return new RedRelayBatchBuilder(this, true); }
