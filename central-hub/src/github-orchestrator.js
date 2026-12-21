@@ -211,7 +211,7 @@ async function ghApi(token, apiPath, opts) {
       retryAfterMs
     });
   }
-  return { ok: true, status: res.status, data };
+  let rateLimitRemaining = null, rateLimitResetAt = null; try { const rem = res.headers && typeof res.headers.get === "function" ? res.headers.get("x-ratelimit-remaining") : null; const rst = res.headers && typeof res.headers.get === "function" ? res.headers.get("x-ratelimit-reset") : null; if (rem !== null && Number.isFinite(Number(rem))) rateLimitRemaining = Number(rem); if (rst !== null && Number.isFinite(Number(rst))) rateLimitResetAt = new Date(Number(rst) * 1000).toISOString(); } catch {} return { ok: true, status: res.status, data, rateLimitRemaining, rateLimitResetAt };
 }
 
 async function sealGithubSecret(publicKeyBase64, secretPlaintext) {
@@ -2210,33 +2210,72 @@ async function initGithubOrchestrator() {
   }
 }
 
-async function reconcileGithubWorkflowRunsForOwner(ownerId) {
-  const u = await User.findById(ownerId).select("_id githubIntegration").lean().catch(() => null);
+async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
+  const o = opts || {};
   if (!u || !u.githubIntegration || !u.githubIntegration.connected) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
   const gh = u.githubIntegration;
   const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc) : null;
   if (!token) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
-  const openRuns = await GithubWorkflowRun.find({ ownerId: u._id, status: { $in: ["dispatching", "dispatched", "queued", "running", "active", "rotating", "disconnected", "termination_pending"] } }).limit(15).lean().catch(() => []);
+  const activeStatuses = ["created", "dispatching", "dispatched", "queued", "running", "connected", "hydrating", "verified", "active", "rotating", "disconnected", "termination_pending"];
+  const openRuns = await GithubWorkflowRun.find({ ownerId: u._id, status: { $in: activeStatuses } }).limit(20).lean().catch(() => []);
   if (!openRuns.length) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
+
   const owner = gh.repoOwner || gh.username;
   const repoName = gh.repoName || "redrelay-cloud-runner";
   const oKey = String(u._id);
+  const { recordGithubSyncStatus } = require("./node-status-resolver");
+  if (!o.force && (ghRateLimitUntil.get(oKey) || 0) > Date.now()) {
+    const untilIso = new Date(ghRateLimitUntil.get(oKey)).toISOString();
+    recordGithubSyncStatus(oKey, { rateLimitBackoffUntil: untilIso });
+    return { checked: openRuns.length, updated: 0, skippedRateLimit: true, rateLimitBackoffUntil: untilIso };
+  }
+
   let apiRes;
   try {
-    apiRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs?per_page=20");
+    apiRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs?per_page=30");
   } catch (apiErr) {
     const upSt = (apiErr && (apiErr.upstreamStatus || apiErr.statusCode)) || 0;
+    let backoffIso = null;
     if (upSt === 403 || upSt === 429) {
       const waitMs = (apiErr && apiErr.retryAfterMs) ? Math.min(15 * 60 * 1000, apiErr.retryAfterMs) : 5 * 60 * 1000;
-      ghRateLimitUntil.set(oKey, Date.now() + waitMs);
+      const untilMs = Date.now() + waitMs;
+      ghRateLimitUntil.set(oKey, untilMs);
+      backoffIso = new Date(untilMs).toISOString();
     }
-    throw apiErr;
+    recordGithubSyncStatus(oKey, { lastSyncError: String((apiErr && apiErr.message) || "GitHub API error").slice(0, 200), rateLimitBackoffUntil: backoffIso });
+    if (o.throwOnApiError) throw apiErr;
+    return { checked: openRuns.length, updated: 0, error: apiErr.message, rateLimitBackoffUntil: backoffIso };
   }
+
+  recordGithubSyncStatus(oKey, {
+    lastSyncAt: new Date().toISOString(),
+    lastSyncError: null,
+    rateLimitRemaining: apiRes && apiRes.rateLimitRemaining !== undefined ? apiRes.rateLimitRemaining : null,
+    rateLimitResetAt: apiRes && apiRes.rateLimitResetAt ? apiRes.rateLimitResetAt : null,
+    rateLimitBackoffUntil: null
+  });
+
   const ghRuns = (apiRes && apiRes.data && Array.isArray(apiRes.data.workflow_runs)) ? apiRes.data.workflow_runs : [];
   const claimedGhIds = new Set(openRuns.map((x) => x.githubRunId).filter(Boolean).map(String));
   let updated = 0;
+
   for (const lr of openRuns) {
     let match = lr.githubRunId ? ghRuns.find((x) => String(x.id) === String(lr.githubRunId)) : null;
+
+    // Exact run-ID fallback lookup if persisted githubRunId scrolled past page 1
+    if (!match && lr.githubRunId && !o.skipDirectLookup) {
+      try {
+        const directRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs/" + encodeURIComponent(String(lr.githubRunId)));
+        if (directRes && directRes.data && directRes.data.id) match = directRes.data;
+      } catch (dirErr) {
+        if (dirErr && dirErr.upstreamStatus === 404) {
+          await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "expired", endedAt: new Date(), errorMessage: "Workflow run not found on GitHub (404)" } }).catch(() => {});
+          updated++;
+          continue;
+        }
+      }
+    }
+
     if (!match && !lr.githubRunId && lr.startedAt) {
       const startMs = new Date(lr.startedAt).getTime();
       match = ghRuns.find((x) => {
@@ -2250,93 +2289,51 @@ async function reconcileGithubWorkflowRunsForOwner(ownerId) {
         updated++;
       }
     }
+
     if (!match) {
-      if (lr.status === "dispatching" && lr.startedAt && (Date.now() - new Date(lr.startedAt).getTime()) > 10 * 60 * 1000) {
-        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "timed_out", endedAt: new Date() } }).catch(() => {});
+      const nowMs = Date.now();
+      const startedMs = lr.startedAt ? new Date(lr.startedAt).getTime() : 0;
+      const plannedEndMs = lr.plannedEndsAt ? new Date(lr.plannedEndsAt).getTime() : 0;
+      if (["created", "dispatching", "dispatched", "queued"].includes(lr.status) && startedMs && (nowMs - startedMs) > 12 * 60 * 1000) {
+        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "timed_out", endedAt: new Date(), errorMessage: "Run never appeared in GitHub Actions within 12m" } }).catch(() => {});
+        updated++;
+      } else if (plannedEndMs && nowMs > plannedEndMs + 20 * 60 * 1000) {
+        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "expired", endedAt: new Date(), errorMessage: "Run exceeded planned runtime window without API match" } }).catch(() => {});
         updated++;
       }
       continue;
     }
+
     if (match.status === "completed") {
       const concl = String(match.conclusion || "");
       const nextSt = concl === "success" ? "ended" : concl === "cancelled" ? "cancelled" : concl === "timed_out" ? "timed_out" : "failed";
       await GithubWorkflowRun.updateOne(
         { _id: lr._id },
-        { $set: { status: nextSt, conclusion: concl, terminationConfirmed: true, terminationConfirmedAt: new Date(), terminationSource: "github_api", endedAt: new Date() } }
+        { $set: { status: nextSt, conclusion: concl, runUrl: String(match.html_url || lr.runUrl || ""), terminationConfirmed: true, terminationConfirmedAt: new Date(), terminationSource: "github_api", endedAt: new Date() } }
       ).catch(() => {});
       updated++;
-    } else if (match.status === "queued" && lr.status === "dispatching") {
-      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "queued" } }).catch(() => {});
+    } else if (match.status === "queued" && ["created", "dispatching", "dispatched"].includes(lr.status)) {
+      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "queued", runUrl: String(match.html_url || lr.runUrl || "") } }).catch(() => {});
       updated++;
-    } else if (match.status === "in_progress" && (lr.status === "dispatching" || lr.status === "queued")) {
-      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "running" } }).catch(() => {});
+    } else if (match.status === "in_progress" && ["created", "dispatching", "dispatched", "queued"].includes(lr.status)) {
+      await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "running", runUrl: String(match.html_url || lr.runUrl || "") } }).catch(() => {});
       updated++;
     }
   }
   return { checked: openRuns.length, updated, rateLimitBackoffUntil: (ghRateLimitUntil.get(oKey) || 0) > Date.now() ? new Date(ghRateLimitUntil.get(oKey)).toISOString() : null };
 }
 
+async function reconcileGithubWorkflowRunsForOwner(ownerId) {
+  const u = await User.findById(ownerId).select("_id githubIntegration").lean().catch(() => null);
+  return reconcileGithubWorkflowRunsForUserDoc(u, { throwOnApiError: true });
+}
+
 async function reconcileGithubWorkflowRunsOnce() {
   const users = await User.find({ "githubIntegration.connected": true }).select("_id githubIntegration").lean().catch(() => []);
   for (const u of users) {
-    const gh = u.githubIntegration || {};
-    const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc) : null;
-    if (!token) continue;
-    const openRuns = await GithubWorkflowRun.find({ ownerId: u._id, status: { $in: ["dispatching", "dispatched", "queued", "running", "active", "rotating", "disconnected", "termination_pending"] } }).limit(10).lean().catch(() => []);
-    if (!openRuns.length) continue;
-    const owner = gh.repoOwner || gh.username;
-    const repoName = gh.repoName || "redrelay-cloud-runner";
-    const oKey = String(u._id);
-    if ((ghRateLimitUntil.get(oKey) || 0) > Date.now()) continue;
-    let apiRes = null;
-    try {
-      apiRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs?per_page=15");
-    } catch (apiErr) {
-      const upSt = (apiErr && (apiErr.upstreamStatus || apiErr.statusCode)) || 0;
-      if (upSt === 403 || upSt === 429) {
-        const waitMs = (apiErr && apiErr.retryAfterMs) ? Math.min(15 * 60 * 1000, apiErr.retryAfterMs) : 5 * 60 * 1000;
-        ghRateLimitUntil.set(oKey, Date.now() + waitMs);
-      }
-      continue;
-    }
-    const ghRuns = (apiRes && apiRes.data && Array.isArray(apiRes.data.workflow_runs)) ? apiRes.data.workflow_runs : [];
-    const claimedGhIds = new Set(openRuns.map((x) => x.githubRunId).filter(Boolean).map(String));
-    for (const lr of openRuns) {
-      let match = lr.githubRunId ? ghRuns.find((x) => String(x.id) === String(lr.githubRunId)) : null;
-      if (!match && !lr.githubRunId && lr.startedAt) {
-        const startMs = new Date(lr.startedAt).getTime();
-        match = ghRuns.find((x) => {
-          if (claimedGhIds.has(String(x.id))) return false;
-          const cMs = x.created_at ? new Date(x.created_at).getTime() : 0;
-          return cMs >= (startMs - 15000) && cMs <= (startMs + 120000);
-        }) || null;
-        if (match) {
-          claimedGhIds.add(String(match.id));
-          await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { githubRunId: String(match.id), runUrl: String(match.html_url || "") } }).catch(() => {});
-        }
-      }
-      if (!match) {
-        if (lr.status === "dispatching" && lr.startedAt && (Date.now() - new Date(lr.startedAt).getTime()) > 10 * 60 * 1000) {
-          await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "timed_out", endedAt: new Date() } }).catch(() => {});
-        }
-        continue;
-      }
-      if (match.status === "completed") {
-        const concl = String(match.conclusion || "");
-        const nextSt = concl === "success" ? "ended" : concl === "cancelled" ? "cancelled" : concl === "timed_out" ? "timed_out" : "failed";
-        await GithubWorkflowRun.updateOne(
-          { _id: lr._id },
-          { $set: { status: nextSt, terminationConfirmed: true, terminationConfirmedAt: new Date(), terminationSource: "github_api", endedAt: new Date() } }
-        ).catch(() => {});
-      } else if (match.status === "queued" && lr.status === "dispatching") {
-        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "queued" } }).catch(() => {});
-      } else if (match.status === "in_progress" && (lr.status === "dispatching" || lr.status === "queued")) {
-        await GithubWorkflowRun.updateOne({ _id: lr._id }, { $set: { status: "running" } }).catch(() => {});
-      }
-    }
+    await reconcileGithubWorkflowRunsForUserDoc(u, { throwOnApiError: false });
   }
 }
-
 function stopGithubOrchestrator() {
   if (reconciliationTimer) { clearInterval(reconciliationTimer); reconciliationTimer = null; }
 }

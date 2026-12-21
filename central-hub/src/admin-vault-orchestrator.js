@@ -1,6 +1,7 @@
 "use strict";
 
 const crypto = require("crypto");
+const { EventEmitter } = require("events");
 const fs = require("fs");
 const path = require("path");
 const os = require("os");
@@ -13,7 +14,7 @@ const {
 const { recordAuditLog, recordErrorLog } = require("./db-logger");
 const {
   sha256, hmacTokenHash, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
-  parseCookies, isPrivateOrReservedIp
+  parseCookies
 } = require("./utils/crypto");
 const { sendAdminOpsAlert, getBridgeConfig, sendUserTelegramAlert } = require("./utils/telegram-bridge");
 const { sendAdminEmailAlert, sendUserEmailAlert, getEmailBridgeStatus } = require("./utils/email-bridge");
@@ -21,26 +22,33 @@ const { primaryHubLease } = require("./hub-lease");
 const { runAtlasStorageGuard, sendDailyAdminDigest, getPlatformGuardStatus } = require("./platform-guard");
 const { deactivateBridge } = require("./bridge-buffer");
 const {
-  activeNodes, hotCache, clientSocketsByNodeId, listClientConnections,
+  activeNodes, hotCache, clientSocketsByNodeId,
   disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, sendToNode, disconnectNode, broadcastToOwner,
-  broadcastNoticeToNodeClients, getNodeFailoverRoute, getActiveNodeForOwner, resolveEffectiveNodeId, getLatencyStats
+  broadcastNoticeToNodeClients, getNodeFailoverRoute, resolveEffectiveNodeId
 } = require("./relay");
+const {
+  resolveNodeStatus,
+  recordRedisProbeResult,
+  getGithubSyncStatus
+} = require("./node-status-resolver");
+const {
+  tokenizeAdminCli,
+  evaluateAdminCommandPolicy,
+  validateConfigPatch
+} = require("./admin-command-policy");
 
+const adminEventBus = new EventEmitter();
+adminEventBus.setMaxListeners(50);
 
-function resolveLiveNodeRecord(nodeDoc) {
-  if (!nodeDoc) return { live: null, online: false, effectiveNodeId: "", redis: null, telemetry: null };
-  const ownerId = nodeDoc.ownerId ? String(nodeDoc.ownerId) : "";
-  const isVirtual = String(nodeDoc.runtimeType || "").toLowerCase() === "github" || Boolean(getNodeFailoverRoute(nodeDoc.nodeId));
-  let live = isVirtual && ownerId ? getActiveNodeForOwner(nodeDoc.nodeId, ownerId) : activeNodes.get(nodeDoc.nodeId);
-  if ((!live || !live.ws || live.ws.readyState !== 1) && ownerId) {
-    live = getActiveNodeForOwner(nodeDoc.nodeId, ownerId);
-  }
-  const online = Boolean(live && live.ws && live.ws.readyState === 1);
-  const effectiveNodeId = ownerId ? resolveEffectiveNodeId(nodeDoc.nodeId, ownerId) : nodeDoc.nodeId;
-  const redis = (online && live.lastRedis) ? live.lastRedis : (nodeDoc.lastRedisSummary || nodeDoc.lastRedis || null);
-  const telemetry = (online && live.lastTelemetry) ? live.lastTelemetry : (nodeDoc.lastTelemetry || null);
-  return { live: online ? live : null, online, effectiveNodeId, redis, telemetry };
+function emitAdminEvent(kind, payload) {
+  try {
+    adminEventBus.emit("vault_event", {
+      kind: String(kind || "update"),
+      ts: new Date().toISOString(),
+      payload: payload || {}
+    });
+  } catch {}
 }
 
 function countNodeWsClients(nodeId, effectiveNodeId) {
@@ -50,16 +58,6 @@ function countNodeWsClients(nodeId, effectiveNodeId) {
     if (s) for (const ws of s) seen.add(ws);
   }
   return seen.size;
-}
-
-function tokenizeAdminCli(str) {
-  const out = [];
-  const re = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(String(str || ""))) !== null) {
-    out.push(m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]);
-  }
-  return out;
 }
 
 const VAULT_COOKIE_NAME = "rr_adm_vlt";
@@ -92,15 +90,19 @@ setInterval(() => {
   for (const [k, v] of vaultFailBuckets.entries()) if (now > v.resetAtMs) vaultFailBuckets.delete(k);
 }, 30000).unref();
 
+// PHASE 2.1: Founder Super Admin eligibility MUST come strictly from explicit server-side env allowlists.
+// A user with role: "admin" (Support Admin) does NOT automatically qualify as Founder Super Admin.
 function getSuperAdminAllowlist() {
   const rawUsers = String(
     process.env.SUPER_ADMIN_USERNAMES ||
-    process.env.SUPPORT_ADMIN_USERNAMES ||
-    process.env.ADMIN_USERNAMES ||
     process.env.FOUNDER_USERNAME ||
     "jack09"
   );
-  const rawEmails = String(process.env.SUPER_ADMIN_EMAILS || process.env.SUPPORT_ADMIN_EMAILS || process.env.ADMIN_EMAILS || "");
+  const rawEmails = String(
+    process.env.SUPER_ADMIN_EMAILS ||
+    process.env.FOUNDER_EMAIL ||
+    ""
+  );
   return {
     usernames: new Set(rawUsers.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
     emails: new Set(rawEmails.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))
@@ -109,7 +111,6 @@ function getSuperAdminAllowlist() {
 
 function isSuperAdminUser(userDoc) {
   if (!userDoc || userDoc.suspended) return false;
-  if (String(userDoc.role || "").toLowerCase() === "admin") return true;
   const { usernames, emails } = getSuperAdminAllowlist();
   const u = String(userDoc.username || "").trim().toLowerCase();
   const e = String(userDoc.email || "").trim().toLowerCase();
@@ -173,7 +174,7 @@ async function getVaultConfig() {
 }
 
 function setVaultCookie(req, res, rawToken, maxAgeSec) {
-  const secure = process.env.COOKIE_SECURE === "true" || req.secure || req.headers["x-forwarded-proto"] === "https";
+  const secure = process.env.NODE_ENV === "production" || process.env.COOKIE_SECURE === "true" || req.secure || req.headers["x-forwarded-proto"] === "https";
   const parts = [
     VAULT_COOKIE_NAME + "=" + encodeURIComponent(rawToken),
     "Path=/api/_sys/v",
@@ -233,9 +234,7 @@ async function revokeVaultCookieForRequest(req, res) {
   try {
     const cookies = parseCookies(req);
     const raw = cookies[VAULT_COOKIE_NAME];
-    if (raw) {
-      await AdminVaultSession.deleteOne({ tokenHash: hmacTokenHash(raw) }).catch(() => {});
-    }
+    if (raw) await AdminVaultSession.deleteOne({ tokenHash: hmacTokenHash(raw) }).catch(() => {});
   } catch {}
   if (res) setVaultCookie(req, res, "", 0);
 }
@@ -265,16 +264,128 @@ function cleanStr(v, max) {
   return String(v ?? "").replace(/[\u0000-\u001F]/g, "").trim().slice(0, max);
 }
 
-function safeCsvCell(v) {
-  let s = String(v ?? "").replace(/\r?\n/g, " ");
-  if (/^[=+\-@]/.test(s)) s = "'" + s;
-  return '"' + s.replace(/"/g, '""') + '"';
+function parsePagination(req, defaultLimit, maxLimit) {
+  const page = Math.max(1, parseInt(String((req.query && req.query.page) || "1"), 10) || 1);
+  const limit = Math.max(5, Math.min(maxLimit || 100, parseInt(String((req.query && req.query.limit) || defaultLimit || 30), 10) || (defaultLimit || 30)));
+  return { page, limit, skip: (page - 1) * limit };
+}
+
+function serializeVaultTicketSummary(t) {
+  const atts = Array.isArray(t.attachments) ? t.attachments : [];
+  const msgs = Array.isArray(t.messages) ? t.messages : [];
+  return {
+    id: String(t._id),
+    ticketCode: t.ticketCode,
+    ownerId: String(t.ownerId),
+    username: t.username,
+    email: t.email || "",
+    category: t.category || "support",
+    priority: t.priority || "normal",
+    status: t.status || "open",
+    subject: t.subject || "",
+    preview: String(t.message || "").slice(0, 140),
+    attachmentCount: atts.length,
+    messageCount: msgs.length,
+    unreadByUser: Boolean(t.unreadByUser),
+    unreadByAdmin: Boolean(t.unreadByAdmin),
+    createdAt: t.createdAt,
+    lastActivityAt: t.lastActivityAt || t.updatedAt || t.createdAt
+  };
+}
+
+function serializeVaultTicketDetail(t) {
+  const atts = Array.isArray(t.attachments) ? t.attachments : [];
+  const msgs = Array.isArray(t.messages) ? t.messages : [];
+  return {
+    id: String(t._id),
+    ticketCode: t.ticketCode,
+    ownerId: String(t.ownerId),
+    username: t.username,
+    email: t.email || "",
+    category: t.category || "support",
+    priority: t.priority || "normal",
+    status: t.status || "open",
+    subject: t.subject || "",
+    message: t.message || "",
+    contactHandle: t.contactHandle || {},
+    context: t.context || {},
+    attachments: atts.map((a) => ({
+      attId: a.attId,
+      filename: a.filename,
+      mimeType: a.mimeType,
+      kind: a.kind || "image",
+      sizeBytes: Number(a.sizeBytes || 0),
+      url: "/api/_sys/v/tickets/" + encodeURIComponent(String(t._id)) + "/attachments/" + encodeURIComponent(String(a.attId))
+    })),
+    messages: msgs.map((m) => ({
+      msgId: m.msgId,
+      senderRole: m.senderRole,
+      senderName: m.senderName,
+      text: m.text,
+      deliveryChannels: Array.isArray(m.deliveryChannels) ? m.deliveryChannels : ["hub"],
+      createdAt: m.createdAt
+    })),
+    unreadByUser: Boolean(t.unreadByUser),
+    unreadByAdmin: Boolean(t.unreadByAdmin),
+    createdAt: t.createdAt,
+    lastActivityAt: t.lastActivityAt || t.updatedAt || t.createdAt
+  };
+}
+
+function serializeWorkflowRunCanonical(g) {
+  return {
+    id: g._id ? String(g._id) : "",
+    workflowRunId: g.workflowRunId || "",
+    githubRunId: g.githubRunId || "",
+    canonicalNodeId: g.canonicalNodeId || "",
+    runnerNodeId: g.runnerNodeId || "",
+    runUrl: g.runUrl || "",
+    repo: g.repo || "",
+    workflow: g.workflow || "",
+    slotId: g.slotId || "a",
+    status: g.status || "unknown",
+    conclusion: g.conclusion || "",
+    lastKeysCount: Number(g.lastKeysCount || 0),
+    errorMessage: g.errorMessage || "",
+    startedAt: g.startedAt || null,
+    endedAt: g.endedAt || null,
+    plannedEndsAt: g.plannedEndsAt || null
+  };
+}
+
+function recordAdminAudit(req, opts) {
+  const o = opts || {};
+  recordAuditLog({
+    ownerId: o.ownerId || (req.user && req.user._id) || null,
+    nodeId: o.nodeId || null,
+    category: o.category || "SYSTEM",
+    action: o.action || "admin_action",
+    level: o.level || (o.success === false ? "error" : "warn"),
+    actor: (req.user && req.user.username) || "founder",
+    ip: o.ip || "",
+    correlationId: req.correlationId || ("adm_" + randomHex(6)),
+    message: String(o.message || o.action || "Admin operation").slice(0, 320),
+    meta: {
+      adminUserId: req.user ? String(req.user._id) : null,
+      targetUserId: o.targetUserId ? String(o.targetUserId) : null,
+      targetNodeId: o.nodeId || null,
+      before: o.before !== undefined ? o.before : null,
+      after: o.after !== undefined ? o.after : null,
+      success: o.success !== false,
+      errorCategory: o.errorCategory || null
+    }
+  });
 }
 
 function attachAdminVaultRoutes(app, deps) {
   const { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION } = deps;
 
-  // 1. STEALTH TRAP: Standard /admin URLs ALWAYS return 404 Not Found (Zero Enumeration!)
+  // Lazy getter to avoid circular require with github-orchestrator
+  function getGithubReconciler() {
+    try { return require("./github-orchestrator").reconcileGithubWorkflowRunsForOwner; } catch { return null; }
+  }
+
+  // 1. STEALTH TRAP: Standard /admin URLs ALWAYS return 404 Not Found (Zero Enumeration)
   const STEALTH_TRAP_PATHS = [
     "/admin", "/admin/*", "/administrator", "/administrator/*",
     "/superadmin", "/superadmin/*", "/wp-admin", "/wp-admin/*",
@@ -292,7 +403,7 @@ function attachAdminVaultRoutes(app, deps) {
     return stealthNotFound(res);
   });
 
-  // Middleware: Strictly requires elevated cryptographic Vault session, else returns STEALTH 404!
+  // Middleware: Strictly requires elevated Founder Vault session + CSRF nonce + mutation rate limit
   async function requireAdminVault(req, res, next) {
     try {
       res.setHeader("Cache-Control", "no-store, private");
@@ -303,6 +414,9 @@ function attachAdminVaultRoutes(app, deps) {
         const providedNonce = String(req.headers["x-admin-nonce"] || "").trim();
         if (!providedNonce || !safeEqual(providedNonce, elevated.vault.csrfNonce)) {
           return res.status(403).json({ ok: false, error: "Invalid admin vault nonce. Refresh vault session." });
+        }
+        if (hitRateLimit("adm_mut:" + String(elevated.user._id), 80, 60 * 1000)) {
+          return res.status(429).json({ ok: false, error: "Admin operation rate limit exceeded. Wait a moment." });
         }
       }
       req.user = elevated.user;
@@ -324,7 +438,7 @@ function attachAdminVaultRoutes(app, deps) {
     res.json({ ok: true, announcement: ann, maintenance: { active: Boolean(ps.maintenanceMode), message: ps.maintenanceMessage || "" } });
   });
 
-  // 3. SECRET KNOCK ENDPOINT (Returns 404 for ANY non-founder user — 100% invisible!)
+  // 3. SECRET KNOCK ENDPOINT (Returns stealth 404 for ANY non-allowlisted user)
   app.post("/api/_sys/v/knock", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store, private");
@@ -352,7 +466,8 @@ function attachAdminVaultRoutes(app, deps) {
       const tgCfg = getBridgeConfig();
       const emSt = getEmailBridgeStatus();
       const otpAvailable = Boolean((tgCfg.serverUrl && tgCfg.secret) || (emSt && emSt.configured));
-      const otpRequired = otpAvailable && (String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true" || Boolean(vCfg.require2fa));
+      const isProd = String(process.env.NODE_ENV || "").toLowerCase() === "production";
+      const otpRequired = isProd || (otpAvailable && (String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true" || Boolean(vCfg.require2fa)));
 
       const challengeId = "ch_" + randomHex(20);
       if (pendingChallenges.size >= 500) {
@@ -416,14 +531,23 @@ function attachAdminVaultRoutes(app, deps) {
         fields: { OTP: otp, User: base.user.username, IP: ip, Expires: "3 minutes" },
         tab: "logs"
       };
-      await Promise.allSettled([sendAdminOpsAlert(payload), sendAdminEmailAlert(payload)]);
-      return res.json({ ok: true, message: "6-digit Vault OTP sent to your configured Founder Telegram / Email." });
+      const [tg, em] = await Promise.allSettled([sendAdminOpsAlert(payload), sendAdminEmailAlert(payload)]);
+      const tgOk = tg.status === "fulfilled" && tg.value && tg.value.ok;
+      const emOk = em.status === "fulfilled" && em.value && em.value.ok;
+      if (!tgOk && !emOk) {
+        return res.status(503).json({ ok: false, error: "OTP delivery failed on both Telegram and Email bridges. Verify bridge configuration." });
+      }
+      return res.json({
+        ok: true,
+        delivery: { telegram: Boolean(tgOk), email: Boolean(emOk) },
+        message: "6-digit Vault OTP sent (" + [tgOk ? "Telegram" : "", emOk ? "Email" : ""].filter(Boolean).join(" + ") + ")."
+      });
     } catch (err) {
       return res.status(500).json({ ok: false, error: "Failed to dispatch OTP: " + err.message });
     }
   });
 
-  // 5. MULTI-FACTOR VAULT UNLOCK
+  // 5. MULTI-FACTOR VAULT UNLOCK (Mandatory MFA in NODE_ENV=production)
   app.post("/api/_sys/v/unlock", async (req, res) => {
     try {
       res.setHeader("Cache-Control", "no-store, private");
@@ -448,14 +572,12 @@ function attachAdminVaultRoutes(app, deps) {
         return res.status(400).json({ ok: false, error: "Verification challenge expired. Trigger secret knock again." });
       }
 
-      // Layer 1: Account password verification
       const passOk = await verifyPasswordAsync(accountPassword, base.user.passwordSalt, base.user.passwordHash);
       if (!passOk) {
         recordVaultFailure(bfKey, base.user.username, ip, "Invalid account password");
         return res.status(401).json({ ok: false, error: "Account password verification failed." });
       }
 
-      // Layer 2: Master Vault Passphrase verification or First-Time Setup
       const envSecret = String(process.env.ADMIN_VAULT_SECRET || "").trim();
       const vCfg = await getVaultConfig();
       const hasDbPass = Boolean(vCfg.passphraseHash && vCfg.passphraseSalt);
@@ -478,11 +600,15 @@ function attachAdminVaultRoutes(app, deps) {
         return res.status(401).json({ ok: false, error: "Master Vault Passphrase verification failed." });
       }
 
-      // Layer 3: 2FA OTP verification (if required or requested)
       const tgCfg = getBridgeConfig();
       const emSt = getEmailBridgeStatus();
       const otpAvailable = Boolean((tgCfg.serverUrl && tgCfg.secret) || (emSt && emSt.configured));
-      const otpRequired = otpAvailable && (String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true" || Boolean(vCfg.require2fa));
+      const isProd = String(process.env.NODE_ENV || "").toLowerCase() === "production";
+      const otpRequired = isProd || (otpAvailable && (String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true" || Boolean(vCfg.require2fa)));
+
+      if (isProd && !otpAvailable) {
+        return res.status(503).json({ ok: false, error: "Production Vault unlock requires an active Telegram or Email 2FA bridge." });
+      }
       if (otpRequired || ch.otpRequested) {
         if (!ch.otpHash || Date.now() > ch.otpExpiresAtMs) {
           return res.status(401).json({ ok: false, error: "2FA OTP required or expired. Request a fresh 6-digit OTP." });
@@ -527,7 +653,7 @@ function attachAdminVaultRoutes(app, deps) {
         code: "SECURITY_ADMIN_VAULT_OPEN", severity: "info",
         title: "Super Admin Vault Unlocked", actor: base.user.username,
         message: "Verified founder unlocked the Super Admin Command Center.",
-        fields: { User: base.user.username, IP: ip, Expires: "30m sliding" }
+        fields: { User: base.user.username, IP: ip, Expires: "30m sliding / 2h max" }
       }).catch(() => {});
 
       return res.json({
@@ -536,26 +662,39 @@ function attachAdminVaultRoutes(app, deps) {
         expiresAt: expiresAt.toISOString(),
         ttlSec: Math.floor(VAULT_TTL_MS / 1000)
       });
-    } catch (err) {
+    } catch {
       return res.status(500).json({ ok: false, error: "Vault verification error" });
     }
   });
 
-  // 6. LOCK / PANIC LOCK VAULT
+  // 6. LOCK, INDIVIDUAL VAULT SESSION REVOKE & PANIC LOCK
   app.post("/api/_sys/v/lock", requireAdminVault, async (req, res) => {
     await revokeVaultCookieForRequest(req, res);
-    recordAuditLog({ ownerId: req.user._id, category: "AUTH", action: "admin_vault_locked", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Admin Vault locked manually" });
+    recordAdminAudit(req, { category: "AUTH", action: "admin_vault_locked", level: "info", ip: extractClientIp(req), message: "Admin Vault locked manually" });
     res.json({ ok: true, locked: true });
+  });
+
+  app.post("/api/_sys/v/vault-sessions/:sessionId/revoke", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.sessionId)) return res.status(400).json({ ok: false, error: "Invalid vault session ID" });
+      if (String(req.params.sessionId) === String(req.adminVault._id)) {
+        return res.status(400).json({ ok: false, error: "Use Lock Vault to close your current elevated session." });
+      }
+      const del = await AdminVaultSession.deleteOne({ _id: req.params.sessionId });
+      recordAdminAudit(req, { category: "SESSION", action: "admin_vault_session_revoked", ip: extractClientIp(req), message: "Revoked elevated Vault session " + req.params.sessionId });
+      emitAdminEvent("vault_session_update", { revoked: req.params.sessionId });
+      res.json({ ok: true, revoked: del.deletedCount || 0, message: "Elevated Vault session revoked." });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   app.post("/api/_sys/v/panic-lock", requireAdminVault, async (req, res) => {
     const del = await AdminVaultSession.deleteMany({});
     setVaultCookie(req, res, "", 0);
-    recordAuditLog({ ownerId: req.user._id, category: "AUTH", action: "admin_vault_panic_lock", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Panic Lock cleared " + (del.deletedCount || 0) + " admin vault sessions" });
+    recordAdminAudit(req, { category: "AUTH", action: "admin_vault_panic_lock", ip: extractClientIp(req), message: "Panic Lock cleared " + (del.deletedCount || 0) + " admin vault sessions" });
     res.json({ ok: true, cleared: del.deletedCount || 0 });
   });
 
-  // 7. AUTHENTICATED DYNAMIC ADMIN UI DELIVERY (Never in public/ — 404 if unverified!)
+  // 7. AUTHENTICATED DYNAMIC ADMIN UI DELIVERY & LIVE SSE STREAM (Phase 4)
   app.get("/api/_sys/v/ui.css", requireAdminVault, (_req, res) => {
     const fp = path.join(ADMIN_ASSETS_DIR, "vault-ui.css");
     if (!fs.existsSync(fp)) return stealthNotFound(res);
@@ -572,9 +711,32 @@ function attachAdminVaultRoutes(app, deps) {
     return res.send(fs.readFileSync(fp, "utf8"));
   });
 
-  // ==========================================================================
-  // 8. MODULE 1: EXECUTIVE OVERVIEW & LIVE PLATFORM PULSE
-  // ==========================================================================
+  app.get("/api/_sys/v/stream", requireAdminVault, (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-store, private");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    if (typeof res.flushHeaders === "function") res.flushHeaders();
+
+    const writeEv = (name, data) => {
+      try { res.write("event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n"); } catch {}
+    };
+    writeEv("hello", { serverTime: new Date().toISOString(), vaultExpiresAt: req.adminVaultExpiresAt.toISOString() });
+
+    const onEv = (ev) => writeEv("vault_event", ev);
+    adminEventBus.on("vault_event", onEv);
+    const hb = setInterval(() => {
+      try { res.write(": ping " + Date.now() + "\n\n"); } catch {}
+    }, 25000);
+    if (hb.unref) hb.unref();
+
+    req.on("close", () => {
+      clearInterval(hb);
+      adminEventBus.removeListener("vault_event", onEv);
+    });
+  });
+
+  // 8. MODULE 1: EXECUTIVE OVERVIEW
   app.get("/api/_sys/v/overview", requireAdminVault, async (req, res) => {
     try {
       const now = new Date();
@@ -594,7 +756,7 @@ function attachAdminVaultRoutes(app, deps) {
         User.countDocuments({ emailVerified: true }),
         User.countDocuments({ createdAt: { $gte: h24 } }),
         User.countDocuments({ createdAt: { $gte: d7 } }),
-        Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId ownerId runtimeType maintenance").lean(),
+        Node.find({ revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId ownerId runtimeType maintenance lastSeenAt lastRedisSummary configSnapshot").lean(),
         Session.countDocuments({ status: { $ne: "revoked" }, expiresAt: { $gt: now } }),
         ApiToken.countDocuments({ revoked: false }),
         ApiToken.countDocuments({ revoked: false, paused: true }),
@@ -614,7 +776,8 @@ function attachAdminVaultRoutes(app, deps) {
       ]);
 
       const byRuntime = { termux: 0, pc: 0, render: 0, github: 0 };
-      let onlineNodesCount = 0;
+      let connectedNodesCount = 0;
+      let staleNodesCount = 0;
       let maintNodes = 0;
       for (const n of allNodes) {
         const rt = String(n.runtimeType || "termux").toLowerCase();
@@ -623,7 +786,9 @@ function attachAdminVaultRoutes(app, deps) {
         else if (rt === "pc" || rt === "desktop") byRuntime.pc++;
         else byRuntime.termux++;
         if (n.maintenance) maintNodes++;
-        if (resolveLiveNodeRecord(n).online) onlineNodesCount++;
+        const st = resolveNodeStatus(n, n.ownerId);
+        if (st.runtimeConnectionState.state === "connected") connectedNodesCount++;
+        else if (st.runtimeConnectionState.state === "stale") staleNodesCount++;
       }
 
       let totalWsClients = 0;
@@ -648,10 +813,11 @@ function attachAdminVaultRoutes(app, deps) {
 
       res.json({
         ok: true,
+        observedAt: new Date().toISOString(),
         vault: { expiresAt: req.adminVaultExpiresAt.toISOString(), ttlSec: Math.max(0, Math.floor((req.adminVaultExpiresAt.getTime() - Date.now()) / 1000)), activeVaultSessions: vaultSessions },
         kpis: {
           users: { total: totalUsers, admins: adminUsers, suspended: suspendedUsers, verified: verifiedUsers, new24h: newUsers24h, new7d: newUsers7d },
-          nodes: { total: allNodes.length, online: onlineNodesCount, rawLiveUplinks: activeNodes.size, maintenance: maintNodes, byRuntime },
+          nodes: { total: allNodes.length, online: connectedNodesCount, stale: staleNodesCount, rawLiveUplinks: activeNodes.size, maintenance: maintNodes, byRuntime },
           sessions: { browserActive: activeSessions, wsClientsLive: totalWsClients },
           tokens: { total: totalTokens, paused: pausedTokens },
           support: { open: openTickets, urgent: urgentTickets },
@@ -676,6 +842,7 @@ function attachAdminVaultRoutes(app, deps) {
           signupsDisabled: Boolean(ps.signupsDisabled),
           announcementActive: Boolean(ps.announcement && ps.announcement.active)
         },
+        guard: getPlatformGuardStatus(),
         dbStats,
         envHealth: {
           MONGODB_URI: Boolean(process.env.MONGODB_URI),
@@ -692,13 +859,12 @@ function attachAdminVaultRoutes(app, deps) {
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 9. MODULE 2: USER & ACCOUNT MANAGEMENT
-  // ==========================================================================
+  // 9. MODULE 2: USERS & 10-TAB PER-USER DIAGNOSTIC WORKSPACE (Phase 6)
   app.get("/api/_sys/v/users", requireAdminVault, async (req, res) => {
     try {
       const q = cleanStr(req.query.q || "", 80).toLowerCase();
       const filter = cleanStr(req.query.filter || "all", 24);
+      const { page, limit, skip } = parsePagination(req, 30, 100);
       const query = {};
       if (q) {
         const escRe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -708,9 +874,12 @@ function attachAdminVaultRoutes(app, deps) {
       else if (filter === "suspended") query.suspended = true;
       else if (filter === "verified") query.emailVerified = true;
 
-      const users = await User.find(query)
-        .select("username email role emailVerified suspended suspendedReason suspendedAt loginCount lastLoginAt lastLoginIp githubAuth.connected githubAuth.username createdAt")
-        .sort({ createdAt: -1 }).limit(150).lean();
+      const [total, users] = await Promise.all([
+        User.countDocuments(query),
+        User.find(query)
+          .select("username email role emailVerified suspended suspendedReason suspendedAt loginCount lastLoginAt lastLoginIp githubAuth.connected githubAuth.username createdAt")
+          .sort({ createdAt: -1 }).skip(skip).limit(limit).lean()
+      ]);
 
       const ids = users.map((u) => u._id);
       const [nodeAgg, tokAgg, sessAgg] = await Promise.all([
@@ -724,6 +893,7 @@ function attachAdminVaultRoutes(app, deps) {
 
       res.json({
         ok: true,
+        pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
         users: users.map((u) => {
           const id = String(u._id);
           return {
@@ -746,61 +916,220 @@ function attachAdminVaultRoutes(app, deps) {
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
+  async function buildUserDiagnosticsPayload(userId) {
+    const user = await User.findById(userId)
+      .select("-passwordHash -passwordSalt -passwordReset -emailVerification -cloudBootstrapKeyHash -githubIntegration.tokenEnc -githubIntegration.bridgeMongoUriEnc -userStorage.mongoUriEnc -integrations.telegram.botTokenEnc -integrations.webhook.urlEnc")
+      .lean();
+    if (!user) return null;
+
+    const uid = String(user._id);
+    const [nodes, tokens, sessions, audits, recentErrors, allAlerts, tickets, ghRuns, snapAgg, latestSnap] = await Promise.all([
+      Node.find({ ownerId: user._id, revoked: false, isEphemeralSlot: { $ne: true } })
+        .select("nodeId ownerId nodeName runtimeType status maintenance agentVersion lastSeenAt lastDisconnectedAt lastDisconnectReason lastRedisSummary configSnapshot")
+        .lean(),
+      ApiToken.find({ ownerId: user._id, revoked: false })
+        .select("tokenPrefix name nodeId role allowedDbs keyPrefix usageCount paused rateLimitPerMin createdAt")
+        .sort({ createdAt: -1 }).lean(),
+      Session.find({ userId: user._id, status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } })
+        .select("ip userAgent createdAt lastActiveAt expiresAt")
+        .sort({ lastActiveAt: -1 }).lean(),
+      AuditLog.find({ ownerId: user._id }).sort({ timestamp: -1 }).limit(30).lean(),
+      ErrorLog.find({ ownerId: user._id }).select("-stack").sort({ timestamp: -1 }).limit(25).lean(),
+      Alert.find({ ownerId: user._id }).sort({ createdAt: -1 }).limit(30).lean(),
+      SupportTicket.find({ ownerId: user._id }).select("-attachments.data").sort({ lastActivityAt: -1 }).limit(25).lean(),
+      GithubWorkflowRun.find({ ownerId: user._id }).sort({ startedAt: -1 }).limit(20).lean(),
+      NodeSnapshot.aggregate([{ $match: { ownerId: user._id } }, { $group: { _id: null, count: { $sum: 1 }, totalBytes: { $sum: "$byteSize" }, totalKeys: { $sum: "$keyCount" } } }]),
+      NodeSnapshot.findOne({ ownerId: user._id }).select("logicalNodeId byteSize keyCount createdAt updatedAt").sort({ updatedAt: -1 }).lean()
+    ]);
+
+    const latestRunByCanonical = new Map();
+    for (const r of ghRuns) {
+      if (r.canonicalNodeId && !latestRunByCanonical.has(r.canonicalNodeId)) latestRunByCanonical.set(r.canonicalNodeId, r);
+    }
+
+    const resolvedNodes = nodes.map((n) => {
+      const latestRun = latestRunByCanonical.get(n.nodeId) || (n.runtimeType === "github" ? (ghRuns[0] || null) : null);
+      const st = resolveNodeStatus(n, user._id, { latestWorkflowRun: latestRun });
+      return {
+        nodeId: n.nodeId,
+        nodeName: n.nodeName,
+        runtimeType: n.runtimeType || "termux",
+        maintenance: Boolean(n.maintenance),
+        online: st.runtimeConnectionState.state === "connected",
+        wsClients: countNodeWsClients(n.nodeId, st.effectiveNodeId),
+        status: st,
+        totalKeys: st.redisHealth.totalKeys,
+        usedMemBytes: st.redisHealth.usedMemoryBytes,
+        maxMemory: st.redisHealth.maxMemoryHuman || "--",
+        policy: st.redisHealth.maxMemoryPolicy || "--",
+        lastSeenAt: st.heartbeatAt
+      };
+    });
+
+    const wsClients = [];
+    for (const [nid, set] of clientSocketsByNodeId.entries()) {
+      for (const ws of set) {
+        const m = ws && ws.tokenMeta;
+        if (!m || String(m.ownerId) !== uid) continue;
+        wsClients.push({
+          connId: m.connId || "",
+          nodeId: nid,
+          ownerId: uid,
+          appName: m.app || "sdk",
+          tokenName: (m.principal && m.principal.name) || m.name || "token",
+          tokenPrefix: (m.principal && m.principal.tokenPrefix) || "",
+          role: (m.principal && m.principal.role) || m.role || "readwrite",
+          db: Number(m.db || 0),
+          ip: m.ip || "",
+          reqCount: Number(m.reqCount || 0),
+          errorCount: Number(m.errorCount || 0),
+          lastCmd: m.lastCmd || "",
+          lastWsPingMs: m.lastWsPingMs ?? null,
+          connectedAt: m.connectedAt || null
+        });
+      }
+    }
+
+    const gh = user.githubIntegration || {};
+    const ghSync = getGithubSyncStatus(uid);
+    const integ = user.integrations || {};
+    const storageInfo = user.userStorage || {};
+    const snapSummary = (snapAgg && snapAgg[0]) || { count: 0, totalBytes: 0, totalKeys: 0 };
+
+    return {
+      observedAt: new Date().toISOString(),
+      user: {
+        id: uid,
+        username: user.username,
+        email: user.email,
+        role: user.role || "user",
+        isFounder: isSuperAdminUser(user),
+        emailVerified: Boolean(user.emailVerified),
+        suspended: Boolean(user.suspended),
+        suspendedReason: user.suspendedReason || "",
+        loginCount: Number(user.loginCount || 0),
+        lastLoginAt: user.lastLoginAt || null,
+        lastLoginIp: user.lastLoginIp || "",
+        createdAt: user.createdAt,
+        integrationsSummary: {
+          githubAuth: Boolean(user.githubAuth && user.githubAuth.connected),
+          githubRunner: Boolean(gh.connected),
+          telegram: Boolean(integ.telegram && integ.telegram.connected),
+          emailAlerts: Boolean(integ.email && integ.email.enabled),
+          webhook: Boolean(integ.webhook && integ.webhook.connected),
+          byoMongo: Boolean(storageInfo.enabled && storageInfo.mongoHint)
+        }
+      },
+      nodes: resolvedNodes,
+      wsClients,
+      tokens: tokens.map((t) => ({
+        id: String(t._id), tokenPrefix: t.tokenPrefix, name: t.name, nodeId: t.nodeId,
+        role: t.role, allowedDbs: t.allowedDbs || [0], keyPrefix: t.keyPrefix || "",
+        usageCount: Number(t.usageCount || 0), paused: Boolean(t.paused), createdAt: t.createdAt
+      })),
+      sessions: sessions.map((s) => ({
+        id: String(s._id), ip: s.ip || "unknown", ua: s.userAgent || "Browser",
+        createdAt: s.createdAt, lastActiveAt: s.lastActiveAt, expiresAt: s.expiresAt
+      })),
+      github: {
+        connected: Boolean(gh.connected),
+        username: gh.username || "",
+        repoOwner: gh.repoOwner || "",
+        repoName: gh.repoName || "",
+        activeSlot: gh.activeSlot || "a",
+        paused: Boolean(gh.paused),
+        rotationCount: Number(gh.rotationCount || 0),
+        lastLaunchedAt: gh.lastLaunchedAt || null,
+        sync: ghSync,
+        runs: ghRuns.map(serializeWorkflowRunCanonical)
+      },
+      storage: {
+        byoMongo: {
+          connected: Boolean(storageInfo.enabled && storageInfo.mongoHint),
+          hint: storageInfo.mongoHint || "",
+          verifiedAt: storageInfo.verifiedAt || null,
+          useForSnapshots: storageInfo.useForSnapshots !== false,
+          useForBridge: storageInfo.useForBridge !== false
+        },
+        snapshots: {
+          count: snapSummary.count || 0,
+          totalBytes: snapSummary.totalBytes || 0,
+          totalKeys: snapSummary.totalKeys || 0,
+          latest: latestSnap ? { nodeId: latestSnap.logicalNodeId, byteSize: latestSnap.byteSize, keyCount: latestSnap.keyCount, updatedAt: latestSnap.updatedAt } : null
+        }
+      },
+      openAlerts: allAlerts.filter((a) => a.status !== "resolved").map((al) => ({ id: String(al._id), nodeId: al.nodeId, code: al.code, severity: al.severity, title: al.title || al.code, message: al.message, status: al.status || "open", createdAt: al.createdAt })),
+      resolvedAlerts: allAlerts.filter((a) => a.status === "resolved").slice(0, 15).map((al) => ({ id: String(al._id), nodeId: al.nodeId, code: al.code, severity: al.severity, title: al.title || al.code, message: al.message, status: "resolved", resolvedAt: al.resolvedAt, createdAt: al.createdAt })),
+      recentErrors: recentErrors.map((e) => ({ id: String(e._id), nodeId: e.nodeId || "", code: e.code, statusCode: e.statusCode, source: e.source, path: e.path, method: e.method, message: e.message, timestamp: e.timestamp })),
+      tickets: tickets.map(serializeVaultTicketSummary),
+      audits: audits.map((a) => ({ category: a.category, action: a.action, level: a.level, ip: a.ip, nodeId: a.nodeId, message: a.message, timestamp: a.timestamp }))
+    };
+  }
+
   app.get("/api/_sys/v/users/:userId", requireAdminVault, async (req, res) => {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
-      const user = await User.findById(req.params.userId).select("-passwordHash -passwordSalt -githubIntegration.tokenEnc -githubIntegration.bridgeMongoUriEnc").lean();
-      if (!user) return res.status(404).json({ ok: false, error: "User not found" });
-      const [nodes, tokens, sessions, audits, recentErrors, openAlerts, tickets] = await Promise.all([
-        Node.find({ ownerId: user._id, revoked: false, isEphemeralSlot: { $ne: true } }).select("nodeId ownerId nodeName runtimeType status maintenance lastSeenAt lastRedisSummary configSnapshot").lean(),
-        ApiToken.find({ ownerId: user._id, revoked: false }).select("tokenPrefix name nodeId role allowedDbs usageCount paused createdAt").lean(),
-        Session.find({ userId: user._id, status: { $ne: "revoked" }, expiresAt: { $gt: new Date() } }).select("ip userAgent createdAt lastActiveAt expiresAt").sort({ createdAt: -1 }).lean(),
-        AuditLog.find({ ownerId: user._id }).sort({ timestamp: -1 }).limit(25).lean(),
-        ErrorLog.find({ ownerId: user._id }).sort({ timestamp: -1 }).limit(15).lean(),
-        Alert.find({ ownerId: user._id, status: { $ne: "resolved" } }).sort({ createdAt: -1 }).limit(20).lean(),
-        SupportTicket.find({ ownerId: user._id }).select("ticketCode subject category status priority createdAt").sort({ updatedAt: -1 }).limit(10).lean()
-      ]);
-      res.json({
-        ok: true,
-        user: { id: String(user._id), username: user.username, email: user.email, role: user.role, emailVerified: Boolean(user.emailVerified), suspended: Boolean(user.suspended), suspendedReason: user.suspendedReason || "", loginCount: user.loginCount || 0, lastLoginAt: user.lastLoginAt, lastLoginIp: user.lastLoginIp || "", createdAt: user.createdAt },
-        nodes: nodes.map((n) => {
-          const st = resolveLiveNodeRecord(n);
-          return {
-            nodeId: n.nodeId, nodeName: n.nodeName, runtimeType: n.runtimeType || "termux",
-            online: st.online, effectiveNodeId: st.effectiveNodeId, maintenance: Boolean(n.maintenance),
-            wsClients: countNodeWsClients(n.nodeId, st.effectiveNodeId),
-            totalKeys: Number((st.redis && st.redis.totalKeys) || 0),
-            usedMemBytes: Number((st.redis && st.redis.usedMemoryBytes) || 0),
-            maxMemory: (st.redis && st.redis.maxMemoryHuman) || (n.configSnapshot && n.configSnapshot.maxmemory) || "--",
-            policy: (st.redis && st.redis.maxMemoryPolicy) || (n.configSnapshot && n.configSnapshot.policy) || "--",
-            lastSeenAt: n.lastSeenAt
-          };
-        }),
-        wsClients: (() => {
-          const list = [];
-          const uid = String(user._id);
-          for (const [nid, set] of clientSocketsByNodeId.entries()) {
-            for (const ws of set) {
-              const m = ws && ws.tokenMeta;
-              if (!m || String(m.ownerId) !== uid) continue;
-              list.push({
-                connId: m.connId || "", nodeId: nid, ownerId: uid,
-                appName: m.app || "sdk", tokenName: (m.principal && m.principal.name) || m.name || "token",
-                role: (m.principal && m.principal.role) || m.role || "readwrite", db: m.db || 0,
-                ip: m.ip || "", reqCount: m.reqCount || 0, errorCount: m.errorCount || 0,
-                lastCmd: m.lastCmd || "", lastWsPingMs: m.lastWsPingMs, connectedAt: m.connectedAt || null
-              });
-            }
-          }
-          return list;
-        })(),
-        tokens, sessions: sessions.map((s) => ({ id: String(s._id), ip: s.ip, ua: s.userAgent, createdAt: s.createdAt, lastActiveAt: s.lastActiveAt })),
-        byoMongo: { connected: Boolean(user.userStorage && user.userStorage.enabled && user.userStorage.mongoUriEnc), hint: (user.userStorage && user.userStorage.mongoHint) || "" },
-        recentErrors: recentErrors.map((e) => ({ code: e.code, statusCode: e.statusCode, source: e.source, path: e.path, message: e.message, timestamp: e.timestamp })),
-        openAlerts: openAlerts.map((al) => ({ id: String(al._id), nodeId: al.nodeId, code: al.code, severity: al.severity, title: al.title || al.code, message: al.message, status: al.status || "open", createdAt: al.createdAt })),
-        tickets,
-        audits: audits.map((a) => ({ category: a.category, action: a.action, level: a.level, ip: a.ip, message: a.message, timestamp: a.timestamp }))
-      });
+      const payload = await buildUserDiagnosticsPayload(req.params.userId);
+      if (!payload) return res.status(404).json({ ok: false, error: "User not found" });
+      res.json(Object.assign({ ok: true }, payload));
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // Tab J: Read-Only Redacted Diagnostic Report Export (zero secrets, tokens, passwords, OTPs, URIs)
+  app.get("/api/_sys/v/users/:userId/diagnostic-report", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
+      const payload = await buildUserDiagnosticsPayload(req.params.userId);
+      if (!payload) return res.status(404).json({ ok: false, error: "User not found" });
+
+      const report = {
+        reportType: "redrelay_redacted_support_diagnostic",
+        generatedAt: new Date().toISOString(),
+        generatedBy: req.user.username,
+        accountRef: {
+          userId: payload.user.id,
+          username: payload.user.username,
+          role: payload.user.role,
+          emailVerified: payload.user.emailVerified,
+          suspended: payload.user.suspended,
+          integrationsSummary: payload.user.integrationsSummary
+        },
+        nodes: payload.nodes.map((n) => ({
+          nodeId: n.nodeId,
+          nodeName: n.nodeName,
+          runtimeType: n.runtimeType,
+          maintenance: n.maintenance,
+          wsClients: n.wsClients,
+          runtimeConnectionState: n.status.runtimeConnectionState,
+          githubWorkflowState: n.status.githubWorkflowState,
+          redisHealth: n.status.redisHealth,
+          statusSource: n.status.statusSource,
+          isStale: n.status.isStale
+        })),
+        sdkConnectionsSummary: {
+          totalLive: payload.wsClients.length,
+          apps: payload.wsClients.map((c) => ({ appName: c.appName, nodeId: c.nodeId, db: c.db, role: c.role, reqCount: c.reqCount, errorCount: c.errorCount, lastCmd: c.lastCmd }))
+        },
+        githubReconciliation: {
+          connected: payload.github.connected,
+          repo: payload.github.repoOwner && payload.github.repoName ? (payload.github.repoOwner + "/" + payload.github.repoName) : "",
+          sync: payload.github.sync,
+          recentRuns: payload.github.runs.slice(0, 8)
+        },
+        storageSummary: {
+          byoConnected: payload.storage.byoMongo.connected,
+          byoHint: payload.storage.byoMongo.hint,
+          snapshots: payload.storage.snapshots
+        },
+        recentAlerts: payload.openAlerts.slice(0, 12),
+        recentErrors: payload.recentErrors.slice(0, 12),
+        ticketRefs: payload.tickets.slice(0, 10).map((t) => ({ ticketCode: t.ticketCode, status: t.status, priority: t.priority, subject: t.subject }))
+      };
+
+      const safeUser = String(payload.user.username || "user").replace(/[^a-z0-9_-]/gi, "_");
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Disposition", 'attachment; filename="redrelay-diagnostic-' + safeUser + "-" + Date.now() + '.json"');
+      res.send(JSON.stringify(report, null, 2));
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
@@ -812,10 +1141,12 @@ function attachAdminVaultRoutes(app, deps) {
       const action = cleanStr((req.body && req.body.action) || "", 40);
       const ip = extractClientIp(req);
       const isSelf = String(target._id) === String(req.user._id);
+      const isTargetFounder = isSuperAdminUser(target);
 
       if (action === "suspend") {
-        if (isSelf) return res.status(400).json({ ok: false, error: "Cannot suspend your own founder account." });
+        if (isSelf || isTargetFounder) return res.status(403).json({ ok: false, error: "Founder accounts cannot be suspended." });
         const reason = cleanStr((req.body && req.body.reason) || "Suspended by administrator", 200);
+        const before = { suspended: Boolean(target.suspended) };
         target.suspended = true; target.suspendedReason = reason; target.suspendedAt = new Date();
         await target.save();
         await Session.deleteMany({ userId: target._id });
@@ -826,33 +1157,41 @@ function attachAdminVaultRoutes(app, deps) {
           disconnectNode(n.nodeId, 4003, "Account suspended");
         }
         invalidateAuthCache();
-        recordAuditLog({ ownerId: target._id, category: "AUTH", action: "admin_suspend_user", level: "warn", actor: req.user.username, ip, message: "Suspended @" + target.username + ": " + reason });
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "AUTH", action: "admin_suspend_user", ip, before, after: { suspended: true, reason }, message: "Suspended @" + target.username + ": " + reason });
+        emitAdminEvent("user_update", { userId: String(target._id), action: "suspend" });
         return res.json({ ok: true, message: "User @" + target.username + " suspended & all live sessions killed." });
       }
       if (action === "unsuspend") {
+        const before = { suspended: Boolean(target.suspended) };
         target.suspended = false; target.suspendedReason = ""; target.suspendedAt = null;
         await target.save();
-        recordAuditLog({ ownerId: target._id, category: "AUTH", action: "admin_unsuspend_user", level: "info", actor: req.user.username, ip, message: "Unsuspended @" + target.username });
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "AUTH", action: "admin_unsuspend_user", level: "info", ip, before, after: { suspended: false }, message: "Unsuspended @" + target.username });
+        emitAdminEvent("user_update", { userId: String(target._id), action: "unsuspend" });
         return res.json({ ok: true, message: "User @" + target.username + " unsuspended." });
       }
       if (action === "set_role") {
         const nextRole = cleanStr((req.body && req.body.role) || "", 16);
         if (!["user", "admin"].includes(nextRole)) return res.status(400).json({ ok: false, error: "Role must be user or admin" });
-        if (isSelf && nextRole !== "admin") return res.status(400).json({ ok: false, error: "Cannot demote yourself." });
+        if ((isSelf || isTargetFounder) && nextRole !== "admin") return res.status(403).json({ ok: false, error: "Founder account cannot be demoted." });
+        const before = { role: target.role };
         target.role = nextRole; await target.save();
-        recordAuditLog({ ownerId: target._id, category: "AUTH", action: "admin_set_role", level: "warn", actor: req.user.username, ip, message: "Changed @" + target.username + " role to " + nextRole });
-        return res.json({ ok: true, role: nextRole, message: "Role updated to " + nextRole });
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "AUTH", action: "admin_set_role", ip, before, after: { role: nextRole }, message: "Changed @" + target.username + " support role to " + nextRole + " (does not grant Founder Vault access)" });
+        emitAdminEvent("user_update", { userId: String(target._id), action: "set_role" });
+        return res.json({ ok: true, role: nextRole, message: "Support role updated to " + nextRole + " (Founder Vault remains allowlist-only)." });
       }
       if (action === "toggle_verified") {
+        const before = { emailVerified: Boolean(target.emailVerified) };
         target.emailVerified = !Boolean(target.emailVerified);
         target.emailVerifiedAt = target.emailVerified ? new Date() : null;
         await target.save();
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "AUTH", action: "admin_toggle_verified", level: "info", ip, before, after: { emailVerified: target.emailVerified }, message: "Set emailVerified=" + target.emailVerified + " for @" + target.username });
         return res.json({ ok: true, emailVerified: target.emailVerified, message: "Email verified set to " + target.emailVerified });
       }
       if (action === "force_logout") {
         const del = await Session.deleteMany({ userId: target._id });
         await AdminVaultSession.deleteMany({ userId: target._id });
-        recordAuditLog({ ownerId: target._id, category: "SESSION", action: "admin_force_logout", level: "warn", actor: req.user.username, ip, message: "Revoked " + (del.deletedCount || 0) + " sessions for @" + target.username });
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "SESSION", action: "admin_force_logout", ip, after: { revokedSessions: del.deletedCount || 0 }, message: "Revoked " + (del.deletedCount || 0) + " sessions for @" + target.username });
+        emitAdminEvent("session_update", { userId: String(target._id) });
         return res.json({ ok: true, revoked: del.deletedCount || 0, message: "Revoked " + (del.deletedCount || 0) + " active session(s)." });
       }
       if (action === "reset_password") {
@@ -861,11 +1200,12 @@ function attachAdminVaultRoutes(app, deps) {
         target.passwordSalt = salt; target.passwordHash = hash; target.passwordUpdatedAt = new Date();
         await target.save();
         await Session.deleteMany({ userId: target._id });
-        recordAuditLog({ ownerId: target._id, category: "PASSWORD", action: "admin_reset_password", level: "warn", actor: req.user.username, ip, message: "Temporary password reset issued for @" + target.username });
+        await AdminVaultSession.deleteMany({ userId: target._id });
+        recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "PASSWORD", action: "admin_reset_password", ip, message: "Temporary password issued & sessions revoked for @" + target.username });
         return res.json({ ok: true, tempPassword: tempPass, message: "Temporary password generated (shown once) & old sessions revoked." });
       }
       if (action === "delete_user") {
-        if (isSelf) return res.status(400).json({ ok: false, error: "Cannot delete your own account." });
+        if (isSelf || isTargetFounder) return res.status(403).json({ ok: false, error: "Founder accounts cannot be deleted." });
         const confirmUsername = cleanStr((req.body && req.body.confirmUsername) || "", 60).toLowerCase();
         if (confirmUsername !== target.username) return res.status(400).json({ ok: false, error: "Type exact username to confirm cascade delete." });
         const uNodes = await Node.find({ ownerId: target._id }).select("nodeId").lean();
@@ -882,46 +1222,56 @@ function attachAdminVaultRoutes(app, deps) {
           User.deleteOne({ _id: target._id })
         ]);
         invalidateAuthCache();
-        recordAuditLog({ ownerId: req.user._id, category: "AUTH", action: "admin_delete_user", level: "warn", actor: req.user.username, ip, message: "Cascade deleted user @" + target.username });
+        recordAdminAudit(req, { ownerId: req.user._id, targetUserId: target._id, category: "AUTH", action: "admin_delete_user", ip, message: "Cascade deleted user @" + target.username });
+        emitAdminEvent("user_update", { userId: String(target._id), action: "delete" });
         return res.json({ ok: true, deleted: true, message: "User @" + target.username + " & all linked data permanently removed." });
       }
       return res.status(400).json({ ok: false, error: "Unknown user action" });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 10. MODULE 3: GLOBAL FLEET & LIVE NODES CONTROL
-  // ==========================================================================
+  // 10. MODULE 3: GLOBAL FLEET & SAFE NODE REPAIR WORKBENCH (Phases 3 & 7)
   app.get("/api/_sys/v/nodes", requireAdminVault, async (req, res) => {
     try {
       const q = { revoked: false, isEphemeralSlot: { $ne: true } };
       if (req.query.userId && mongoose.Types.ObjectId.isValid(String(req.query.userId))) q.ownerId = req.query.userId;
       const nodes = await Node.find(q).sort({ updatedAt: -1 }).limit(200).lean();
       const ownerIds = Array.from(new Set(nodes.map((n) => String(n.ownerId))));
-      const owners = await User.find({ _id: { $in: ownerIds } }).select("username email").lean();
+      const ghNodeIds = nodes.filter((n) => n.runtimeType === "github").map((n) => n.nodeId);
+
+      const [owners, recentGhRuns] = await Promise.all([
+        User.find({ _id: { $in: ownerIds } }).select("username email").lean(),
+        ghNodeIds.length
+          ? GithubWorkflowRun.find({ canonicalNodeId: { $in: ghNodeIds } }).sort({ startedAt: -1 }).limit(60).lean()
+          : Promise.resolve([])
+      ]);
       const ownerMap = new Map(owners.map((o) => [String(o._id), o.username]));
+      const latestRunMap = new Map();
+      for (const r of recentGhRuns) {
+        if (!latestRunMap.has(r.canonicalNodeId)) latestRunMap.set(r.canonicalNodeId, r);
+      }
 
       res.json({
         ok: true,
+        observedAt: new Date().toISOString(),
         nodes: nodes.map((n) => {
-          const st = resolveLiveNodeRecord(n);
-          const wsClients = countNodeWsClients(n.nodeId, st.effectiveNodeId);
-          const route = getNodeFailoverRoute(n.nodeId);
-          const lat = getLatencyStats ? getLatencyStats(st.effectiveNodeId || n.nodeId) : null;
+          const st = resolveNodeStatus(n, n.ownerId, { latestWorkflowRun: latestRunMap.get(n.nodeId) || null });
           return {
-            nodeId: n.nodeId, nodeName: n.nodeName, ownerId: String(n.ownerId), ownerUsername: ownerMap.get(String(n.ownerId)) || "unknown",
-            runtimeType: n.runtimeType || "termux", online: st.online, effectiveNodeId: st.effectiveNodeId,
+            nodeId: n.nodeId,
+            nodeName: n.nodeName,
+            ownerId: String(n.ownerId),
+            ownerUsername: ownerMap.get(String(n.ownerId)) || "unknown",
+            runtimeType: n.runtimeType || "termux",
+            online: st.runtimeConnectionState.state === "connected",
             maintenance: Boolean(n.maintenance),
-            agentVersion: (st.live && st.live.agentVersion) || n.agentVersion || "--",
-            wsClients,
-            totalKeys: Number((st.redis && st.redis.totalKeys) || 0),
-            usedMemBytes: Number((st.redis && st.redis.usedMemoryBytes) || 0),
-            maxMemory: (st.redis && st.redis.maxMemoryHuman) || (n.configSnapshot && n.configSnapshot.maxmemory) || "--",
-            policy: (st.redis && st.redis.maxMemoryPolicy) || (n.configSnapshot && n.configSnapshot.policy) || "--",
-            opsPerSec: Number((st.redis && st.redis.opsPerSec) || 0),
-            rttP95Ms: lat && lat.hub_agent_rtt_ms ? lat.hub_agent_rtt_ms.p95 : null,
-            failoverTarget: route ? route.targetNodeId : (st.effectiveNodeId !== n.nodeId ? st.effectiveNodeId : null),
-            lastSeenAt: (st.live && st.live.lastHeartbeatAt) || n.lastSeenAt || n.updatedAt
+            wsClients: countNodeWsClients(n.nodeId, st.effectiveNodeId),
+            status: st,
+            totalKeys: st.redisHealth.totalKeys,
+            usedMemBytes: st.redisHealth.usedMemoryBytes,
+            opsPerSec: st.redisHealth.opsPerSec,
+            rttP95Ms: st.redisHealth.rttP95Ms,
+            failoverTarget: st.failoverTarget,
+            lastSeenAt: st.heartbeatAt
           };
         })
       });
@@ -938,24 +1288,40 @@ function attachAdminVaultRoutes(app, deps) {
 
       if (action === "ping") {
         const t0 = Date.now();
-        const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "redis_cmd", db: 0, cmd: ["PING"], role: "admin", sourceTag: "ADMIN_PING" }, 6000);
-        const rttMs = Date.now() - t0;
-        return res.json({ ok: true, pong: out && out.result === "PONG", rttMs, effectiveNodeId: effId, message: "PONG from " + nodeDoc.nodeName + " in " + rttMs + "ms" });
+        try {
+          const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "redis_cmd", db: 0, cmd: ["PING"], role: "admin", sourceTag: "ADMIN_PING" }, 6000);
+          const rttMs = Date.now() - t0;
+          const okPong = Boolean(out && out.result === "PONG");
+          recordRedisProbeResult(nodeDoc.nodeId, { ok: okPong, latencyMs: rttMs, error: okPong ? null : "Unexpected PING reply", source: "admin_ping" });
+          emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId, pingOk: okPong, rttMs });
+          return res.json({ ok: true, pong: okPong, rttMs, effectiveNodeId: effId, message: "PONG from " + nodeDoc.nodeName + " in " + rttMs + "ms" });
+        } catch (pingErr) {
+          const rttMs = Date.now() - t0;
+          recordRedisProbeResult(nodeDoc.nodeId, { ok: false, latencyMs: rttMs, error: pingErr.message, source: "admin_ping" });
+          emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId, pingOk: false });
+          return res.status(pingErr.statusCode || 503).json({ ok: false, error: pingErr.message });
+        }
       }
       if (action === "disconnect") {
         disconnectNode(effId, 4000, "Disconnected by Founder Admin");
         if (effId !== nodeDoc.nodeId) disconnectNode(nodeDoc.nodeId, 4000, "Disconnected by Founder Admin");
-        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_disconnect_node", level: "warn", actor: req.user.username, ip, message: "Force disconnected node " + nodeDoc.nodeId + (effId !== nodeDoc.nodeId ? (" (slot " + effId + ")") : "") });
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_disconnect_node", ip, message: "Force disconnected node " + nodeDoc.nodeId });
+        emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId, disconnected: true });
         return res.json({ ok: true, message: "Disconnected live uplink for " + nodeDoc.nodeName });
       }
       if (action === "toggle_maintenance") {
+        const before = { maintenance: Boolean(nodeDoc.maintenance) };
         nodeDoc.maintenance = !Boolean(nodeDoc.maintenance);
         await nodeDoc.save();
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_toggle_maintenance", ip, before, after: { maintenance: nodeDoc.maintenance }, message: "Maintenance " + (nodeDoc.maintenance ? "ENABLED" : "DISABLED") + " on " + nodeDoc.nodeName });
+        emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId, maintenance: nodeDoc.maintenance });
         return res.json({ ok: true, maintenance: nodeDoc.maintenance, message: "Maintenance " + (nodeDoc.maintenance ? "ENABLED" : "DISABLED") + " on " + nodeDoc.nodeName });
       }
       if (action === "kill_clients") {
         let killed = revokeNodeClientSessions(nodeDoc.nodeId, "Closed by administrator");
         if (effId !== nodeDoc.nodeId) killed += revokeNodeClientSessions(effId, "Closed by administrator");
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_kill_clients", ip, after: { killed }, message: "Closed " + killed + " live SDK socket(s) on " + nodeDoc.nodeName });
+        emitAdminEvent("session_update", { nodeId: nodeDoc.nodeId });
         return res.json({ ok: true, killed, message: "Closed " + killed + " live SDK socket(s) on " + nodeDoc.nodeName });
       }
       if (action === "broadcast") {
@@ -963,52 +1329,56 @@ function attachAdminVaultRoutes(app, deps) {
         if (!msg) return res.status(400).json({ ok: false, error: "Message required" });
         let sent = broadcastNoticeToNodeClients(nodeDoc.nodeId, nodeDoc.ownerId, msg);
         if (effId !== nodeDoc.nodeId) sent += broadcastNoticeToNodeClients(effId, nodeDoc.ownerId, msg);
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_broadcast_notice", level: "info", ip, after: { sent }, message: "Broadcast notice to " + sent + " SDK client(s)" });
         return res.json({ ok: true, sent, message: "Sent live hub_notice to " + sent + " SDK client(s)." });
       }
       if (action === "bgsave") {
         await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "bgsave", payload: {} }, 15000);
-        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_bgsave", level: "info", actor: req.user.username, ip, message: "Triggered BGSAVE on " + nodeDoc.nodeId });
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "BACKUP", action: "admin_bgsave", level: "info", ip, message: "Triggered BGSAVE on " + nodeDoc.nodeId });
         return res.json({ ok: true, message: "BGSAVE snapshot triggered on " + nodeDoc.nodeName });
       }
       if (action === "slowlog_reset") {
         await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "slowlog_reset", payload: {} }, 8000);
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CONFIG", action: "admin_slowlog_reset", level: "info", ip, message: "Cleared Redis slowlog on " + nodeDoc.nodeId });
         return res.json({ ok: true, message: "Slowlog cleared on " + nodeDoc.nodeName });
       }
       if (action === "config_set") {
-        const maxmemory = cleanStr((req.body && req.body.maxmemory) || "", 24).toLowerCase();
-        const policy = cleanStr((req.body && req.body.policy) || "", 32);
-        const payload = {};
-        if (maxmemory) payload.maxmemory = maxmemory;
-        if (policy) payload.policy = policy;
-        if (!Object.keys(payload).length) return res.status(400).json({ ok: false, error: "Provide maxmemory or policy" });
-        await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "config_set", payload }, 10000);
-        if (payload.maxmemory) nodeDoc.set("configSnapshot.maxmemory", payload.maxmemory);
-        if (payload.policy) nodeDoc.set("configSnapshot.policy", payload.policy);
+        const v = validateConfigPatch(req.body || {});
+        if (!v.ok) return res.status(400).json({ ok: false, error: v.error });
+        const before = { maxmemory: (nodeDoc.configSnapshot && nodeDoc.configSnapshot.maxmemory) || null, policy: (nodeDoc.configSnapshot && nodeDoc.configSnapshot.policy) || null };
+        await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "config_set", payload: v.patch }, 10000);
+        if (v.patch.maxmemory) nodeDoc.set("configSnapshot.maxmemory", v.patch.maxmemory);
+        if (v.patch.policy) nodeDoc.set("configSnapshot.policy", v.patch.policy);
         await nodeDoc.save();
-        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CONFIG", action: "admin_redis_config", level: "warn", actor: req.user.username, ip, message: "Admin updated Redis config: " + JSON.stringify(payload) });
-        return res.json({ ok: true, message: "Applied live Redis config (" + JSON.stringify(payload) + ") on " + nodeDoc.nodeName });
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CONFIG", action: "admin_redis_config", ip, before, after: v.patch, message: "Applied live Redis config: " + JSON.stringify(v.patch) });
+        emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId });
+        return res.json({ ok: true, patch: v.patch, message: "Applied live Redis config (" + JSON.stringify(v.patch) + ") on " + nodeDoc.nodeName });
       }
       if (action === "resolve_alerts") {
         const upd = await Alert.updateMany({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, status: { $ne: "resolved" } }, { $set: { status: "resolved", resolvedAt: new Date() } });
         broadcastToOwner(String(nodeDoc.ownerId), "alert", { nodeId: nodeDoc.nodeId, status: "resolved", resolvedByAdmin: true }, nodeDoc.nodeId);
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "SYSTEM", action: "admin_resolve_node_alerts", level: "info", ip, after: { resolved: upd.modifiedCount || 0 }, message: "Resolved " + (upd.modifiedCount || 0) + " alert(s) on " + nodeDoc.nodeName });
+        emitAdminEvent("alert_update", { nodeId: nodeDoc.nodeId });
         return res.json({ ok: true, resolved: upd.modifiedCount || 0, message: "Resolved " + (upd.modifiedCount || 0) + " open alert(s) on " + nodeDoc.nodeName });
       }
       if (action === "revoke") {
+        if (String((req.body && req.body.confirmPhrase) || "").trim() !== nodeDoc.nodeId && !req.body.confirmed) {
+          return res.status(409).json({ ok: false, error: "Revoking a node requires explicit confirmation." });
+        }
         nodeDoc.revoked = true; nodeDoc.status = "offline"; await nodeDoc.save();
         revokeNodeClientSessions(nodeDoc.nodeId, "Node revoked by admin");
         disconnectNode(effId, 4003, "Node revoked by admin");
         if (effId !== nodeDoc.nodeId) disconnectNode(nodeDoc.nodeId, 4003, "Node revoked by admin");
         invalidateAuthCache();
-        recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_revoke_node", level: "warn", actor: req.user.username, ip, message: "Permanently revoked node " + nodeDoc.nodeId });
+        recordAdminAudit(req, { ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DEVICE", action: "admin_revoke_node", ip, before: { revoked: false }, after: { revoked: true }, message: "Permanently revoked node " + nodeDoc.nodeId });
+        emitAdminEvent("node_status", { nodeId: nodeDoc.nodeId, revoked: true });
         return res.json({ ok: true, message: "Node " + nodeDoc.nodeName + " permanently revoked." });
       }
       return res.status(400).json({ ok: false, error: "Unknown node action" });
     } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  
-  // 10B. ADMIN NODE WORKBENCH: LIVE CLI, KEY INSPECT / EDIT / DELETE & USER ALERT PUSH
+  // 10B. ADMIN NODE WORKBENCH: POLICY-ENFORCED CLI & SAFE KEY OPERATIONS
   app.post("/api/_sys/v/nodes/:nodeId/cli", requireAdminVault, async (req, res) => {
     try {
       const nodeDoc = await Node.findOne({ nodeId: req.params.nodeId }).lean();
@@ -1016,19 +1386,47 @@ function attachAdminVaultRoutes(app, deps) {
       const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
       const rawCmd = String((req.body && req.body.command) || "").trim();
       const tokens = tokenizeAdminCli(rawCmd);
-      if (!tokens.length) return res.status(400).json({ ok: false, error: "Enter a Redis command (e.g. PING, INFO memory, GET key)" });
-      const t0 = Date.now();
-      const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, {
-        type: "redis_cmd", db, cmd: tokens, role: "admin", isConsoleCli: true, sourceTag: "ADMIN_VAULT:" + req.user.username
-      }, 10000);
-      const ms = Number((out && out.ms) || (Date.now() - t0));
-      recordAuditLog({
-        ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "CLI", action: "admin_support_cli",
-        level: "warn", actor: req.user.username, ip: extractClientIp(req),
-        message: "Admin CLI DB " + db + "> " + tokens[0].toUpperCase() + (tokens[1] ? (" " + String(tokens[1]).slice(0, 48)) : "") + " (" + ms + "ms)"
+      const policy = evaluateAdminCommandPolicy(tokens, {
+        confirmDestructive: Boolean(req.body && req.body.confirmDestructive),
+        confirmPhrase: (req.body && req.body.confirmPhrase) || ""
       });
-      res.json({ ok: true, result: out ? out.result : null, ms, timings: (out && out.timings) || null });
-    } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
+      if (!policy.allowed) {
+        return res.status(policy.statusCode || 403).json({
+          ok: false,
+          error: policy.reason,
+          policyCategory: policy.category,
+          requiresConfirmation: Boolean(policy.requiresConfirmation),
+          requiresStepUp: Boolean(policy.requiresStepUp)
+        });
+      }
+
+      const t0 = Date.now();
+      try {
+        const out = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, {
+          type: "redis_cmd", db, cmd: tokens, role: "admin", isConsoleCli: true, sourceTag: "ADMIN_VAULT:" + req.user.username
+        }, 10000);
+        const ms = Number((out && out.ms) || (Date.now() - t0));
+        if (policy.cmd === "PING") {
+          recordRedisProbeResult(nodeDoc.nodeId, { ok: out && out.result === "PONG", latencyMs: ms, source: "admin_cli" });
+        }
+        recordAdminAudit(req, {
+          ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId,
+          category: "CLI", action: "admin_support_cli", level: policy.category === "read_only_safe" ? "info" : "warn",
+          ip: extractClientIp(req),
+          after: { db, cmd: policy.cmd, category: policy.category, ms },
+          message: "Admin CLI (" + policy.category + ") DB " + db + "> " + policy.cmd + (tokens[1] ? (" " + String(tokens[1]).slice(0, 48)) : "") + " (" + ms + "ms)"
+        });
+        res.json({ ok: true, category: policy.category, result: out ? out.result : null, ms, timings: (out && out.timings) || null });
+      } catch (execErr) {
+        if (policy.cmd === "PING") recordRedisProbeResult(nodeDoc.nodeId, { ok: false, latencyMs: Date.now() - t0, error: execErr.message, source: "admin_cli" });
+        recordAdminAudit(req, {
+          ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId,
+          category: "CLI", action: "admin_support_cli", success: false, errorCategory: "exec_error",
+          ip: extractClientIp(req), message: "Admin CLI failed DB " + db + "> " + policy.cmd + ": " + execErr.message
+        });
+        res.status(execErr.statusCode || 502).json({ ok: false, error: execErr.message });
+      }
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   app.post("/api/_sys/v/nodes/:nodeId/keys/scan", requireAdminVault, async (req, res) => {
@@ -1063,11 +1461,20 @@ function attachAdminVaultRoutes(app, deps) {
       const db = Math.max(0, Math.min(31, Number((req.body && req.body.db) || 0)));
       const key = String((req.body && req.body.key) || "").trim();
       const type = cleanStr((req.body && req.body.type) || "string", 16);
+      if (!["string", "hash", "list", "set", "zset"].includes(type)) return res.status(400).json({ ok: false, error: "Invalid Redis key type" });
       const ttl = req.body && req.body.ttl !== undefined && req.body.ttl !== "" ? Number(req.body.ttl) : -1;
       const value = req.body ? req.body.value : "";
       if (!key) return res.status(400).json({ ok: false, error: "Key name required" });
+      const valBytes = Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value ?? ""), "utf8");
+      if (valBytes > 256 * 1024) return res.status(413).json({ ok: false, error: "Key value exceeds 256 KB safety cap." });
+
       const data = await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "key_set", payload: { db, key, type, ttl, value } }, 10000);
-      recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DB", action: "admin_key_edit", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Admin edited key DB " + db + " -> " + key.slice(0, 64) });
+      recordAdminAudit(req, {
+        ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId,
+        category: "DB", action: "admin_key_edit", ip: extractClientIp(req),
+        after: { db, key: key.slice(0, 64), type, ttl, bytes: valBytes },
+        message: "Admin saved key DB " + db + " -> " + key.slice(0, 64) + " (" + type + ", " + valBytes + " B)"
+      });
       res.json({ ok: true, data, message: "Saved key '" + key + "' in DB " + db });
     } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
   });
@@ -1080,11 +1487,17 @@ function attachAdminVaultRoutes(app, deps) {
       const key = String((req.body && req.body.key) || "").trim();
       if (!key) return res.status(400).json({ ok: false, error: "Key name required" });
       await sendToNode(nodeDoc.nodeId, nodeDoc.ownerId, { type: "admin_op", op: "key_delete", payload: { db, key } }, 10000);
-      recordAuditLog({ ownerId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId, category: "DB", action: "admin_key_delete", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Admin deleted key DB " + db + " -> " + key.slice(0, 64) });
+      recordAdminAudit(req, {
+        ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: nodeDoc.nodeId,
+        category: "DB", action: "admin_key_delete", ip: extractClientIp(req),
+        after: { db, key: key.slice(0, 64), deleted: true },
+        message: "Admin deleted key DB " + db + " -> " + key.slice(0, 64)
+      });
       res.json({ ok: true, message: "Deleted key '" + key + "' from DB " + db });
     } catch (err) { res.status(err.statusCode || 500).json({ ok: false, error: err.message }); }
   });
 
+  // Push Resolution Alert directly to User's Alert Center (DB + Live SSE + Optional TG/Email)
   app.post("/api/_sys/v/users/:userId/send-alert", requireAdminVault, async (req, res) => {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
@@ -1105,27 +1518,15 @@ function attachAdminVaultRoutes(app, deps) {
       }
 
       const alertDoc = await Alert.create({
-        ownerId: targetUser._id,
-        nodeId,
-        code,
-        severity,
-        title,
+        ownerId: targetUser._id, nodeId, code, severity, title,
         message: message + " (Sent by RedRelay Support @" + req.user.username + ")",
-        status: "open",
-        occurrences: 1,
-        firstSeenAt: new Date(),
-        lastSeenAt: new Date()
+        status: "open", occurrences: 1, firstSeenAt: new Date(), lastSeenAt: new Date()
       });
 
       broadcastToOwner(String(targetUser._id), "alert", {
-        id: String(alertDoc._id),
-        nodeId: alertDoc.nodeId,
-        code: alertDoc.code,
-        severity: alertDoc.severity,
-        title: alertDoc.title,
-        message: alertDoc.message,
-        status: alertDoc.status,
-        createdAt: alertDoc.createdAt
+        id: String(alertDoc._id), nodeId: alertDoc.nodeId, code: alertDoc.code,
+        severity: alertDoc.severity, title: alertDoc.title, message: alertDoc.message,
+        status: alertDoc.status, createdAt: alertDoc.createdAt
       });
 
       let tgSent = false, emSent = false;
@@ -1138,17 +1539,19 @@ function attachAdminVaultRoutes(app, deps) {
         emSent = Boolean(er && er.ok);
       }
 
-      recordAuditLog({
-        ownerId: targetUser._id, nodeId, category: "SYSTEM", action: "admin_user_alert_sent",
-        level: "info", actor: req.user.username, ip: extractClientIp(req),
+      recordAdminAudit(req, {
+        ownerId: targetUser._id, targetUserId: targetUser._id, nodeId,
+        category: "SYSTEM", action: "admin_user_alert_sent", level: "info", ip: extractClientIp(req),
+        after: { alertId: String(alertDoc._id), severity, telegram: tgSent, email: emSent },
         message: "Sent Alert Center notice to @" + targetUser.username + ": " + title
       });
+      emitAdminEvent("alert_update", { userId: String(targetUser._id) });
 
       res.json({
         ok: true,
         alertId: String(alertDoc._id),
-        channels: { alertCenter: true, sseLive: true, telegram: tgSent, email: emSent },
-        message: "Alert delivered to @" + targetUser.username + "'s Alert Center!" + (tgSent ? " (+Telegram)" : "") + (emSent ? " (+Email)" : "")
+        delivery: { hub: true, telegram: tgSent, email: emSent },
+        message: "Alert delivered to @" + targetUser.username + "'s Alert Center (Hub: OK" + (b.sendTelegram ? (", TG: " + (tgSent ? "OK" : "Skipped/Fail")) : "") + (b.sendEmail ? (", Email: " + (emSent ? "OK" : "Skipped/Fail")) : "") + ")"
       });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1159,12 +1562,13 @@ function attachAdminVaultRoutes(app, deps) {
       const al = await Alert.findByIdAndUpdate(req.params.alertId, { $set: { status: "resolved", resolvedAt: new Date() } }, { new: true }).lean();
       if (!al) return res.status(404).json({ ok: false, error: "Alert not found" });
       broadcastToOwner(String(al.ownerId), "alert", { id: String(al._id), nodeId: al.nodeId, status: "resolved" }, al.nodeId);
+      recordAdminAudit(req, { ownerId: al.ownerId, targetUserId: al.ownerId, nodeId: al.nodeId, category: "SYSTEM", action: "admin_resolve_alert", level: "info", ip: extractClientIp(req), message: "Resolved alert " + al.code });
+      emitAdminEvent("alert_update", { alertId: String(al._id) });
       res.json({ ok: true, message: "Alert marked resolved." });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   // 11. MODULE 4: LIVE SESSIONS & SDK WEBSOCKET CONNECTIONS
-  // ==========================================================================
   app.get("/api/_sys/v/connections", requireAdminVault, async (req, res) => {
     try {
       const filterUserId = (req.query.userId && mongoose.Types.ObjectId.isValid(String(req.query.userId))) ? String(req.query.userId) : "";
@@ -1196,13 +1600,13 @@ function attachAdminVaultRoutes(app, deps) {
         const u = uMap.get(oid);
         return {
           connId: m.connId || "",
-          clientId: m.connId || "",
           nodeId: nid,
           ownerId: oid,
           ownerUsername: u ? u.username : "unknown",
           appName: m.app || "sdk",
           sdkVersion: m.sdkVersion || "custom",
           tokenName: (m.principal && m.principal.name) || m.name || "token",
+          tokenPrefix: (m.principal && m.principal.tokenPrefix) || "",
           role: (m.principal && m.principal.role) || m.role || "readwrite",
           db: Number(m.db || 0),
           ip: m.ip || "",
@@ -1216,13 +1620,14 @@ function attachAdminVaultRoutes(app, deps) {
 
       res.json({
         ok: true,
+        observedAt: new Date().toISOString(),
         usersList: allUsersShort.map((u) => ({ id: String(u._id), username: u.username, role: u.role || "user" })),
         sessions: sessions.map((s) => {
           const u = uMap.get(String(s.userId));
           return {
             id: String(s._id), userId: String(s.userId), username: u ? u.username : "unknown", role: u ? u.role : "user",
             ip: s.ip || "unknown", ua: s.userAgent || "Browser", createdAt: s.createdAt, lastActiveAt: s.lastActiveAt,
-            current: String(s._id) === String(req.sessionId)
+            expiresAt: s.expiresAt, current: String(s._id) === String(req.sessionId)
           };
         }),
         wsClients
@@ -1232,16 +1637,21 @@ function attachAdminVaultRoutes(app, deps) {
 
   app.post("/api/_sys/v/sessions/:sessionId/revoke", requireAdminVault, async (req, res) => {
     try {
+      const ip = extractClientIp(req);
       if (req.params.sessionId === "all_non_admin") {
         const admins = await User.find({ role: "admin" }).select("_id").lean();
         const keepIds = admins.map((a) => a._id).concat([req.user._id]);
         const del = await Session.deleteMany({ userId: { $nin: keepIds } });
+        recordAdminAudit(req, { category: "SESSION", action: "admin_revoke_non_admin_sessions", ip, after: { revoked: del.deletedCount || 0 }, message: "Revoked " + (del.deletedCount || 0) + " non-admin sessions" });
+        emitAdminEvent("session_update", { allNonAdmin: true });
         return res.json({ ok: true, revoked: del.deletedCount || 0, message: "Revoked " + (del.deletedCount || 0) + " non-admin sessions." });
       }
       if (!mongoose.Types.ObjectId.isValid(req.params.sessionId)) return res.status(400).json({ ok: false, error: "Invalid session ID" });
       if (String(req.params.sessionId) === String(req.sessionId)) return res.status(400).json({ ok: false, error: "Cannot revoke your own active session." });
-      await Session.deleteOne({ _id: req.params.sessionId });
+      const sessDoc = await Session.findByIdAndDelete(req.params.sessionId).lean();
       await AdminVaultSession.deleteMany({ mainSessionId: req.params.sessionId });
+      recordAdminAudit(req, { ownerId: sessDoc ? sessDoc.userId : req.user._id, targetUserId: sessDoc ? sessDoc.userId : null, category: "SESSION", action: "admin_revoke_session", ip, message: "Revoked browser session " + req.params.sessionId });
+      emitAdminEvent("session_update", { sessionId: req.params.sessionId });
       res.json({ ok: true, message: "Session revoked." });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1252,26 +1662,31 @@ function attachAdminVaultRoutes(app, deps) {
     const ownerId = cleanStr(b.ownerId || "", 64);
     if (!connId || !ownerId) return res.status(400).json({ ok: false, error: "connId & ownerId required" });
     const kicked = disconnectClientConnection(connId, ownerId, "Kicked by administrator");
+    recordAdminAudit(req, { ownerId, targetUserId: ownerId, category: "SESSION", action: "admin_kick_ws_client", ip: extractClientIp(req), after: { connId, kicked }, message: "Kicked SDK WS client " + connId });
+    emitAdminEvent("session_update", { connId, kicked });
     res.json({ ok: true, kicked, message: kicked ? "SDK WebSocket disconnected." : "Connection already closed." });
   });
 
-  // ==========================================================================
-  // 12. MODULE 5: GLOBAL API TOKENS & GLOBAL IP FIREWALL
-  // ==========================================================================
+  // 12. MODULE 5: GLOBAL API TOKENS & IP FIREWALL (Paginated + Searchable)
   app.get("/api/_sys/v/tokens", requireAdminVault, async (req, res) => {
     try {
       const q = cleanStr(req.query.q || "", 60).toLowerCase();
+      const { page, limit, skip } = parsePagination(req, 30, 100);
       const query = { revoked: false };
       if (q) {
         const escRe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         query.$or = [{ name: new RegExp(escRe, "i") }, { tokenPrefix: new RegExp(escRe, "i") }, { nodeId: new RegExp(escRe, "i") }];
       }
-      const tokens = await ApiToken.find(query).sort({ createdAt: -1 }).limit(150).lean();
+      const [total, tokens] = await Promise.all([
+        ApiToken.countDocuments(query),
+        ApiToken.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean()
+      ]);
       const uIds = Array.from(new Set(tokens.map((t) => String(t.ownerId))));
       const users = await User.find({ _id: { $in: uIds } }).select("username").lean();
       const uMap = new Map(users.map((u) => [String(u._id), u.username]));
       res.json({
         ok: true,
+        pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
         tokens: tokens.map((t) => ({
           id: String(t._id), tokenPrefix: t.tokenPrefix, name: t.name, ownerUsername: uMap.get(String(t.ownerId)) || "unknown",
           nodeId: t.nodeId, role: t.role, allowedDbs: t.allowedDbs || [0], keyPrefix: t.keyPrefix || "",
@@ -1288,17 +1703,22 @@ function attachAdminVaultRoutes(app, deps) {
       const tk = await ApiToken.findById(req.params.tokenId);
       if (!tk) return res.status(404).json({ ok: false, error: "Token not found" });
       const action = cleanStr((req.body && req.body.action) || "", 24);
+      const ip = extractClientIp(req);
       if (action === "pause" || action === "resume") {
+        const before = { paused: Boolean(tk.paused) };
         tk.paused = action === "pause"; await tk.save();
         if (tk.paused) revokeTokenSessions(tk.tokenHash, "Token paused by administrator");
         invalidateAuthCache();
+        recordAdminAudit(req, { ownerId: tk.ownerId, targetUserId: tk.ownerId, nodeId: tk.nodeId, category: "TOKEN", action: "admin_token_" + action, ip, before, after: { paused: tk.paused }, message: "Token " + tk.tokenPrefix + " " + (tk.paused ? "paused" : "resumed") });
+        emitAdminEvent("token_update", { tokenId: String(tk._id), paused: tk.paused });
         return res.json({ ok: true, paused: tk.paused, message: "Token " + (tk.paused ? "paused" : "resumed") });
       }
       if (action === "revoke") {
         tk.revoked = true; await tk.save();
         revokeTokenSessions(tk.tokenHash, "Token revoked by administrator");
         invalidateAuthCache();
-        recordAuditLog({ ownerId: tk.ownerId, nodeId: tk.nodeId, category: "TOKEN", action: "admin_revoke_token", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Revoked token " + tk.tokenPrefix + " (" + tk.name + ")" });
+        recordAdminAudit(req, { ownerId: tk.ownerId, targetUserId: tk.ownerId, nodeId: tk.nodeId, category: "TOKEN", action: "admin_revoke_token", ip, before: { revoked: false }, after: { revoked: true }, message: "Revoked token " + tk.tokenPrefix + " (" + tk.name + ")" });
+        emitAdminEvent("token_update", { tokenId: String(tk._id), revoked: true });
         return res.json({ ok: true, revoked: true, message: "Token revoked & live sockets closed." });
       }
       return res.status(400).json({ ok: false, error: "Unknown token action" });
@@ -1308,7 +1728,7 @@ function attachAdminVaultRoutes(app, deps) {
   app.get("/api/_sys/v/security", requireAdminVault, async (req, res) => {
     try {
       const ps = getPlatformSettings();
-      const probes = await ErrorLog.find({ code: { $in: ["ADMIN_PROBE", "AUTH_INVALID_CRED", "WS_NODE_MISMATCH", "WS_FIREWALL_BLOCKED"] } }).sort({ timestamp: -1 }).limit(40).lean();
+      const probes = await ErrorLog.find({ code: { $in: ["ADMIN_PROBE", "AUTH_INVALID_CRED", "WS_NODE_MISMATCH", "WS_FIREWALL_BLOCKED"] } }).select("-stack").sort({ timestamp: -1 }).limit(40).lean();
       res.json({
         ok: true,
         yourIp: extractClientIp(req),
@@ -1331,7 +1751,7 @@ function attachAdminVaultRoutes(app, deps) {
       list.unshift({ ip: targetIp, reason, addedBy: req.user.username, addedAt: new Date().toISOString() });
       ps.bannedIps = list.slice(0, 500);
       await savePlatformSettings(ps, req.user.username);
-      recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "admin_ip_ban", level: "warn", actor: req.user.username, ip: myIp, message: "Globally banned IP " + targetIp + " (" + reason + ")" });
+      recordAdminAudit(req, { category: "CONFIG", action: "admin_ip_ban", ip: myIp, after: { ip: targetIp, reason }, message: "Globally banned IP " + targetIp + " (" + reason + ")" });
       res.json({ ok: true, bannedIps: ps.bannedIps, message: "Banned IP " + targetIp });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1342,6 +1762,7 @@ function attachAdminVaultRoutes(app, deps) {
       const ps = Object.assign({}, getPlatformSettings());
       ps.bannedIps = (ps.bannedIps || []).filter((x) => x.ip !== targetIp);
       await savePlatformSettings(ps, req.user.username);
+      recordAdminAudit(req, { category: "CONFIG", action: "admin_ip_unban", level: "info", ip: extractClientIp(req), after: { unbannedIp: targetIp }, message: "Unbanned IP " + targetIp });
       res.json({ ok: true, bannedIps: ps.bannedIps, message: "Unbanned IP " + targetIp });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1350,12 +1771,11 @@ function attachAdminVaultRoutes(app, deps) {
     const prev = rateBuckets ? rateBuckets.size : 0;
     if (rateBuckets) rateBuckets.clear();
     invalidateAuthCache();
+    recordAdminAudit(req, { category: "CONFIG", action: "admin_clear_limits", level: "info", ip: extractClientIp(req), after: { cleared: prev }, message: "Cleared " + prev + " rate-limit buckets" });
     res.json({ ok: true, cleared: prev, message: "Cleared " + prev + " rate-limit buckets & invalidated auth cache." });
   });
 
-  // ==========================================================================
-  // 13. MODULE 6: BRIDGES, GITHUB RUNNERS, DLQ & SNAPSHOTS
-  // ==========================================================================
+  // 13. MODULE 6: BRIDGES, GITHUB RUNNERS (CANONICAL FIELDS) & DLQ
   app.get("/api/_sys/v/ops", requireAdminVault, async (_req, res) => {
     try {
       const [bridges, dlqs, ghRuns, snaps] = await Promise.all([
@@ -1366,81 +1786,229 @@ function attachAdminVaultRoutes(app, deps) {
       ]);
       res.json({
         ok: true,
+        observedAt: new Date().toISOString(),
         bridges,
         dlqs,
-        ghRuns,
+        ghRuns: ghRuns.map(serializeWorkflowRunCanonical),
         snapshotsSummary: (snaps && snaps[0]) || { count: 0, totalBytes: 0, totalKeys: 0 }
       });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
+  app.post("/api/_sys/v/github/reconcile", requireAdminVault, async (req, res) => {
+    try {
+      const reconcileFn = getGithubReconciler();
+      if (!reconcileFn) return res.status(503).json({ ok: false, error: "GitHub reconciler unavailable" });
+      const targetUserId = (req.body && req.body.userId && mongoose.Types.ObjectId.isValid(String(req.body.userId))) ? String(req.body.userId) : String(req.user._id);
+      const out = await reconcileFn(targetUserId);
+      recordAdminAudit(req, { ownerId: targetUserId, targetUserId, category: "SYSTEM", action: "admin_github_reconcile", level: "info", ip: extractClientIp(req), after: out, message: "Reconciled GitHub workflows (checked=" + out.checked + ", updated=" + out.updated + ")" });
+      emitAdminEvent("github_reconciled", { userId: targetUserId, updated: out.updated });
+      res.json({ ok: true, result: out, message: "GitHub reconciled: checked " + out.checked + " run(s), updated " + out.updated + "." });
+    } catch (err) { res.status(err.statusCode || 502).json({ ok: false, error: err.message }); }
+  });
+
   app.post("/api/_sys/v/ops/action", requireAdminVault, async (req, res) => {
     try {
       const action = cleanStr((req.body && req.body.action) || "", 40);
+      const ip = extractClientIp(req);
       if (action === "deactivate_bridge") {
         const lid = cleanStr((req.body && req.body.logicalNodeId) || "", 80);
         if (!lid) return res.status(400).json({ ok: false, error: "logicalNodeId required" });
         deactivateBridge(lid);
         await BridgeState.updateMany({ logicalNodeId: lid, status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] } }, { $set: { status: "aborted" } });
+        recordAdminAudit(req, { nodeId: lid, category: "SYSTEM", action: "admin_deactivate_bridge", ip, message: "Deactivated bridge for " + lid });
+        emitAdminEvent("ops_update", { action });
         return res.json({ ok: true, message: "Deactivated bridge for " + lid });
       }
       if (action === "purge_dlq") {
         const del = await BridgeDeadLetter.deleteMany({});
+        recordAdminAudit(req, { category: "SYSTEM", action: "admin_purge_dlq", ip, after: { deleted: del.deletedCount || 0 }, message: "Purged " + (del.deletedCount || 0) + " DLQ records" });
+        emitAdminEvent("ops_update", { action });
         return res.json({ ok: true, deleted: del.deletedCount || 0, message: "Purged " + (del.deletedCount || 0) + " DLQ records." });
       }
       if (action === "prune_snapshots") {
         const activeNodeIds = (await Node.find({ revoked: false }).select("nodeId").lean()).map((n) => n.nodeId);
         const del = await NodeSnapshot.deleteMany({ logicalNodeId: { $nin: activeNodeIds } });
+        recordAdminAudit(req, { category: "BACKUP", action: "admin_prune_snapshots", ip, after: { deleted: del.deletedCount || 0 }, message: "Pruned " + (del.deletedCount || 0) + " orphaned snapshots" });
+        emitAdminEvent("ops_update", { action });
         return res.json({ ok: true, deleted: del.deletedCount || 0, message: "Pruned " + (del.deletedCount || 0) + " orphaned snapshots." });
       }
       if (action === "flush_hotcache") {
         if (hotCache.nodes) hotCache.nodes.clear();
         hotCache.totalBytes = 0;
+        recordAdminAudit(req, { category: "SYSTEM", action: "admin_flush_hotcache", level: "info", ip, message: "Flushed Hub HotCache" });
         return res.json({ ok: true, message: "Flushed Hub HotCache (RAM freed)." });
       }
       if (action === "invalidate_auth_cache") {
         invalidateAuthCache();
+        recordAdminAudit(req, { category: "AUTH", action: "admin_invalidate_auth_cache", level: "info", ip, message: "Invalidated gateway auth cache" });
         return res.json({ ok: true, message: "Gateway auth cache invalidated." });
       }
       return res.status(400).json({ ok: false, error: "Unknown ops action" });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 14. MODULE 7: SUPPORT TICKETS & SPONSOR TIPS
-  // ==========================================================================
+  // 14. MODULE 7: CANONICAL SUPPORT TICKETS, ATTACHMENTS & SPONSOR TIPS (Phase 5)
   app.get("/api/_sys/v/tickets", requireAdminVault, async (req, res) => {
     try {
       const status = cleanStr(req.query.status || "all", 24);
-      const q = status !== "all" ? { status } : {};
-      const rows = await SupportTicket.find(q).select("-attachments.dataBase64").sort({ updatedAt: -1 }).limit(80).lean();
-      res.json({ ok: true, tickets: rows.map((t) => ({ id: String(t._id), ticketCode: t.ticketCode, username: t.username, email: t.email, category: t.category, priority: t.priority, status: t.status, subject: t.subject, message: t.message, repliesCount: (t.replies || []).length, replies: t.replies || [], createdAt: t.createdAt, updatedAt: t.updatedAt })) });
+      const priority = cleanStr(req.query.priority || "all", 24);
+      const unreadOnly = String(req.query.unread || "") === "1";
+      const qStr = cleanStr(req.query.q || "", 80);
+      const { page, limit, skip } = parsePagination(req, 25, 100);
+
+      const q = {};
+      if (status !== "all" && ["open", "in_progress", "replied", "resolved", "closed"].includes(status)) q.status = status;
+      if (priority !== "all" && ["low", "normal", "high", "urgent"].includes(priority)) q.priority = priority;
+      if (unreadOnly) q.unreadByAdmin = true;
+      if (qStr) {
+        const escRe = new RegExp(qStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        q.$or = [{ ticketCode: escRe }, { username: escRe }, { email: escRe }, { subject: escRe }];
+      }
+
+      // CRITICAL P0-2 FIX: Exclude binary Buffer `attachments.data` (not dataBase64!)
+      const [total, rows] = await Promise.all([
+        SupportTicket.countDocuments(q),
+        SupportTicket.find(q).select("-attachments.data").sort({ lastActivityAt: -1, updatedAt: -1 }).skip(skip).limit(limit).lean()
+      ]);
+
+      res.json({
+        ok: true,
+        pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+        tickets: rows.map(serializeVaultTicketSummary)
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.get("/api/_sys/v/tickets/:ticketId", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.ticketId)) return res.status(400).json({ ok: false, error: "Invalid ticket ID" });
+      const t = await SupportTicket.findById(req.params.ticketId).select("-attachments.data").lean();
+      if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
+      if (t.unreadByAdmin) {
+        SupportTicket.updateOne({ _id: t._id }, { $set: { unreadByAdmin: false } }).catch(() => {});
+        t.unreadByAdmin = false;
+      }
+      res.json({ ok: true, ticket: serializeVaultTicketDetail(t) });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.get("/api/_sys/v/tickets/:ticketId/attachments/:attId", requireAdminVault, async (req, res) => {
+    try {
+      const id = String(req.params.ticketId || "").trim();
+      const attId = cleanStr(req.params.attId || "", 64);
+      if (!mongoose.Types.ObjectId.isValid(id) || !attId) return res.status(400).json({ ok: false, error: "Invalid attachment request" });
+      const t = await SupportTicket.findById(id).select("ownerId attachments").lean();
+      if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
+      const att = (t.attachments || []).find((a) => a.attId === attId);
+      if (!att || !att.data) return res.status(404).json({ ok: false, error: "Attachment not found" });
+
+      const rawBuf = Buffer.isBuffer(att.data) ? att.data : (att.data.buffer ? Buffer.from(att.data.buffer) : Buffer.from(att.data));
+      res.setHeader("Content-Type", att.mimeType || "application/octet-stream");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "no-store, private");
+      const disp = (att.kind === "image" || att.kind === "video") ? "inline" : "attachment";
+      res.setHeader("Content-Disposition", disp + '; filename="' + String(att.filename || "attachment").replace(/[^a-zA-Z0-9._-]/g, "_") + '"');
+      res.send(rawBuf);
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   app.post("/api/_sys/v/tickets/:ticketId/reply", requireAdminVault, async (req, res) => {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.ticketId)) return res.status(400).json({ ok: false, error: "Invalid ticket ID" });
-      const t = await SupportTicket.findById(req.params.ticketId);
+      const t = await SupportTicket.findById(req.params.ticketId).select("-attachments.data");
       if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
-      const body = cleanStr((req.body && req.body.message) || "", 2000);
-      const nextStatus = cleanStr((req.body && req.body.status) || "replied", 24);
-      if (!body) return res.status(400).json({ ok: false, error: "Reply message required" });
-      t.replies = Array.isArray(t.replies) ? t.replies : [];
-      t.replies.push({ author: req.user.username, role: "admin", message: body, channel: "hub", createdAt: new Date() });
+
+      const b = req.body || {};
+      const text = cleanStr(b.text || b.message || "", 4000);
+      const nextStatus = cleanStr(b.nextStatus || b.status || "", 24);
+      if (!text) return res.status(400).json({ ok: false, error: "Reply message cannot be empty." });
+
+      const deliveryChannels = ["hub"];
+      let tgOk = false, emOk = false;
+      if (b.sendTelegram !== false && b.sendTelegram) {
+        const tgRes = await sendUserTelegramAlert(t.ownerId, {
+          code: "SUPPORT_REPLY", severity: "info",
+          title: "Reply on " + t.ticketCode + ": " + t.subject,
+          actor: req.user.username, message: text.slice(0, 600),
+          fields: { Ticket: t.ticketCode, From: "@" + req.user.username }, tab: "support"
+        }, { ignoreEnabled: true }).catch(() => ({ ok: false }));
+        if (tgRes && tgRes.ok) { tgOk = true; deliveryChannels.push("telegram"); }
+      }
+      if (b.sendEmail) {
+        const emRes = await sendUserEmailAlert(t.ownerId, {
+          code: "SUPPORT_REPLY", severity: "info",
+          title: "Reply on " + t.ticketCode + ": " + t.subject,
+          actor: req.user.username, message: text.slice(0, 1000),
+          fields: { Ticket: t.ticketCode, From: "@" + req.user.username }, tab: "support"
+        }, { ignoreEnabled: true, ignoreVerified: true }).catch(() => ({ ok: false }));
+        if (emRes && emRes.ok) { emOk = true; deliveryChannels.push("email"); }
+      }
+
+      const prevStatus = t.status;
+      const msgObj = {
+        msgId: "msg_" + crypto.randomBytes(6).toString("hex"),
+        senderRole: "admin",
+        senderName: req.user.username || "founder",
+        text,
+        deliveryChannels,
+        createdAt: new Date()
+      };
+      t.messages = Array.isArray(t.messages) ? t.messages : [];
+      t.messages.push(msgObj);
+      t.unreadByUser = true;
+      t.unreadByAdmin = false;
+      t.lastActivityAt = new Date();
       if (["open", "in_progress", "replied", "resolved", "closed"].includes(nextStatus)) t.status = nextStatus;
+      else if (t.status === "open" || t.status === "in_progress") t.status = "replied";
       await t.save();
-      broadcastToOwner(String(t.ownerId), "support_reply", { ticketCode: t.ticketCode, subject: t.subject, status: t.status });
-      sendUserTelegramAlert(t.ownerId, { code: "SUPPORT_REPLY", severity: "info", title: "Reply on Ticket " + t.ticketCode, message: body.slice(0, 300) }).catch(() => {});
-      sendUserEmailAlert(t.ownerId, { code: "SUPPORT_REPLY", severity: "info", title: "Reply on Ticket " + t.ticketCode, message: body.slice(0, 500) }).catch(() => {});
-      res.json({ ok: true, status: t.status, message: "Reply sent to @" + t.username });
+
+      broadcastToOwner(String(t.ownerId), "support_reply", {
+        ticketId: String(t._id), ticketCode: t.ticketCode, subject: t.subject,
+        status: t.status, from: req.user.username, preview: text.slice(0, 140)
+      });
+      recordAdminAudit(req, {
+        ownerId: t.ownerId, targetUserId: t.ownerId, category: "SYSTEM", action: "admin_ticket_reply", level: "info",
+        ip: extractClientIp(req), before: { status: prevStatus }, after: { status: t.status, msgId: msgObj.msgId, deliveryChannels },
+        message: "Replied to ticket " + t.ticketCode + " (@" + t.username + ")"
+      });
+      emitAdminEvent("ticket_update", { ticketId: String(t._id), status: t.status });
+
+      res.json({
+        ok: true,
+        status: t.status,
+        msgId: msgObj.msgId,
+        delivery: { hub: true, telegram: tgOk, email: emOk },
+        message: "Reply saved to conversation (Hub: OK" + (b.sendTelegram ? (", TG: " + (tgOk ? "OK" : "Skipped")) : "") + (b.sendEmail ? (", Email: " + (emOk ? "OK" : "Skipped")) : "") + ")"
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/tickets/:ticketId/status", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.ticketId)) return res.status(400).json({ ok: false, error: "Invalid ticket ID" });
+      const status = cleanStr((req.body && req.body.status) || "", 24);
+      if (!["open", "in_progress", "replied", "resolved", "closed"].includes(status)) return res.status(400).json({ ok: false, error: "Invalid ticket status" });
+      const t = await SupportTicket.findById(req.params.ticketId).select("-attachments.data");
+      if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
+      const prevStatus = t.status;
+      t.status = status;
+      t.lastActivityAt = new Date();
+      t.unreadByAdmin = false;
+      await t.save();
+      recordAdminAudit(req, { ownerId: t.ownerId, targetUserId: t.ownerId, category: "SYSTEM", action: "admin_ticket_status", level: "info", ip: extractClientIp(req), before: { status: prevStatus }, after: { status }, message: "Updated ticket " + t.ticketCode + " status -> " + status });
+      emitAdminEvent("ticket_update", { ticketId: String(t._id), status });
+      res.json({ ok: true, status, message: "Ticket " + t.ticketCode + " marked " + status + "." });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   app.delete("/api/_sys/v/tickets/:ticketId", requireAdminVault, async (req, res) => {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.ticketId)) return res.status(400).json({ ok: false, error: "Invalid ticket ID" });
-      await SupportTicket.deleteOne({ _id: req.params.ticketId });
+      const t = await SupportTicket.findByIdAndDelete(req.params.ticketId).select("ticketCode ownerId username").lean();
+      if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
+      recordAdminAudit(req, { ownerId: t.ownerId, targetUserId: t.ownerId, category: "SYSTEM", action: "admin_ticket_delete", ip: extractClientIp(req), message: "Deleted ticket " + t.ticketCode });
+      emitAdminEvent("ticket_update", { ticketId: req.params.ticketId, deleted: true });
       res.json({ ok: true, deleted: true });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1458,6 +2026,7 @@ function attachAdminVaultRoutes(app, deps) {
       const status = cleanStr((req.body && req.body.status) || "", 20);
       if (!["pending", "verified", "rejected"].includes(status)) return res.status(400).json({ ok: false, error: "Invalid status" });
       await SponsorTip.updateOne({ _id: req.params.tipId }, { $set: { status } });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_tip_status", level: "info", ip: extractClientIp(req), after: { tipId: req.params.tipId, status }, message: "Sponsor tip " + req.params.tipId + " -> " + status });
       res.json({ ok: true, status });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
@@ -1466,52 +2035,78 @@ function attachAdminVaultRoutes(app, deps) {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.tipId)) return res.status(400).json({ ok: false, error: "Invalid tip ID" });
       await SponsorTip.deleteOne({ _id: req.params.tipId });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_tip_delete", ip: extractClientIp(req), message: "Deleted sponsor tip " + req.params.tipId });
       res.json({ ok: true, deleted: true });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 15. MODULE 8: GLOBAL AUDIT LOGS, ERROR TRACKER & ALERTS
-  // ==========================================================================
+  // 15. MODULE 8: GLOBAL AUDIT LOGS, ERROR TRACKER & ALERTS (Paginated, Filtered, Stack-Redacted)
   app.get("/api/_sys/v/logs", requireAdminVault, async (req, res) => {
     try {
       const kind = cleanStr(req.query.kind || "audit", 20);
       const q = cleanStr(req.query.q || "", 80);
+      const cat = cleanStr(req.query.category || "", 24);
+      const { page, limit, skip } = parsePagination(req, 40, 120);
       const escRe = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") : null;
 
       if (kind === "errors") {
         const filter = escRe ? { $or: [{ code: escRe }, { message: escRe }, { ip: escRe }, { path: escRe }] } : {};
-        const rows = await ErrorLog.find(filter).sort({ timestamp: -1 }).limit(120).lean();
-        return res.json({ ok: true, items: rows.map((e) => ({ id: String(e._id), source: e.source, statusCode: e.statusCode, code: e.code, message: e.message, path: e.path, method: e.method, ip: e.ip, resolved: Boolean(e.resolved), stack: (e.stack || "").slice(0, 1200), timestamp: e.timestamp })) });
+        const [total, rows] = await Promise.all([
+          ErrorLog.countDocuments(filter),
+          ErrorLog.find(filter).select("-stack").sort({ timestamp: -1 }).skip(skip).limit(limit).lean()
+        ]);
+        return res.json({
+          ok: true,
+          pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+          items: rows.map((e) => ({ id: String(e._id), source: e.source, statusCode: e.statusCode, code: e.code, message: e.message, path: e.path, method: e.method, ip: e.ip, resolved: Boolean(e.resolved), timestamp: e.timestamp }))
+        });
       }
       if (kind === "alerts") {
-        const rows = await Alert.find({}).sort({ createdAt: -1 }).limit(100).lean();
+        const filter = escRe ? { $or: [{ code: escRe }, { title: escRe }, { message: escRe }, { nodeId: escRe }] } : {};
+        const [total, rows] = await Promise.all([
+          Alert.countDocuments(filter),
+          Alert.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean()
+        ]);
         const oIds = Array.from(new Set(rows.map((a) => String(a.ownerId))));
         const us = await User.find({ _id: { $in: oIds } }).select("username").lean();
         const uMap = new Map(us.map((u) => [String(u._id), u.username]));
-        return res.json({ ok: true, items: rows.map((a) => ({ id: String(a._id), ownerId: String(a.ownerId), ownerUsername: uMap.get(String(a.ownerId)) || "unknown", nodeId: a.nodeId, code: a.code, title: a.title || a.code, severity: a.severity, status: a.status || "open", message: a.message, resolved: a.status === "resolved", createdAt: a.createdAt })) });
+        return res.json({
+          ok: true,
+          pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+          items: rows.map((a) => ({ id: String(a._id), ownerId: String(a.ownerId), ownerUsername: uMap.get(String(a.ownerId)) || "unknown", nodeId: a.nodeId, code: a.code, title: a.title || a.code, severity: a.severity, status: a.status || "open", message: a.message, resolved: a.status === "resolved", createdAt: a.createdAt }))
+        });
       }
-      const filter = escRe ? { $or: [{ actor: escRe }, { action: escRe }, { message: escRe }, { ip: escRe }, { category: escRe }] } : {};
-      const rows = await AuditLog.find(filter).sort({ timestamp: -1 }).limit(150).lean();
-      return res.json({ ok: true, items: rows.map((a) => ({ id: String(a._id), category: a.category, action: a.action, level: a.level, actor: a.actor, ip: a.ip, nodeId: a.nodeId, message: a.message, timestamp: a.timestamp })) });
+      const filter = {};
+      if (cat && cat !== "ALL") filter.category = cat;
+      if (escRe) filter.$or = [{ actor: escRe }, { action: escRe }, { message: escRe }, { ip: escRe }, { category: escRe }];
+      const [total, rows] = await Promise.all([
+        AuditLog.countDocuments(filter),
+        AuditLog.find(filter).sort({ timestamp: -1 }).skip(skip).limit(limit).lean()
+      ]);
+      return res.json({
+        ok: true,
+        pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
+        items: rows.map((a) => ({ id: String(a._id), category: a.category, action: a.action, level: a.level, actor: a.actor, ip: a.ip, nodeId: a.nodeId, message: a.message, meta: a.meta || null, timestamp: a.timestamp }))
+      });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
   app.post("/api/_sys/v/logs/resolve-errors", requireAdminVault, async (req, res) => {
     try {
       const del = Boolean(req.body && req.body.purge);
+      const ip = extractClientIp(req);
       if (del) {
         const r = await ErrorLog.deleteMany({});
+        recordAdminAudit(req, { category: "SYSTEM", action: "admin_purge_errors", ip, after: { count: r.deletedCount || 0 }, message: "Purged " + (r.deletedCount || 0) + " error logs" });
         return res.json({ ok: true, count: r.deletedCount || 0, message: "Purged " + (r.deletedCount || 0) + " error logs." });
       }
       const r = await ErrorLog.updateMany({ resolved: false }, { $set: { resolved: true } });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_resolve_errors", level: "info", ip, after: { count: r.modifiedCount || 0 }, message: "Marked " + (r.modifiedCount || 0) + " errors resolved" });
       return res.json({ ok: true, count: r.modifiedCount || 0, message: "Marked " + (r.modifiedCount || 0) + " errors resolved." });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 16. MODULE 9: PLATFORM BROADCAST, MAINTENANCE & POLICY FLAGS
-  // ==========================================================================
+  // 16. MODULE 9: PLATFORM BROADCAST & POLICY
   app.get("/api/_sys/v/platform", requireAdminVault, (_req, res) => {
     res.json({ ok: true, settings: getPlatformSettings() });
   });
@@ -1537,18 +2132,22 @@ function attachAdminVaultRoutes(app, deps) {
         requireByoMongoForSnapshots: Boolean(b.requireByoMongoForSnapshots),
         hubSnapshotCapMb: Math.max(0.5, Math.min(16, Number(b.hubSnapshotCapMb || 2))),
         requireEmailVerification: Boolean(b.requireEmailVerification),
-        maxNodesPerUser: Math.max(1, Math.min(500, Number(b.maxNodesPerUser || 20))),
-        maxTokensPerUser: Math.max(1, Math.min(1000, Number(b.maxTokensPerUser || 60)))
+        maxNodesPerUser: Math.max(1, Math.min(500, Number(b.maxNodesPerUser || cur.maxNodesPerUser || 20))),
+        maxTokensPerUser: Math.max(1, Math.min(1000, Number(b.maxTokensPerUser || cur.maxTokensPerUser || 60)))
       });
       await savePlatformSettings(next, req.user.username);
-      recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "admin_update_platform", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Updated global platform settings (maint=" + next.maintenanceMode + ", signupsOff=" + next.signupsDisabled + ", banner=" + next.announcement.active + ")" });
+      recordAdminAudit(req, {
+        category: "CONFIG", action: "admin_update_platform", ip: extractClientIp(req),
+        before: { maintenanceMode: cur.maintenanceMode, signupsDisabled: cur.signupsDisabled, requireByo: cur.requireByoMongoForSnapshots },
+        after: { maintenanceMode: next.maintenanceMode, signupsDisabled: next.signupsDisabled, requireByo: next.requireByoMongoForSnapshots, maxNodesPerUser: next.maxNodesPerUser, maxTokensPerUser: next.maxTokensPerUser },
+        message: "Updated global platform settings (maint=" + next.maintenanceMode + ", signupsOff=" + next.signupsDisabled + ")"
+      });
+      emitAdminEvent("platform_update", { maintenanceMode: next.maintenanceMode });
       res.json({ ok: true, settings: next, message: "Platform settings saved & applied live!" });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
-  // ==========================================================================
-  // 17. MODULE 10: VAULT SECURITY, 2FA & DB MAINTENANCE
-  // ==========================================================================
+  // 17. MODULE 10: VAULT SECURITY, 2FA, DB MAINTENANCE & ATLAS GUARD
   app.get("/api/_sys/v/vault-config", requireAdminVault, async (req, res) => {
     try {
       const vCfg = await getVaultConfig();
@@ -1568,7 +2167,8 @@ function attachAdminVaultRoutes(app, deps) {
       res.json({
         ok: true,
         envLocked: Boolean(String(process.env.ADMIN_VAULT_SECRET || "").trim()),
-        require2fa: Boolean(vCfg.require2fa || String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true"),
+        productionMfaEnforced: String(process.env.NODE_ENV || "").toLowerCase() === "production",
+        require2fa: Boolean(vCfg.require2fa || String(process.env.ADMIN_REQUIRE_2FA || "").toLowerCase() === "true" || String(process.env.NODE_ENV || "").toLowerCase() === "production"),
         rotatedAt: vCfg.rotatedAt || null,
         vaultSessions: sessions.map((s) => ({ id: String(s._id), username: s.username, ip: s.ip, ua: s.userAgent, lastActiveAt: s.lastActiveAt, expiresAt: s.expiresAt, current: String(s._id) === String(req.adminVault._id) })),
         collections
@@ -1582,14 +2182,18 @@ function attachAdminVaultRoutes(app, deps) {
       const ip = extractClientIp(req);
 
       if (action === "toggle_2fa") {
+        if (String(process.env.NODE_ENV || "").toLowerCase() === "production" && !req.body.require2fa) {
+          return res.status(400).json({ ok: false, error: "Mandatory 2FA cannot be disabled in production mode." });
+        }
         const vCfg = await getVaultConfig();
         const next = Object.assign({}, vCfg, { require2fa: Boolean(req.body.require2fa) });
         await PlatformSetting.findOneAndUpdate({ key: "admin_vault_config" }, { $set: { value: next, updatedBy: req.user.username } }, { upsert: true });
+        recordAdminAudit(req, { category: "CONFIG", action: "admin_toggle_vault_2fa", ip, before: { require2fa: Boolean(vCfg.require2fa) }, after: { require2fa: next.require2fa }, message: "Vault 2FA -> " + next.require2fa });
         return res.json({ ok: true, require2fa: next.require2fa, message: "Mandatory 2FA OTP " + (next.require2fa ? "ENABLED" : "DISABLED") });
       }
       if (action === "rotate_passphrase") {
         if (String(process.env.ADMIN_VAULT_SECRET || "").trim()) {
-          return res.status(400).json({ ok: false, error: "Vault passphrase is locked via ADMIN_VAULT_SECRET env variable. Update it in Render Environment." });
+          return res.status(400).json({ ok: false, error: "Vault passphrase is locked via ADMIN_VAULT_SECRET env variable." });
         }
         const curPass = String(req.body.currentPassword || "");
         const newSecret = String(req.body.newVaultSecret || "");
@@ -1602,13 +2206,15 @@ function attachAdminVaultRoutes(app, deps) {
         const next = Object.assign({}, vCfg, { passphraseSalt: hashed.salt, passphraseHash: hashed.hash, rotatedAt: new Date().toISOString() });
         await PlatformSetting.findOneAndUpdate({ key: "admin_vault_config" }, { $set: { value: next, updatedBy: req.user.username } }, { upsert: true });
         await AdminVaultSession.deleteMany({ _id: { $ne: req.adminVault._id } });
-        recordAuditLog({ ownerId: req.user._id, category: "PASSWORD", action: "admin_vault_passphrase_rotated", level: "warn", actor: req.user.username, ip, message: "Rotated Master Admin Vault Passphrase" });
+        recordAdminAudit(req, { category: "PASSWORD", action: "admin_vault_passphrase_rotated", ip, message: "Rotated Master Admin Vault Passphrase & revoked other Vault sessions" });
         return res.json({ ok: true, message: "Vault Passphrase rotated & other vault sessions invalidated!" });
       }
       if (action === "test_bridges") {
         const payload = { code: "ADMIN_BRIDGE_TEST", severity: "info", title: "RedRelay Admin Vault Bridge Ping", actor: req.user.username, message: "Test notification triggered from Super Admin Command Center.", fields: { IP: ip } };
         const [tg, em] = await Promise.allSettled([sendAdminOpsAlert(payload), sendAdminEmailAlert(payload)]);
-        return res.json({ ok: true, message: "Dispatched test alerts -> Telegram: " + tg.status + " | Email: " + em.status });
+        const tgOk = tg.status === "fulfilled" && tg.value && tg.value.ok;
+        const emOk = em.status === "fulfilled" && em.value && em.value.ok;
+        return res.json({ ok: true, delivery: { telegram: Boolean(tgOk), email: Boolean(emOk) }, message: "Bridge test -> Telegram: " + (tgOk ? "OK" : "FAIL/OFF") + " | Email: " + (emOk ? "OK" : "FAIL/OFF") });
       }
       if (action === "db_cleanup") {
         const now = new Date();
@@ -1618,27 +2224,30 @@ function attachAdminVaultRoutes(app, deps) {
           ErrorLog.deleteMany({ resolved: true })
         ]);
         const total = (sDel.deletedCount || 0) + (pDel.deletedCount || 0) + (eDel.deletedCount || 0);
+        recordAdminAudit(req, { category: "SYSTEM", action: "admin_db_cleanup", level: "info", ip, after: { total }, message: "Cleaned " + total + " stale DB records" });
         return res.json({ ok: true, deleted: total, message: "Cleaned " + total + " stale records (sessions=" + (sDel.deletedCount || 0) + ", pairings=" + (pDel.deletedCount || 0) + ", resolvedErrors=" + (eDel.deletedCount || 0) + ")." });
       }
       return res.status(400).json({ ok: false, error: "Unknown vault config action" });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
+
   app.get("/api/_sys/v/guard/status", requireAdminVault, (_req, res) => {
     res.json({ ok: true, guard: getPlatformGuardStatus() });
   });
   app.post("/api/_sys/v/guard/run", requireAdminVault, async (req, res) => {
     try {
       const out = await runAtlasStorageGuard({ force: true, aggressive: Boolean(req.body && req.body.aggressive), actor: req.user.username });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_atlas_guard_run", level: "info", ip: extractClientIp(req), after: { cleaned: out.totalCleaned || 0 }, message: "Atlas Auto-Guard cleaned " + (out.totalCleaned || 0) + " records" });
       res.json({ ok: true, result: out, message: "Atlas Auto-Guard cleaned " + (out.totalCleaned || 0) + " stale record(s). Usage: " + (out.after ? out.after.pct + "%" : "N/A") });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
   app.post("/api/_sys/v/digest/send", requireAdminVault, async (req, res) => {
     try {
       const out = await sendDailyAdminDigest({ force: true, actor: req.user.username });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_digest_sent", level: "info", ip: extractClientIp(req), after: out, message: "Dispatched daily morning digest" });
       res.json({ ok: true, result: out, message: "Daily Morning Digest dispatched (TG=" + out.telegram + " | Email=" + out.email + ")." });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
-
 }
 
 module.exports = {
@@ -1648,5 +2257,6 @@ module.exports = {
   getPlatformSettings,
   loadPlatformSettingsOnStartup,
   revokeVaultCookieForRequest,
-  attachAdminVaultRoutes
+  attachAdminVaultRoutes,
+  emitAdminEvent
 };

@@ -10,6 +10,7 @@
   let selectedAvatar = "crimson";
   let selectedEmblem = "initials";
   let revealObs = null;
+  let emailEditMode = false;
 
   const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
 
@@ -237,9 +238,9 @@
               '<div class="flex items-center gap-6"><span class="badge b-amber" id="rrPfEmStageBadge">IN PRODUCTION</span><span class="badge b-purple" id="rrPfEmVerifyBadge">UNVERIFIED</span></div>' +
             "</div>" +
             '<div class="muted text-xs" id="rrPfEmHint">Dedicated Email Server bridge is currently <strong>In Production</strong>. Configure your alert email &amp; verification preferences now — delivery activates automatically once the Email Server goes live.</div>' +
-            '<div class="rr-pf-em-form-grid">' +
-              '<div class="field" style="margin:0;"><label>Alert &amp; Verification Email</label><input id="rrPfEmAddrIn" type="email" class="mono" placeholder="you@domain.com" autocomplete="email" /></div>' +
-              '<div class="field" style="margin:0;"><label>6-Digit Verification Code</label><div class="rr-pf-em-otp-row"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" /><button type="button" class="btn btn-ghost btn-sm" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-sm" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
+            '<div class="rr-pf-em-form-grid" id="rrPfEmFormGrid">' +
+              '<div class="field" style="margin:0;"><label>Alert &amp; Verification Email</label><input id="rrPfEmAddrIn" type="email" class="mono" placeholder="you@domain.com" autocomplete="email" /><div id="rrPfEmVerifiedBar" class="rr-pf-em-status-row hidden"><span class="rr-pf-em-status-ok" id="rrPfEmVerifiedTxt">Email verified and active.</span><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmChangeBtn">Change Email</button></div><div id="rrPfEmCancelBar" class="rr-pf-em-status-row hidden"><span id="rrPfEmPendingNote">Enter your new email, click Send Code, then Verify.</span><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmCancelChangeBtn">Cancel</button></div></div>' +
+              '<div class="field" id="rrPfEmCodeWrap" style="margin:0;"><label>6-Digit Verification Code</label><div class="rr-pf-em-otp-row"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" /><button type="button" class="btn btn-ghost btn-sm" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-sm" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
             "</div>" +
             '<div class="rr-pf-em-chips">' +
               '<label class="rr-pf-em-chip is-master"><input type="checkbox" id="rrPfEmEnableChk" /> Enable Alerts</label>' +
@@ -420,6 +421,37 @@
     }
   }
 
+  function syncEmailVerifyUi() {
+    const em = (profileCache && profileCache.integrations && profileCache.integrations.email) || {};
+    const userEmail = (profileCache && profileCache.user && profileCache.user.email) || "";
+    const isVerified = Boolean(em.verified);
+    const showCodeBox = !isVerified || emailEditMode;
+
+    const grid = document.getElementById("rrPfEmFormGrid");
+    const addrIn = document.getElementById("rrPfEmAddrIn");
+    const codeWrap = document.getElementById("rrPfEmCodeWrap");
+    const verBar = document.getElementById("rrPfEmVerifiedBar");
+    const cancelBar = document.getElementById("rrPfEmCancelBar");
+    const verTxt = document.getElementById("rrPfEmVerifiedTxt");
+    const pendNote = document.getElementById("rrPfEmPendingNote");
+
+    if (grid) grid.classList.toggle("is-verified-locked", !showCodeBox);
+    if (codeWrap) codeWrap.classList.toggle("hidden", !showCodeBox);
+    if (verBar) verBar.classList.toggle("hidden", !(isVerified && !emailEditMode));
+    if (cancelBar) cancelBar.classList.toggle("hidden", !(isVerified && emailEditMode));
+    if (addrIn) {
+      addrIn.readOnly = isVerified && !emailEditMode;
+      addrIn.placeholder = emailEditMode ? "Enter new email address" : "you@domain.com";
+      if (!emailEditMode && (em.address || userEmail)) addrIn.value = em.address || userEmail;
+    }
+    if (verTxt) {
+      verTxt.textContent = "Verified" + (em.verifiedAt ? (" on " + new Date(em.verifiedAt).toLocaleDateString()) : "") + " - active for alerts & recovery.";
+    }
+    if (pendNote) {
+      pendNote.textContent = em.pendingEmail ? ("Code sent to " + em.pendingEmail + ". Enter it on the right.") : "Enter your new email, click Send Code, then Verify.";
+    }
+  }
+
   function hydrateProfileUi() {
     if (!profileCache) return;
     const u = profileCache.user || {};
@@ -564,7 +596,7 @@
       emVerB.className = "badge " + (em.verified ? "b-green" : "b-purple");
     }
     const emAddrIn = document.getElementById("rrPfEmAddrIn");
-    if (emAddrIn && !emAddrIn.value) emAddrIn.value = em.address || (profileCache.user && profileCache.user.email) || "";
+    if (emAddrIn && !emAddrIn.value && !emailEditMode) emAddrIn.value = em.address || (profileCache.user && profileCache.user.email) || "";
     const emEn = document.getElementById("rrPfEmEnableChk");
     if (emEn) emEn.checked = Boolean(em.enabled);
     const emEv = em.events || {};
@@ -577,6 +609,7 @@
     if (em.bridgeReady) {
       setTxt("rrPfEmHint", "Email Server bridge connected (" + (em.fromEmail || "alerts") + ")." + (em.lastTestAt ? (" Last test: " + (em.lastTestOk ? "OK" : "FAILED")) : ""));
     }
+    syncEmailVerifyUi();
 
     // Upcoming Roadmap Waitlist
     const votes = new Set(m.waitlistVotes || []);
@@ -856,12 +889,39 @@
       catch (err) { window.toast(err.message, { type: "error" }); }
     });
 
+    on("rrPfEmChangeBtn", "click", () => {
+      emailEditMode = true;
+      const addrIn = document.getElementById("rrPfEmAddrIn");
+      const codeIn = document.getElementById("rrPfEmCodeIn");
+      if (codeIn) codeIn.value = "";
+      if (addrIn) { addrIn.value = ""; addrIn.readOnly = false; }
+      syncEmailVerifyUi();
+      if (addrIn) addrIn.focus();
+    });
+
+    on("rrPfEmCancelChangeBtn", "click", () => {
+      emailEditMode = false;
+      const codeIn = document.getElementById("rrPfEmCodeIn");
+      if (codeIn) codeIn.value = "";
+      syncEmailVerifyUi();
+    });
+
     on("rrPfEmSendCodeBtn", "click", async () => {
       try {
-        const email = (document.getElementById("rrPfEmAddrIn").value || "").trim();
+        const email = (document.getElementById("rrPfEmAddrIn").value || "").trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return window.toast("Enter a valid email address first.", { type: "warning" });
+        }
+        const em = (profileCache && profileCache.integrations && profileCache.integrations.email) || {};
+        const curEmail = String(em.address || (profileCache && profileCache.user && profileCache.user.email) || "").trim().toLowerCase();
+        if (emailEditMode && em.verified && email === curEmail) {
+          return window.toast("Enter a different email address to change.", { type: "warning" });
+        }
         const r = await window.api("/api/profile/email/send-code", { method: "POST", body: { email } });
-        window.toast(r.message || "Verification code processed", { type: r.inProduction ? "info" : "success" });
-        refreshProfileHub();
+        window.toast(r.message || "Verification code sent!", { type: r.inProduction ? "info" : "success" });
+        await refreshProfileHub();
+        const codeIn = document.getElementById("rrPfEmCodeIn");
+        if (codeIn && !r.inProduction) codeIn.focus();
       } catch (err) { window.toast(err.message, { type: "error" }); }
     });
 
@@ -869,14 +929,22 @@
       try {
         const code = (document.getElementById("rrPfEmCodeIn").value || "").trim();
         const r = await window.api("/api/profile/email/verify-code", { method: "POST", body: { code } });
-        document.getElementById("rrPfEmCodeIn").value = "";
-        window.toast("Email verified: " + (r.email || ""), { type: "success" });
-        refreshProfileHub();
+        emailEditMode = false;
+        const codeIn = document.getElementById("rrPfEmCodeIn");
+        const addrIn = document.getElementById("rrPfEmAddrIn");
+        if (codeIn) codeIn.value = "";
+        if (addrIn && r.email) addrIn.value = r.email;
+        window.toast("Email verified & updated: " + (r.email || ""), { type: "success" });
+        await refreshProfileHub();
       } catch (err) { window.toast(err.message, { type: "error" }); }
     });
 
     on("rrPfEmSaveBtn", "click", async () => {
       try {
+        const emNow = (profileCache && profileCache.integrations && profileCache.integrations.email) || {};
+        if (emailEditMode && emNow.verified) {
+          return window.toast("Verify the new email code first, or click Cancel to keep your current email.", { type: "warning" });
+        }
         const getChk = (id) => Boolean(document.getElementById(id) && document.getElementById(id).checked);
         await window.api("/api/profile/integrations/email", {
           method: "POST",

@@ -42,7 +42,7 @@ function getAdminAllowlist() {
 }
 
 function isSupportAdmin(userDoc) {
-  if (!userDoc) return false;
+  if (!userDoc || userDoc.suspended) return false;
   if (String(userDoc.role || "").toLowerCase() === "admin") return true;
   const { usernames, emails } = getAdminAllowlist();
   const u = String(userDoc.username || "").trim().toLowerCase();

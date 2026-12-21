@@ -395,3 +395,28 @@
   .rr-pf-em-otp-row input { flex: 1 1 100%; }
   .rr-pf-em-otp-row .btn { flex: 1 1 calc(50% - 4px); }
 }
+
+/* Verified Email Locked State & Change Email Row */
+#rrPfCardEmail .rr-pf-em-form-grid.is-verified-locked {
+  grid-template-columns: minmax(0, 1fr);
+}
+#rrPfCardEmail input[readonly] {
+  opacity: 0.92;
+  cursor: default;
+  border-color: rgba(16, 185, 129, 0.42);
+  background: rgba(16, 185, 129, 0.06);
+}
+.rr-pf-em-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.rr-pf-em-status-ok {
+  color: var(--green, #10b981);
+  font-weight: 600;
+}

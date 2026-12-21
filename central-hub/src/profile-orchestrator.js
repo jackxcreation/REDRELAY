@@ -707,6 +707,14 @@ function attachProfileRoutes(app, deps) {
         if (dup) return res.status(409).json({ ok: false, error: "Email address is already in use by another account" });
         userDoc.email = ver.pendingEmail;
       }
+      const curInteg = Object.assign({}, userDoc.integrations || {});
+      const prevEm = Object.assign({}, curInteg.email || {});
+      if (prevEm.address !== userDoc.email) {
+        prevEm.address = userDoc.email;
+        curInteg.email = prevEm;
+        userDoc.integrations = curInteg;
+        userDoc.markModified("integrations");
+      }
       userDoc.emailVerified = true;
       userDoc.emailVerifiedAt = new Date();
       userDoc.emailVerification = {};
