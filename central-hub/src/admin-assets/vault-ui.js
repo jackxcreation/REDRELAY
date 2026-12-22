@@ -14,15 +14,29 @@
   let ovCache = null;
 
   let selectedUserId = null;
-  let selectedUserSub = "account"; // account | infra | ws | tokens | sessions | github | alerts | tickets | storage
+  let selectedUserSub = "account"; // account | infra | ws | tokens | sessions | github | alerts | tickets | storage | quotas
   let workbenchNode = null; // { nodeId, nodeName, ownerId, ownerUsername, db, mode }
   let selectedTicketId = null;
   let connFilterUserId = "";
   let usersQuery = { q: "", filter: "all", page: 1 };
   let tokensQuery = { q: "", page: 1 };
   let ticketsQuery = { status: "all", priority: "all", unread: false, q: "", page: 1 };
-  let logsQuery = { kind: "audit", category: "ALL", q: "", page: 1 };
+  let logsQuery = { kind: "audit", category: "ALL", q: "", actor: "", action: "", from: "", to: "", page: 1 };
+  let snapQuery = { logicalNodeId: "", ownerId: "", page: 1 };
+  let impState = null; // {active, founderUsername, targetUsername, targetUserId, expiresAt} once checked on open
+  let impCheckPending = false;
+  let pendingScrollId = null; // palette deep-link target, consumed after next render
+  let pendingFocusId = null;
   let lastFocusEl = null;
+  let lastApiMs = null;
+  let lastLogsItems = [];
+  let lastLogsKind = "audit";
+  let cachedUsers = []; // last rendered users page, for palette jump (no extra fetch)
+  let cachedNodes = []; // last rendered fleet list, for palette jump (no extra fetch)
+  let ovHistory = []; // session-only overview samples for sparklines (max 60)
+  let ovCounted = false; // count-up runs on first overview render only
+  let paletteState = null; // { items, filtered, active } while palette open
+  let vaultKeyHandlerOn = false;
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
   const fmtB = (b) => {
@@ -48,6 +62,16 @@
     let t = null;
     return (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
   };
+  const reducedMotion = () => { try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
+  const lsGet = (k) => { try { return window.localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { window.localStorage.setItem(k, v); } catch {} };
+  const lowEndOn = () => { const r = document.getElementById("rrAdmOverlay"); return Boolean(r && r.classList.contains("rr-adm-lowend")); };
+  const emptyHtml = (msg) => '<div class="rr-adm-empty">' + esc(msg) + '</div>';
+  const emptyRow = (cols, msg) => '<tr><td colspan="' + cols + '">' + emptyHtml(msg) + '</td></tr>';
+  const skeletonHtml = () =>
+    '<div class="rr-adm-skeleton" aria-busy="true" aria-label="Loading">' +
+    [92, 68, 80, 54, 74].map((w) => '<div class="rr-adm-skel-line" style="width:' + w + '%;"></div>').join("") +
+    '</div>';
 
   function statusPillHtml(label, state) {
     const s = String(state || "unknown").toLowerCase();
@@ -66,34 +90,54 @@
     if (!el) return;
     const tStr = lastSyncIso ? new Date(lastSyncIso).toLocaleTimeString() : "--";
     if (sseState === "live") {
-      el.className = "rr-adm-badge green";
+      el.className = "rr-adm-badge green rr-adm-strip-pill";
       el.textContent = "LIVE SSE | " + tStr;
     } else if (sseState === "polling") {
-      el.className = "rr-adm-badge amber";
+      el.className = "rr-adm-badge amber rr-adm-strip-pill";
       el.textContent = "SYNC POLL | " + tStr;
     } else {
-      el.className = "rr-adm-badge red";
+      el.className = "rr-adm-badge red rr-adm-strip-pill";
       el.textContent = "RECONNECTING | " + tStr;
     }
+  }
+
+  function updateApiPill() {
+    const el = document.getElementById("rrAdmApiPill");
+    if (!el) return;
+    el.textContent = lastApiMs === null ? "API --ms" : "API " + lastApiMs + "ms";
   }
 
   async function vApi(url, opts) {
     const o = opts || {};
     const headers = { "X-Requested-With": "RedRelayUI", "X-Admin-Nonce": csrfNonce };
     if (o.body !== undefined) headers["Content-Type"] = "application/json";
-    const res = await fetch(url, {
-      method: o.method || "GET",
-      credentials: "same-origin",
-      headers,
-      signal: o.signal,
-      body: o.body !== undefined ? JSON.stringify(o.body) : undefined
-    });
+    const t0 = (window.performance && performance.now) ? performance.now() : Date.now();
+    let res;
+    try {
+      res = await fetch(url, {
+        method: o.method || "GET",
+        credentials: "same-origin",
+        headers,
+        signal: o.signal,
+        body: o.body !== undefined ? JSON.stringify(o.body) : undefined
+      });
+    } catch (fetchErr) {
+      if (!fetchErr || fetchErr.name !== "AbortError") {
+        lastApiMs = Math.max(0, Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0));
+        updateApiPill();
+      }
+      throw fetchErr;
+    }
+    lastApiMs = Math.max(0, Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0));
+    updateApiPill();
     if (res.status === 404) {
       closeOverlay();
       notify("Admin Vault session expired and auto-locked.", true);
       throw new Error("Vault locked");
     }
     const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    lastApiMs = Math.max(0, Math.round(((window.performance && performance.now) ? performance.now() : Date.now()) - t0));
+    updateApiPill();
     if (!res.ok || !data.ok) {
       const err = new Error(data.error || ("HTTP " + res.status));
       err.status = res.status;
@@ -103,6 +147,138 @@
     lastSyncIso = data.observedAt || new Date().toISOString();
     updateSyncBadge();
     return data;
+  }
+
+  // Blob download with the same vault headers + 404 lock behaviour as vApi
+  // (CSV / metadata JSON endpoints do not return the vApi JSON envelope).
+  async function vDownload(url, fallbackName) {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "RedRelayUI", "X-Admin-Nonce": csrfNonce }
+    });
+    if (res.status === 404) {
+      closeOverlay();
+      notify("Admin Vault session expired and auto-locked.", true);
+      throw new Error("Vault locked");
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => null);
+      throw new Error((data && data.error) || ("HTTP " + res.status));
+    }
+    const cd = res.headers.get("Content-Disposition") || "";
+    const m = cd.match(/filename="?([^";]+)"?/);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (m && m[1]) || fallbackName || "redrelay-download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  }
+
+  const isoToLocalInput = (iso) => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  };
+  const localInputToIso = (v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+  };
+
+  // ---- VIEW-ONLY IMPERSONATION (Phase 2B backend) ----
+  // While impersonating, every vault route except impersonate/stop+status
+  // stealth-404s, so status is checked with a raw fetch (vApi would treat a
+  // 404 as vault-locked and close the overlay) before any tab load.
+  const canImpersonate = (u) => Boolean(u) && !u.isFounder && String(u.role || "user").toLowerCase() !== "admin" && !u.suspended;
+  const impersonateBlockReason = (u) => !u ? "Unavailable"
+    : u.isFounder ? "Founder-allowlisted users cannot be impersonated"
+    : String(u.role || "user").toLowerCase() === "admin" ? "Admin-role users cannot be impersonated"
+    : u.suspended ? "Suspended users cannot be impersonated" : "";
+
+  function impCountdownText() {
+    if (!impState || !impState.active || !impState.expiresAt) return "";
+    const rem = Math.max(0, Math.floor((new Date(impState.expiresAt).getTime() - Date.now()) / 1000));
+    return Math.floor(rem / 60) + ":" + String(rem % 60).padStart(2, "0");
+  }
+
+  function showImpBanner() {
+    const root = document.getElementById("rrAdmOverlay");
+    if (!root || !impState || !impState.active) return;
+    const old = document.getElementById("rrAdmImpBanner");
+    if (old) old.remove();
+    const bar = document.createElement("div");
+    bar.id = "rrAdmImpBanner";
+    bar.className = "rr-adm-imp-banner";
+    bar.setAttribute("role", "alert");
+    bar.innerHTML =
+      '<span>Viewing as <strong>@' + esc(impState.targetUsername || "?") + '</strong> (read-only) - founder @' + esc(impState.founderUsername || "?") +
+      ' - expires in <span id="rrAdmImpCount" class="mono">' + esc(impCountdownText()) + '</span>. Vault data routes are blocked until you stop.</span>' +
+      '<button type="button" class="btn btn-danger btn-xs" id="rrAdmImpStop">Stop Impersonation</button>';
+    const main = root.querySelector(".rr-adm-main");
+    const bodyEl = document.getElementById("rrAdmBody");
+    if (main && bodyEl) main.insertBefore(bar, bodyEl); else root.appendChild(bar);
+    bar.querySelector("#rrAdmImpStop").addEventListener("click", stopImpersonation);
+  }
+
+  async function stopImpersonation() {
+    try {
+      // Dual-auth route: imp cookie + X-Requested-With, or vault nonce (vApi sends both).
+      await vApi("/api/_sys/v/impersonate/stop", { method: "POST" });
+      impState = { active: false };
+      const bar = document.getElementById("rrAdmImpBanner");
+      if (bar) bar.remove();
+      notify("Impersonation stopped. Vault unlocked data routes restored.");
+      if (document.getElementById("rrAdmOverlay")) { startLiveSync(); loadActiveTab(); }
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function checkImpersonationOnOpen() {
+    impCheckPending = true;
+    let active = null;
+    try {
+      const res = await fetch("/api/_sys/v/impersonate/status", {
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "RedRelayUI", "X-Admin-Nonce": csrfNonce }
+      });
+      if (res.ok) {
+        const d = await res.json().catch(() => null);
+        if (d && d.ok && d.impersonation) active = d.impersonation;
+      }
+    } catch {}
+    impCheckPending = false;
+    if (!document.getElementById("rrAdmOverlay")) return;
+    impState = active && active.active ? active : { active: false };
+    if (impState.active) {
+      showImpBanner();
+      const bodyEl = document.getElementById("rrAdmBody");
+      if (bodyEl) {
+        bodyEl.innerHTML = '<div class="rr-adm-card"><div class="rr-adm-card-title">View-Only Impersonation Active</div>' +
+          '<p class="muted" style="font-size:12.5px;line-height:1.6;">You are viewing the console as <strong>@' + esc(impState.targetUsername || "?") +
+          '</strong> (read-only, expires ' + esc(fmtT(impState.expiresAt)) + '). Vault tabs stay blocked (stealth 404) while impersonating - stop impersonation from the banner above, or close the vault and use the console banner.</p></div>';
+      }
+      return; // no live sync / tab load: those routes 404 until stopped
+    }
+    startLiveSync();
+    loadActiveTab();
+  }
+
+  function startImpersonationDialog(u) {
+    openDialog({
+      title: "View as @" + u.username + " (read-only)?",
+      message: "Opens the console exactly as @" + u.username + " sees it for 15 minutes. All changes are blocked server-side (read-only), sensitive exports/session pages are disabled, and the vault locks its data routes until you stop. Start/stop are audit-logged. The console will reload with a Stop banner.",
+      danger: true, okText: "Start View-Only Session", requireTyped: "VIEW",
+      onConfirm: async () => {
+        const r = await vApi("/api/_sys/v/impersonate", { method: "POST", body: { userId: u.id } });
+        notify("Viewing as @" + ((r.target && r.target.username) || u.username) + " (read-only) until " + fmtT(r.expiresAt) + ".");
+        closeOverlay();
+        window.location.reload();
+      }
+    });
   }
 
   function openDialog(opts) {
@@ -120,6 +296,7 @@
         (opts.message ? ('<p class="muted" style="font-size:12.5px;margin-bottom:12px;">' + esc(opts.message) + '</p>') : "") +
         (opts.inputLabel ? ('<div class="field"><label for="rrAdDlgIn">' + esc(opts.inputLabel) + '</label><input id="rrAdDlgIn" type="' + esc(opts.inputType || "text") + '" value="' + esc(opts.inputValue || "") + '" placeholder="' + esc(opts.placeholder || "") + '" /></div>') : "") +
         (opts.extraHtml || "") +
+        (opts.requireTyped ? ('<div class="field"><label for="rrAdDlgTyped">Type ' + esc(opts.requireTyped) + ' to confirm</label><input id="rrAdDlgTyped" type="text" autocomplete="off" placeholder="' + esc(opts.requireTyped) + '" /></div>') : "") +
         '<div class="flex justify-end gap-8 mt-12">' +
           '<button type="button" class="btn btn-ghost btn-sm" id="rrAdDlgCancel">Close</button>' +
           (opts.onConfirm ? ('<button type="button" class="btn ' + (opts.danger ? "btn-danger" : "btn-cyan") + ' btn-sm" id="rrAdDlgOk">' + esc(opts.okText || "Confirm") + '</button>') : "") +
@@ -137,13 +314,23 @@
     bg.querySelector("#rrAdDlgX").addEventListener("click", close);
     bg.querySelector("#rrAdDlgCancel").addEventListener("click", close);
     const okBtn = bg.querySelector("#rrAdDlgOk");
+    const typedIn = bg.querySelector("#rrAdDlgTyped");
+    const typedOk = () => !opts.requireTyped || (typedIn && typedIn.value.trim().toLowerCase() === String(opts.requireTyped).trim().toLowerCase());
+    if (okBtn && opts.requireTyped) okBtn.disabled = true;
+    if (typedIn && okBtn) {
+      typedIn.addEventListener("input", () => { okBtn.disabled = !typedOk(); });
+      typedIn.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && typedOk() && !okBtn.disabled) { ev.preventDefault(); okBtn.click(); }
+      });
+    }
     if (okBtn && opts.onConfirm) {
       okBtn.addEventListener("click", async () => {
+        if (!typedOk()) return;
         const val = bg.querySelector("#rrAdDlgIn") ? bg.querySelector("#rrAdDlgIn").value : "";
         const orig = okBtn.textContent;
         okBtn.disabled = true; okBtn.textContent = "Working...";
         try { await opts.onConfirm(val, bg); close(); }
-        catch (err) { notify(err.message, true); okBtn.disabled = false; okBtn.textContent = orig; }
+        catch (err) { notify(err.message, true); okBtn.disabled = !typedOk(); okBtn.textContent = orig; }
       });
     }
     setTimeout(() => {
@@ -206,6 +393,273 @@
     ["platform", "9. Broadcast & Policy"],
     ["vault", "10. Vault Security & DB"]
   ];
+  // ---- SHARED ACTIONS (topbar, overview buttons and command palette) ----
+  function gotoTab(tab) {
+    selectedUserId = null;
+    selectedTicketId = null;
+    workbenchNode = null;
+    const root = document.getElementById("rrAdmOverlay");
+    if (root) root.classList.remove("nav-open");
+    switchAdminTab(tab);
+  }
+
+  function gotoSection(tab, scrollId, focusId) {
+    pendingScrollId = scrollId || null;
+    pendingFocusId = focusId || null;
+    gotoTab(tab);
+  }
+
+  async function lockVault() {
+    await vApi("/api/_sys/v/lock", { method: "POST" }).catch(() => {});
+    csrfNonce = ""; closeOverlay(); notify("Admin Vault locked.");
+  }
+
+  function panicDialog() {
+    openDialog({
+      title: "Panic Lock All Admin Sessions?",
+      message: "Immediately invalidates EVERY elevated Admin Vault session across all browsers.",
+      danger: true, okText: "Panic Lock All", requireTyped: "CONFIRM",
+      onConfirm: async () => {
+        await vApi("/api/_sys/v/panic-lock", { method: "POST" });
+        csrfNonce = ""; closeOverlay(); notify("All Admin Vault sessions terminated.");
+      }
+    });
+  }
+
+  function flushHotCacheDialog() {
+    openDialog({
+      title: "Flush HotCache?",
+      message: "Clears the hub in-memory HotCache. Cached reads will be rebuilt from source on demand.",
+      danger: true, okText: "Flush HotCache", requireTyped: "CONFIRM",
+      onConfirm: async () => {
+        const r = await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: "flush_hotcache" } });
+        notify(r.message || "HotCache flushed.");
+        if (activeTab === "overview") loadActiveTab();
+      }
+    });
+  }
+
+  async function clearRateLimits() {
+    try {
+      const r = await vApi("/api/_sys/v/security/clear-limits", { method: "POST" });
+      notify(r.message || "Rate limits cleared.");
+      if (activeTab === "overview" || activeTab === "tokens") loadActiveTab();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  async function reconcileGitHub() {
+    try {
+      const r = await vApi("/api/_sys/v/github/reconcile", { method: "POST", body: {} });
+      notify(r.message || "GitHub reconcile started.");
+      if (activeTab === "ops" || activeTab === "users") loadActiveTab();
+    } catch (e) { notify(e.message, true); }
+  }
+
+  // ---- COMMAND PALETTE (Ctrl/Cmd+K) ----
+  function fuzzyScore(query, text) {
+    const q = query.toLowerCase(), t = text.toLowerCase();
+    if (!q) return 1;
+    let qi = 0, score = 0, prevMatch = -2;
+    for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+      if (t[ti] === q[qi]) {
+        score += 1;
+        if (ti === prevMatch + 1) score += 2; // consecutive run
+        if (ti === 0 || t[ti - 1] === " " || t[ti - 1] === "@" || t[ti - 1] === ".") score += 2; // word start
+        prevMatch = ti;
+        qi++;
+      }
+    }
+    return qi === q.length ? score : -1;
+  }
+
+  function paletteItems() {
+    const items = TABS.map(([id, label], i) => ({
+      label: "Go to " + label.replace(/^\d+\.\s*/, ""),
+      hint: "Tab " + (i + 1),
+      run: () => gotoTab(id)
+    }));
+    items.push(
+      { label: "Refresh current tab", hint: "Action", run: () => loadActiveTab() },
+      { label: "Flush HotCache", hint: "Action", run: flushHotCacheDialog },
+      { label: "Clear Rate Limits", hint: "Action", run: clearRateLimits },
+      { label: "Reconcile GitHub", hint: "Action", run: reconcileGitHub },
+      { label: "Lock Vault", hint: "Action", run: lockVault },
+      { label: "Panic Lock all sessions", hint: "Danger", run: panicDialog },
+      { label: "Keyboard shortcuts help", hint: "?", run: openShortcutHelp },
+      { label: "Go to Feature Flags", hint: "Platform", run: () => gotoSection("platform", "rrAdmFlagsCard") },
+      { label: "Go to Snapshots (Backup / Restore)", hint: "Ops", run: () => gotoSection("ops", "rrAdmSnapshots") },
+      { label: "Go to Audit Search", hint: "Logs", run: () => { logsQuery.kind = "audit"; logsQuery.page = 1; gotoSection("logs", "rrAdmLogsCard", "rrLgQ"); } }
+    );
+    if (impState && impState.active) {
+      items.push({ label: "Stop Impersonation (@" + (impState.targetUsername || "?") + ")", hint: "Action", run: stopImpersonation });
+    }
+    // Jump targets only from lists already rendered this session (no new fetches).
+    cachedUsers.forEach((u) => items.push({
+      label: "User @" + u.username,
+      hint: u.email || "User",
+      run: () => { selectedUserId = u.id; selectedUserSub = "account"; selectedTicketId = null; workbenchNode = null; switchAdminTab("users"); }
+    }));
+    cachedNodes.forEach((n) => items.push({
+      label: "Node " + n.nodeName,
+      hint: (n.nodeId || "") + (n.ownerUsername ? " | @" + n.ownerUsername : ""),
+      run: () => {
+        workbenchNode = { nodeId: n.nodeId, nodeName: n.nodeName, ownerId: n.ownerId, ownerUsername: n.ownerUsername, db: 0, mode: "cli" };
+        selectedUserId = null; selectedTicketId = null;
+        switchAdminTab("nodes");
+      }
+    }));
+    return items;
+  }
+
+  function closePalette() {
+    const bg = document.getElementById("rrAdmPalette");
+    if (bg) bg.remove();
+    paletteState = null;
+  }
+
+  function renderPaletteList() {
+    if (!paletteState) return;
+    const list = document.getElementById("rrAdmPaletteList");
+    const input = document.getElementById("rrAdmPaletteInput");
+    if (!list || !input) return;
+    const q = input.value.trim();
+    paletteState.filtered = paletteState.items
+      .map((it) => ({ it, score: fuzzyScore(q, it.label + " " + it.hint) }))
+      .filter((x) => x.score >= 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.it);
+    if (paletteState.active >= paletteState.filtered.length) paletteState.active = Math.max(0, paletteState.filtered.length - 1);
+    if (!paletteState.filtered.length) {
+      list.innerHTML = emptyHtml("No matching commands.");
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+    list.innerHTML = paletteState.filtered.map((it, i) =>
+      '<div class="rr-adm-palette-item' + (i === paletteState.active ? " active" : "") + '" role="option" id="rrPalItem-' + i + '" aria-selected="' + (i === paletteState.active) + '" data-pal-idx="' + i + '">' +
+        '<span>' + esc(it.label) + '</span><span class="rr-adm-palette-hint">' + esc(it.hint) + '</span>' +
+      '</div>'
+    ).join("");
+    input.setAttribute("aria-activedescendant", "rrPalItem-" + paletteState.active);
+    const act = list.querySelector(".rr-adm-palette-item.active");
+    if (act && act.scrollIntoView) act.scrollIntoView({ block: "nearest" });
+    list.querySelectorAll("[data-pal-idx]").forEach((el) => {
+      el.addEventListener("click", () => runPaletteItem(Number(el.getAttribute("data-pal-idx"))));
+      el.addEventListener("mousemove", () => {
+        const i = Number(el.getAttribute("data-pal-idx"));
+        if (paletteState && paletteState.active !== i) { paletteState.active = i; renderPaletteList(); }
+      });
+    });
+  }
+
+  function runPaletteItem(i) {
+    if (!paletteState) return;
+    const it = paletteState.filtered[i];
+    closePalette();
+    if (it && typeof it.run === "function") it.run();
+  }
+
+  function openPalette() {
+    if (!document.getElementById("rrAdmOverlay") || document.getElementById("rrAdmDialog")) return;
+    closePalette();
+    paletteState = { items: paletteItems(), filtered: [], active: 0 };
+    const bg = document.createElement("div");
+    bg.id = "rrAdmPalette";
+    bg.className = "rr-adm-palette-bg";
+    bg.innerHTML =
+      '<div class="rr-adm-palette" role="dialog" aria-modal="true" aria-label="Command palette">' +
+        '<input id="rrAdmPaletteInput" class="rr-adm-palette-input" type="text" autocomplete="off" placeholder="Type a command, tab, user or node..." role="combobox" aria-expanded="true" aria-controls="rrAdmPaletteList" aria-autocomplete="list" />' +
+        '<div id="rrAdmPaletteList" class="rr-adm-palette-list" role="listbox" aria-label="Commands"></div>' +
+        '<div class="rr-adm-palette-hint"><span class="rr-adm-kbd">↑</span><span class="rr-adm-kbd">↓</span> navigate <span class="rr-adm-kbd">Enter</span> run <span class="rr-adm-kbd">Esc</span> close</div>' +
+      '</div>';
+    document.body.appendChild(bg);
+    const input = bg.querySelector("#rrAdmPaletteInput");
+    input.addEventListener("input", () => { if (paletteState) paletteState.active = 0; renderPaletteList(); });
+    input.addEventListener("keydown", (ev) => {
+      if (!paletteState) return;
+      if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        const n = paletteState.filtered.length;
+        if (!n) return;
+        paletteState.active = (paletteState.active + (ev.key === "ArrowDown" ? 1 : -1) + n) % n;
+        renderPaletteList();
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        runPaletteItem(paletteState.active);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closePalette();
+      }
+    });
+    bg.addEventListener("click", (e) => { if (e.target === bg) closePalette(); });
+    renderPaletteList();
+    setTimeout(() => input.focus(), 20);
+  }
+
+  function openShortcutHelp() {
+    const rows = [
+      ["Ctrl / Cmd + K", "Command palette"],
+      ["1 … 9, 0", "Switch to tab 1 … 10"],
+      ["/", "Focus search in current tab"],
+      ["r", "Refresh current tab"],
+      ["?", "This shortcut help"],
+      ["Esc", "Close palette / dialog"]
+    ];
+    openDialog({
+      title: "Vault Keyboard Shortcuts",
+      extraHtml: rows.map(([k, d]) =>
+        '<div class="spec-row"><span><span class="rr-adm-kbd">' + esc(k) + '</span></span><span class="muted">' + esc(d) + '</span></div>'
+      ).join("")
+    });
+  }
+
+  // ---- GLOBAL VAULT SHORTCUTS (registered once per overlay open) ----
+  function onVaultKeydown(ev) {
+    if (!document.getElementById("rrAdmOverlay")) return;
+    const isPaletteKey = (ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key).toLowerCase() === "k";
+    if (isPaletteKey) {
+      ev.preventDefault();
+      if (paletteState) closePalette(); else openPalette();
+      return;
+    }
+    if (ev.key === "Escape") {
+      if (paletteState) { ev.preventDefault(); closePalette(); }
+      return; // open dialogs handle their own Escape
+    }
+    if (paletteState || document.getElementById("rrAdmDialog")) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const t = ev.target;
+    if (t && (t.isContentEditable || (t.closest && t.closest("input, textarea, select, [contenteditable]")))) return;
+    if (/^[0-9]$/.test(ev.key)) {
+      const idx = ev.key === "0" ? 9 : Number(ev.key) - 1;
+      if (TABS[idx]) { ev.preventDefault(); gotoTab(TABS[idx][0]); }
+      return;
+    }
+    if (ev.key === "/") {
+      const body = document.getElementById("rrAdmBody");
+      if (!body) return;
+      let candidates = body.querySelectorAll('input[type="search"], input[placeholder*="Search" i], input[placeholder*="SCAN" i]');
+      if (!candidates.length) candidates = body.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="password"]):not([type="number"]):not([type="file"])');
+      for (const el of candidates) {
+        if (el.offsetParent !== null && !el.disabled) { ev.preventDefault(); el.focus(); if (el.select) el.select(); return; }
+      }
+      return;
+    }
+    if (ev.key === "?") { ev.preventDefault(); openShortcutHelp(); return; }
+    if (ev.key === "r" || ev.key === "R") { ev.preventDefault(); loadActiveTab(); }
+  }
+
+  function registerVaultKeys() {
+    if (vaultKeyHandlerOn) return;
+    document.addEventListener("keydown", onVaultKeydown);
+    vaultKeyHandlerOn = true;
+  }
+
+  function unregisterVaultKeys() {
+    if (!vaultKeyHandlerOn) return;
+    document.removeEventListener("keydown", onVaultKeydown);
+    vaultKeyHandlerOn = false;
+  }
+
 
   // ---- PHASE 4: LIVE SSE + POLLING FALLBACK + VISIBILITY PAUSE ----
   const debouncedLiveRefresh = debounce(() => {
@@ -294,10 +748,34 @@
 
   function closeOverlay() {
     stopLiveSync();
+    unregisterVaultKeys();
+    closePalette();
     if (activeAbort) { try { activeAbort.abort(); } catch {} activeAbort = null; }
     if (timerId) { clearInterval(timerId); timerId = null; }
+    cachedUsers = [];
+    cachedNodes = [];
+    impState = null;
+    impCheckPending = false;
+    pendingScrollId = null;
+    pendingFocusId = null;
+    lastLogsItems = [];
+    ovCache = null;
+    ovHistory = [];
+    ovCounted = false;
     const el = document.getElementById("rrAdmOverlay"); if (el) el.remove();
     const dlg = document.getElementById("rrAdmDialog"); if (dlg) dlg.remove();
+  }
+
+  function applyVaultPrefs(root) {
+    if (!root) return;
+    const compact = lsGet("rr_vault_density") === "compact";
+    const lite = lsGet("rr_vault_lowend") === "1";
+    root.classList.toggle("rr-adm-compact", compact);
+    root.classList.toggle("rr-adm-lowend", lite);
+    const dBtn = root.querySelector("#rrAdmDensityBtn");
+    const lBtn = root.querySelector("#rrAdmLiteBtn");
+    if (dBtn) dBtn.setAttribute("aria-pressed", String(compact));
+    if (lBtn) lBtn.setAttribute("aria-pressed", String(lite));
   }
 
   function renderShell() {
@@ -315,10 +793,13 @@
           '<div class="rr-adm-top-left">' +
             '<button type="button" class="btn btn-ghost btn-xs rr-adm-mob-btn" id="rrAdmMobBtn" aria-label="Menu">Menu</button>' +
             '<strong id="rrAdmTitle" style="font-size:15px;">1. Executive Overview</strong>' +
-            '<span class="rr-adm-badge green" id="rrAdmTimer">VAULT ARMED</span>' +
-            '<span class="rr-adm-badge" id="rrAdmSyncPill">SYNCING...</span>' +
+            '<span class="rr-adm-badge green rr-adm-strip-pill" id="rrAdmTimer">VAULT ARMED</span>' +
+            '<span class="rr-adm-badge rr-adm-strip-pill" id="rrAdmSyncPill">SYNCING...</span>' +
+            '<span class="rr-adm-strip-pill" id="rrAdmApiPill" title="Client-measured vault API round-trip">API --ms</span>' +
           '</div>' +
           '<div class="rr-adm-top-actions">' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrAdmDensityBtn" aria-pressed="false" title="Toggle compact density">Compact</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrAdmLiteBtn" aria-pressed="false" title="Toggle low-end / lite mode (fewer effects)">Lite</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" id="rrAdmRefBtn">Refresh</button>' +
             '<button type="button" class="btn btn-amber btn-xs" id="rrAdmLockBtn">Lock</button>' +
             '<button type="button" class="btn btn-danger btn-xs" id="rrAdmPanicBtn">Panic Lock</button>' +
@@ -329,41 +810,45 @@
       '</section>';
     document.body.appendChild(root);
 
+    applyVaultPrefs(root);
+    updateApiPill();
     root.addEventListener("click", (e) => {
       const tb = e.target.closest("[data-adm-tab]");
-      if (tb) {
-        root.classList.remove("nav-open");
-        selectedUserId = null;
-        selectedTicketId = null;
-        workbenchNode = null;
-        switchAdminTab(tb.getAttribute("data-adm-tab"));
-      }
+      if (tb) gotoTab(tb.getAttribute("data-adm-tab"));
     });
     root.querySelector("#rrAdmMobBtn").addEventListener("click", () => root.classList.toggle("nav-open"));
     root.querySelector("#rrAdmBackdrop").addEventListener("click", () => root.classList.remove("nav-open"));
+    root.querySelector("#rrAdmDensityBtn").addEventListener("click", () => {
+      lsSet("rr_vault_density", lsGet("rr_vault_density") === "compact" ? "comfortable" : "compact");
+      applyVaultPrefs(root);
+    });
+    root.querySelector("#rrAdmLiteBtn").addEventListener("click", () => {
+      lsSet("rr_vault_lowend", lsGet("rr_vault_lowend") === "1" ? "0" : "1");
+      applyVaultPrefs(root);
+    });
     root.querySelector("#rrAdmRefBtn").addEventListener("click", () => loadActiveTab());
     root.querySelector("#rrAdmHideBtn").addEventListener("click", closeOverlay);
-    root.querySelector("#rrAdmLockBtn").addEventListener("click", async () => {
-      await vApi("/api/_sys/v/lock", { method: "POST" }).catch(() => {});
-      csrfNonce = ""; closeOverlay(); notify("Admin Vault locked.");
-    });
-    root.querySelector("#rrAdmPanicBtn").addEventListener("click", () => {
-      openDialog({
-        title: "Panic Lock All Admin Sessions?",
-        message: "Immediately invalidates EVERY elevated Admin Vault session across all browsers.",
-        danger: true, okText: "Panic Lock All",
-        onConfirm: async () => {
-          await vApi("/api/_sys/v/panic-lock", { method: "POST" });
-          csrfNonce = ""; closeOverlay(); notify("All Admin Vault sessions terminated.");
-        }
-      });
-    });
+    root.querySelector("#rrAdmLockBtn").addEventListener("click", lockVault);
+    root.querySelector("#rrAdmPanicBtn").addEventListener("click", panicDialog);
+    registerVaultKeys();
 
     timerId = setInterval(() => {
       const el = document.getElementById("rrAdmTimer");
       if (!el) return;
       const rem = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
       el.textContent = "VAULT " + Math.floor(rem / 60) + "m " + String(rem % 60).padStart(2, "0") + "s";
+      if (impState && impState.active) {
+        const cEl = document.getElementById("rrAdmImpCount");
+        if (cEl) cEl.textContent = impCountdownText();
+        if (impState.expiresAt && Date.now() >= new Date(impState.expiresAt).getTime()) {
+          impState = { active: false };
+          const bar = document.getElementById("rrAdmImpBanner");
+          if (bar) bar.remove();
+          notify("Impersonation expired. Vault data routes restored.");
+          startLiveSync();
+          loadActiveTab();
+        }
+      }
       if (rem <= 0) { closeOverlay(); notify("Vault auto-locked after timeout.", true); }
     }, 1000);
 
@@ -384,30 +869,68 @@
   async function loadActiveTab(opts) {
     const body = document.getElementById("rrAdmBody");
     if (!body) return;
+    if (impCheckPending) return; // status check on open decides banner vs tabs
+    if (impState && impState.active && !(opts && opts.force)) return; // data routes 404 while impersonating
     const silent = Boolean(opts && opts.silent);
     if (activeAbort) { try { activeAbort.abort(); } catch {} }
     activeAbort = new AbortController();
     const mySeq = ++renderSeq;
     const sig = activeAbort.signal;
 
-    if (!silent) body.innerHTML = '<div class="muted" style="padding:18px;">Loading...</div>';
+    if (!silent) {
+      const animate = !reducedMotion() && !lowEndOn();
+      const showSkeleton = () => {
+        // Guard: a view-transition callback may fire after the renderer already
+        // painted real content for this (or a newer) seq; never clobber it.
+        if (mySeq !== renderSeq || body.dataset.rrLoadingSeq !== String(mySeq)) return;
+        body.innerHTML = skeletonHtml();
+      };
+      body.dataset.rrLoadingSeq = String(mySeq);
+      if (animate && typeof document.startViewTransition === "function") {
+        try { document.startViewTransition(showSkeleton); } catch { showSkeleton(); }
+      } else {
+        showSkeleton();
+      }
+      if (animate) {
+        body.classList.remove("rr-adm-tab-enter");
+        void body.offsetWidth; // restart animation
+        body.classList.add("rr-adm-tab-enter");
+        const clearEnter = () => body.classList.remove("rr-adm-tab-enter");
+        body.addEventListener("animationend", clearEnter, { once: true });
+        setTimeout(clearEnter, 600);
+      }
+    }
     try {
       const guard = () => mySeq === renderSeq;
-      if (workbenchNode) return await renderNodeWorkbench(body, workbenchNode, sig, guard);
-      if (activeTab === "overview") return await renderOverview(body, sig, guard);
-      if (activeTab === "users") return selectedUserId ? await renderUserWorkspace(body, selectedUserId, sig, guard) : await renderUsers(body, sig, guard);
-      if (activeTab === "nodes") return await renderNodes(body, sig, guard);
-      if (activeTab === "connections") return await renderConnections(body, sig, guard);
-      if (activeTab === "tokens") return await renderTokensAndSecurity(body, sig, guard);
-      if (activeTab === "ops") return await renderOps(body, sig, guard);
-      if (activeTab === "inbox") return selectedTicketId ? await renderTicketDetail(body, selectedTicketId, sig, guard) : await renderInbox(body, sig, guard);
-      if (activeTab === "logs") return await renderLogs(body, sig, guard);
-      if (activeTab === "platform") return await renderPlatform(body, sig, guard);
-      if (activeTab === "vault") return await renderVaultConfig(body, sig, guard);
+      if (workbenchNode) await renderNodeWorkbench(body, workbenchNode, sig, guard);
+      else if (activeTab === "overview") await renderOverview(body, sig, guard);
+      else if (activeTab === "users") { if (selectedUserId) await renderUserWorkspace(body, selectedUserId, sig, guard); else await renderUsers(body, sig, guard); }
+      else if (activeTab === "nodes") await renderNodes(body, sig, guard);
+      else if (activeTab === "connections") await renderConnections(body, sig, guard);
+      else if (activeTab === "tokens") await renderTokensAndSecurity(body, sig, guard);
+      else if (activeTab === "ops") await renderOps(body, sig, guard);
+      else if (activeTab === "inbox") { if (selectedTicketId) await renderTicketDetail(body, selectedTicketId, sig, guard); else await renderInbox(body, sig, guard); }
+      else if (activeTab === "logs") await renderLogs(body, sig, guard);
+      else if (activeTab === "platform") await renderPlatform(body, sig, guard);
+      else if (activeTab === "vault") await renderVaultConfig(body, sig, guard);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       if (mySeq !== renderSeq) return;
       body.innerHTML = '<div class="alert alert-err">' + esc(err.message) + '</div>';
+    } finally {
+      if (body.dataset.rrLoadingSeq === String(mySeq)) delete body.dataset.rrLoadingSeq;
+      if (pendingScrollId && mySeq === renderSeq) {
+        const target = document.getElementById(pendingScrollId);
+        const focusEl = pendingFocusId ? document.getElementById(pendingFocusId) : null;
+        pendingScrollId = null;
+        pendingFocusId = null;
+        if (target) {
+          target.scrollIntoView({ behavior: reducedMotion() || lowEndOn() ? "auto" : "smooth", block: "start" });
+          target.classList.add("rr-adm-flash");
+          setTimeout(() => target.classList.remove("rr-adm-flash"), 1600);
+        }
+        if (focusEl) setTimeout(() => { try { focusEl.focus(); } catch {} }, 60);
+      }
     }
   }
 
@@ -420,11 +943,92 @@
       '</div></div>';
   }
 
+
+  // ---- OVERVIEW SESSION HISTORY (sparklines + first-render count-up) ----
+  function pushOvSample(d) {
+    const sample = {
+      t: Date.now(),
+      users: Number(d.kpis.users.total || 0),
+      nodesOnline: Number(d.kpis.nodes.online || 0),
+      ws: Number(d.kpis.sessions.wsClientsLive || 0),
+      tokens: Number(d.kpis.tokens.total || 0),
+      alerts: Number(d.kpis.health.openAlerts || 0),
+      rssMb: Math.round(Number((d.runtime && d.runtime.rssBytes) || 0) / 1048576)
+    };
+    const last = ovHistory[ovHistory.length - 1];
+    if (last) {
+      const same = ["users", "nodesOnline", "ws", "tokens", "alerts", "rssMb"].every((k) => last[k] === sample[k]);
+      if (sample.t - last.t < 1000) return;
+      if (same && sample.t - last.t < 5000) return; // SSE refresh bursts
+    }
+    ovHistory.push(sample);
+    if (ovHistory.length > 60) ovHistory.splice(0, ovHistory.length - 60);
+  }
+
+  function drawSparklines(body) {
+    body.querySelectorAll("canvas[data-spark]").forEach((cv) => {
+      const key = cv.getAttribute("data-spark");
+      const vals = ovHistory.map((x) => Number(x[key] || 0));
+      const ctx = cv.getContext && cv.getContext("2d");
+      if (!ctx) return;
+      const W = cv.width, H = cv.height, pad = 6;
+      ctx.clearRect(0, 0, W, H);
+      let color = "#22d3ee";
+      try { color = window.getComputedStyle(cv).color || color; } catch {}
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 3;
+      ctx.lineJoin = "round";
+      if (vals.length < 2) {
+        ctx.beginPath();
+        ctx.arc(W / 2, H / 2, 4, 0, Math.PI * 2);
+        ctx.fill();
+        return;
+      }
+      let min = Math.min(...vals), max = Math.max(...vals);
+      if (max === min) { max += 1; min = Math.max(0, min - 1); }
+      ctx.beginPath();
+      vals.forEach((v, i) => {
+        const x = pad + (i / (vals.length - 1)) * (W - pad * 2);
+        const y = H - pad - ((v - min) / (max - min)) * (H - pad * 2);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      const lx = W - pad;
+      const ly = H - pad - ((vals[vals.length - 1] - min) / (max - min)) * (H - pad * 2);
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function countUpKpis(body) {
+    if (ovCounted) return;
+    ovCounted = true; // first overview render only, never on poll/SSE refresh
+    if (reducedMotion() || lowEndOn()) return;
+    body.querySelectorAll("[data-cu]").forEach((el) => {
+      const target = Number(el.getAttribute("data-cu") || 0);
+      const suffix = el.getAttribute("data-cu-suffix") || "";
+      if (!Number.isFinite(target) || target <= 0) return;
+      const t0 = performance.now(), dur = 650;
+      const tick = (now) => {
+        if (!el.isConnected) return;
+        const p = Math.min(1, (now - t0) / dur);
+        const eased = 1 - Math.pow(1 - p, 3);
+        el.textContent = Math.round(target * eased) + suffix;
+        if (p < 1) requestAnimationFrame(tick);
+        else el.textContent = target + suffix;
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+
   // ---- TAB 1: OVERVIEW ----
   async function renderOverview(body, signal, guard) {
     const d = await vApi("/api/_sys/v/overview", { signal });
     if (!guard()) return;
     ovCache = d;
+    pushOvSample(d);
     if (d.vault && d.vault.expiresAt) expiresAtMs = new Date(d.vault.expiresAt).getTime();
     const setB = (id, v, cls) => { const el = document.getElementById("rrAdmBdg_" + id); if (el) { el.textContent = v || ""; el.className = "rr-adm-badge " + (cls || ""); } };
     setB("users", d.kpis.users.total);
@@ -436,10 +1040,17 @@
     const quotaPct = d.dbStats ? Math.min(100, Math.round(((d.dbStats.storageSize + d.dbStats.indexSize) / d.dbStats.quotaBytes) * 100)) : 0;
     body.innerHTML =
       '<div class="rr-adm-kpis">' +
-        '<div class="rr-adm-kpi"><span>Total Users</span><strong>' + d.kpis.users.total + '</strong><small>+' + d.kpis.users.new24h + ' (24h) | ' + d.kpis.users.suspended + ' banned | ' + d.kpis.users.verified + ' verified</small></div>' +
-        '<div class="rr-adm-kpi"><span>Connected Agents</span><strong>' + d.kpis.nodes.online + ' / ' + d.kpis.nodes.total + '</strong><small>' + (d.kpis.nodes.stale || 0) + ' stale | T:' + d.kpis.nodes.byRuntime.termux + ' P:' + d.kpis.nodes.byRuntime.pc + ' R:' + d.kpis.nodes.byRuntime.render + ' GH:' + d.kpis.nodes.byRuntime.github + '</small></div>' +
-        '<div class="rr-adm-kpi"><span>Live SDK Traffic</span><strong>' + d.kpis.sessions.wsClientsLive + ' SDK WS</strong><small>' + d.kpis.sessions.browserActive + ' browser | ' + d.kpis.tokens.total + ' tokens</small></div>' +
-        '<div class="rr-adm-kpi"><span>Alerts & Inbox</span><strong>' + d.kpis.health.openAlerts + ' Open Alerts</strong><small>' + d.kpis.health.errors24h + ' errs (24h) | ' + d.kpis.support.open + ' open tickets</small></div>' +
+        '<div class="rr-adm-kpi"><span>Total Users</span><strong data-cu="' + Number(d.kpis.users.total || 0) + '">' + d.kpis.users.total + '</strong><small>+' + d.kpis.users.new24h + ' (24h) | ' + d.kpis.users.suspended + ' banned | ' + d.kpis.users.verified + ' verified</small></div>' +
+        '<div class="rr-adm-kpi"><span>Connected Agents</span><strong data-cu="' + Number(d.kpis.nodes.online || 0) + '" data-cu-suffix=" / ' + Number(d.kpis.nodes.total || 0) + '">' + d.kpis.nodes.online + ' / ' + d.kpis.nodes.total + '</strong><small>' + (d.kpis.nodes.stale || 0) + ' stale | T:' + d.kpis.nodes.byRuntime.termux + ' P:' + d.kpis.nodes.byRuntime.pc + ' R:' + d.kpis.nodes.byRuntime.render + ' GH:' + d.kpis.nodes.byRuntime.github + '</small></div>' +
+        '<div class="rr-adm-kpi"><span>Live SDK Traffic</span><strong data-cu="' + Number(d.kpis.sessions.wsClientsLive || 0) + '" data-cu-suffix=" SDK WS">' + d.kpis.sessions.wsClientsLive + ' SDK WS</strong><small>' + d.kpis.sessions.browserActive + ' browser | ' + d.kpis.tokens.total + ' tokens</small></div>' +
+        '<div class="rr-adm-kpi"><span>Alerts & Inbox</span><strong data-cu="' + Number(d.kpis.health.openAlerts || 0) + '" data-cu-suffix=" Open Alerts">' + d.kpis.health.openAlerts + ' Open Alerts</strong><small>' + d.kpis.health.errors24h + ' errs (24h) | ' + d.kpis.support.open + ' open tickets</small></div>' +
+      '</div>' +
+      '<div class="rr-adm-card"><div class="rr-adm-card-title">Session History <span class="muted" style="font-size:11px;text-transform:none;">since vault unlock, ' + ovHistory.length + ' sample' + (ovHistory.length === 1 ? "" : "s") + ' (max 60)</span></div>' +
+        '<div class="rr-adm-grid2">' +
+          [["nodesOnline", "Online nodes"], ["ws", "SDK WS clients"], ["alerts", "Open alerts"], ["rssMb", "Hub RSS (MB)"]].map(([k, lbl]) =>
+            '<div class="rr-adm-spark-wrap"><span class="rr-adm-spark-label">' + esc(lbl) + ' · session history</span><canvas data-spark="' + k + '" width="440" height="72" role="img" aria-label="' + esc(lbl) + ' session history sparkline"></canvas></div>'
+          ).join("") +
+        '</div>' +
       '</div>' +
       '<div class="rr-adm-grid2">' +
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Hub Engine & Primary Lease <span class="rr-adm-badge ' + (d.runtime.lease.valid ? "green" : "red") + '">' + (d.runtime.lease.valid ? "PRIMARY EPOCH " + d.runtime.lease.leaseEpoch : "STANDBY") + '</span></div>' +
@@ -464,12 +1075,15 @@
         '</div>' +
       '</div>';
 
+    drawSparklines(body);
+    countUpKpis(body);
     body.querySelectorAll("[data-ov-act]").forEach((btn) => btn.addEventListener("click", async () => {
       const act = btn.getAttribute("data-ov-act");
+      if (act === "flush_hotcache") return flushHotCacheDialog();
+      if (act === "clear_limits") return clearRateLimits();
       btn.disabled = true;
       try {
-        const r = act === "clear_limits" ? await vApi("/api/_sys/v/security/clear-limits", { method: "POST" })
-          : act === "test_bridges" ? await vApi("/api/_sys/v/vault-config", { method: "POST", body: { action: "test_bridges" } })
+        const r = act === "test_bridges" ? await vApi("/api/_sys/v/vault-config", { method: "POST", body: { action: "test_bridges" } })
           : act === "run_atlas_guard" ? await vApi("/api/_sys/v/guard/run", { method: "POST", body: { aggressive: false } })
           : act === "send_digest" ? await vApi("/api/_sys/v/digest/send", { method: "POST" })
           : await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: act } });
@@ -488,6 +1102,7 @@
     const qs = "?q=" + encodeURIComponent(usersQuery.q) + "&filter=" + encodeURIComponent(usersQuery.filter) + "&page=" + usersQuery.page + "&limit=25";
     const d = await vApi("/api/_sys/v/users" + qs, { signal });
     if (!guard()) return;
+    cachedUsers = d.users || [];
 
     body.innerHTML =
       '<div class="rr-adm-card">' +
@@ -507,11 +1122,12 @@
             '<td><div class="rr-adm-acts">' +
               '<button type="button" class="btn btn-cyan btn-xs" data-u-open="' + u.id + '">Open Diagnostics</button>' +
               '<button type="button" class="btn btn-ghost btn-xs" data-u-alert="' + u.id + '">Push Alert</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-u-viewas="' + u.id + '" data-u-name="' + esc(u.username) + '"' + (canImpersonate(u) ? "" : (' disabled title="' + esc(impersonateBlockReason(u)) + '"')) + '>View as user (read-only)</button>' +
               (!u.isFounder ? ('<button type="button" class="btn ' + (u.suspended ? "btn-cyan" : "btn-amber") + ' btn-xs" data-u-act="' + (u.suspended ? "unsuspend" : "suspend") + '" data-u-id="' + u.id + '" data-u-name="' + esc(u.username) + '">' + (u.suspended ? "Unsuspend" : "Suspend") + '</button>') : "") +
               (!u.isFounder ? ('<button type="button" class="btn btn-danger btn-xs" data-u-act="delete_user" data-u-id="' + u.id + '" data-u-name="' + esc(u.username) + '">Delete</button>') : "") +
             '</div></td>' +
           '</tr>'
-        ).join("") : '<tr><td colspan="5" class="muted">No matching users.</td></tr>') +
+        ).join("") : emptyRow(5, "No matching users.")) +
         '</tbody></table></div>' +
         renderPagerHtml(d.pagination, "users") +
       '</div>';
@@ -527,10 +1143,13 @@
       try { const det = await vApi("/api/_sys/v/users/" + b.getAttribute("data-u-alert")); openSendUserAlertDialog({ userId: det.user.id, username: det.user.username, nodes: det.nodes }); }
       catch (err) { notify(err.message, true); }
     }));
+    body.querySelectorAll("[data-u-viewas]").forEach((b) => b.addEventListener("click", () => {
+      startImpersonationDialog({ id: b.getAttribute("data-u-viewas"), username: b.getAttribute("data-u-name") });
+    }));
     body.querySelectorAll("[data-u-act]").forEach((b) => b.addEventListener("click", () => {
       const act = b.getAttribute("data-u-act"), id = b.getAttribute("data-u-id"), uname = b.getAttribute("data-u-name");
       if (act === "suspend") {
-        return openDialog({ title: "Suspend @" + uname, message: "Logs out user and drops all live nodes/clients.", inputLabel: "Suspension Reason", placeholder: "Policy violation", danger: true, okText: "Suspend", onConfirm: async (reason) => { const r = await vApi("/api/_sys/v/users/" + id + "/action", { method: "POST", body: { action: "suspend", reason } }); notify(r.message); loadActiveTab(); } });
+        return openDialog({ title: "Suspend @" + uname, message: "Logs out user and drops all live nodes/clients.", inputLabel: "Suspension Reason", placeholder: "Policy violation", danger: true, okText: "Suspend", requireTyped: "CONFIRM", onConfirm: async (reason) => { const r = await vApi("/api/_sys/v/users/" + id + "/action", { method: "POST", body: { action: "suspend", reason } }); notify(r.message); loadActiveTab(); } });
       }
       if (act === "delete_user") {
         return openDialog({ title: "Cascade Delete @" + uname + "?", message: "Permanently erases user, nodes, tokens, snapshots & sessions.", inputLabel: "Type exact username: " + uname, placeholder: uname, danger: true, okText: "Delete Forever", onConfirm: async (confirmUsername) => { const r = await vApi("/api/_sys/v/users/" + id + "/action", { method: "POST", body: { action: "delete_user", confirmUsername } }); notify(r.message); loadActiveTab(); } });
@@ -564,7 +1183,8 @@
       ["github", "F. GitHub (" + ((gh.runs || []).length) + ")"],
       ["alerts", "G. Alerts & Errors (" + (openAlerts.length + errs.length) + ")"],
       ["tickets", "H. Support (" + tickets.length + ")"],
-      ["storage", "I. Storage & Backups"]
+      ["storage", "I. Storage & Backups"],
+      ["quotas", "J. Quotas"]
     ];
 
     body.innerHTML =
@@ -578,8 +1198,9 @@
             '<span class="rr-adm-badge ' + (u.emailVerified ? "green" : "amber") + '">' + (u.emailVerified ? "VERIFIED" : "UNVERIFIED") + '</span>' +
           '</div>' +
           '<div class="rr-adm-acts">' +
-            '<a href="/api/_sys/v/users/' + encodeURIComponent(u.id) + '/diagnostic-report" class="btn btn-cyan btn-xs">J. Download Redacted Report</a>' +
+            '<a href="/api/_sys/v/users/' + encodeURIComponent(u.id) + '/diagnostic-report" class="btn btn-cyan btn-xs">Download Redacted Report</a>' +
             '<button type="button" class="btn btn-cyan btn-xs" id="rrUwPushAlert">Push Alert</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrUwViewAs"' + (canImpersonate(u) ? "" : (' disabled title="' + esc(impersonateBlockReason(u)) + '"')) + '>View as user (read-only)</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-uw-act="toggle_verified">' + (u.emailVerified ? "Unverify" : "Verify Email") + '</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-uw-act="force_logout">Force Logout</button>' +
             '<button type="button" class="btn btn-amber btn-xs" data-uw-act="reset_password">Reset PW</button>' +
@@ -595,20 +1216,36 @@
 
     body.querySelector("#rrUwBack").addEventListener("click", () => { selectedUserId = null; loadActiveTab(); });
     body.querySelector("#rrUwPushAlert").addEventListener("click", () => openSendUserAlertDialog({ userId: u.id, username: u.username, nodes }));
+    const viewAsBtn = body.querySelector("#rrUwViewAs");
+    if (viewAsBtn && !viewAsBtn.disabled) viewAsBtn.addEventListener("click", () => startImpersonationDialog(u));
     body.querySelectorAll("[data-uw-sub]").forEach((b) => b.addEventListener("click", () => { selectedUserSub = b.getAttribute("data-uw-sub"); loadActiveTab(); }));
-    body.querySelectorAll("[data-uw-role]").forEach((b) => b.addEventListener("click", async () => {
-      try { const r = await vApi("/api/_sys/v/users/" + u.id + "/action", { method: "POST", body: { action: "set_role", role: b.getAttribute("data-uw-role") } }); notify(r.message); loadActiveTab(); }
-      catch (e) { notify(e.message, true); }
+    body.querySelectorAll("[data-uw-role]").forEach((b) => b.addEventListener("click", () => {
+      const role = b.getAttribute("data-uw-role");
+      openDialog({
+        title: (role === "admin" ? "Grant Support Admin to @" : "Remove Support Role from @") + u.username + "?",
+        message: role === "admin" ? "This user gains support-admin privileges." : "This user loses support-admin privileges.",
+        danger: role === "admin", okText: role === "admin" ? "Grant Admin" : "Remove Role", requireTyped: "CONFIRM",
+        onConfirm: async () => { const r = await vApi("/api/_sys/v/users/" + u.id + "/action", { method: "POST", body: { action: "set_role", role } }); notify(r.message); loadActiveTab(); }
+      });
     }));
     body.querySelectorAll("[data-uw-act]").forEach((b) => b.addEventListener("click", async () => {
       const act = b.getAttribute("data-uw-act");
-      b.disabled = true;
-      try {
+      const runAct = async () => {
         const r = await vApi("/api/_sys/v/users/" + u.id + "/action", { method: "POST", body: { action: act } });
         notify(r.message);
         if (r.tempPassword) openDialog({ title: "Temporary Password (Shown Once)", message: "Share securely with @" + u.username + ":", extraHtml: '<div class="rr-adm-pre" style="font-size:15px;color:#34d399;">' + esc(r.tempPassword) + '</div>' });
         loadActiveTab();
-      } catch (e) { notify(e.message, true); b.disabled = false; }
+      };
+      if (act === "force_logout" || act === "reset_password") {
+        return openDialog({
+          title: (act === "force_logout" ? "Force Logout @" : "Reset Password for @") + u.username + "?",
+          message: act === "force_logout" ? "Revokes every browser session for this user immediately." : "Sets a new temporary password and shows it once.",
+          danger: true, okText: act === "force_logout" ? "Force Logout" : "Reset Password", requireTyped: "CONFIRM",
+          onConfirm: runAct
+        });
+      }
+      b.disabled = true;
+      try { await runAct(); } catch (e) { notify(e.message, true); b.disabled = false; }
     }));
 
     const pane = body.querySelector("#rrUwPane");
@@ -656,7 +1293,7 @@
               '<button type="button" class="btn btn-amber btn-xs" data-u-nact="resolve_alerts" data-u-nid="' + esc(n.nodeId) + '">Clear Alerts</button>' +
             '</div></td>' +
           '</tr>';
-        }).join("") : '<tr><td colspan="4" class="muted">No nodes linked to this account.</td></tr>') +
+        }).join("") : emptyRow(4, "No nodes linked to this account.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-wb-open]").forEach((b) => b.addEventListener("click", () => {
         workbenchNode = { nodeId: b.getAttribute("data-wb-open"), nodeName: b.getAttribute("data-wb-name"), ownerId: u.id, ownerUsername: u.username, db: 0, mode: "cli" };
@@ -673,7 +1310,7 @@
     if (selectedUserSub === "ws") {
       pane.innerHTML =
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab C: Connected SDK Applications (' + wsClients.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>App / Token</th><th>Node / DB / Role</th><th>Traffic / Ping</th><th>Action</th></tr></thead><tbody>' +
-        (wsClients.length ? wsClients.map((c) => '<tr><td><strong>' + esc(c.appName) + '</strong><div class="mono muted" style="font-size:10.5px;">' + esc(c.tokenName) + (c.tokenPrefix ? (' (' + esc(c.tokenPrefix) + ')') : "") + '</div></td><td class="mono" style="font-size:11px;">' + esc(c.nodeId) + ' / DB ' + c.db + ' | ' + esc(c.role) + '</td><td class="mono" style="font-size:11px;">' + c.reqCount + ' reqs / ' + c.errorCount + ' errs | ' + (c.lastWsPingMs != null ? (c.lastWsPingMs + 'ms') : '--') + (c.lastCmd ? ('<div class="muted">Last: ' + esc(c.lastCmd) + '</div>') : "") + '</td><td><button type="button" class="btn btn-danger btn-xs" data-uw-kick="' + esc(c.connId) + '">Disconnect</button></td></tr>').join("") : '<tr><td colspan="4" class="muted">No live SDK WebSockets connected.</td></tr>') +
+        (wsClients.length ? wsClients.map((c) => '<tr><td><strong>' + esc(c.appName) + '</strong><div class="mono muted" style="font-size:10.5px;">' + esc(c.tokenName) + (c.tokenPrefix ? (' (' + esc(c.tokenPrefix) + ')') : "") + '</div></td><td class="mono" style="font-size:11px;">' + esc(c.nodeId) + ' / DB ' + c.db + ' | ' + esc(c.role) + '</td><td class="mono" style="font-size:11px;">' + c.reqCount + ' reqs / ' + c.errorCount + ' errs | ' + (c.lastWsPingMs != null ? (c.lastWsPingMs + 'ms') : '--') + (c.lastCmd ? ('<div class="muted">Last: ' + esc(c.lastCmd) + '</div>') : "") + '</td><td><button type="button" class="btn btn-danger btn-xs" data-uw-kick="' + esc(c.connId) + '">Disconnect</button></td></tr>').join("") : emptyRow(4, "No live SDK WebSockets connected.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-uw-kick]").forEach((b) => b.addEventListener("click", async () => {
         b.disabled = true;
@@ -686,12 +1323,16 @@
     if (selectedUserSub === "tokens") {
       pane.innerHTML =
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab D: Scoped API Tokens (' + tokens.length + ') — Masked Only</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Prefix / Name</th><th>Node / Role / DBs</th><th>Usage</th><th>Actions</th></tr></thead><tbody>' +
-        (tokens.length ? tokens.map((t) => '<tr><td><strong class="mono">' + esc(t.tokenPrefix) + '</strong> ' + esc(t.name) + ' ' + (t.paused ? '<span class="rr-adm-badge amber">PAUSED</span>' : '<span class="rr-adm-badge green">ACTIVE</span>') + '</td><td class="mono" style="font-size:11px;">' + esc(t.nodeId) + ' | ' + esc(t.role) + ' | DB ' + esc((t.allowedDbs || [0]).join(",")) + '</td><td class="mono">' + t.usageCount + ' ops</td><td><div class="rr-adm-acts"><button type="button" class="btn btn-ghost btn-xs" data-uw-tk="' + (t.paused ? "resume" : "pause") + '" data-uw-tid="' + t.id + '">' + (t.paused ? "Resume" : "Pause") + '</button><button type="button" class="btn btn-danger btn-xs" data-uw-tk="revoke" data-uw-tid="' + t.id + '">Revoke</button></div></td></tr>').join("") : '<tr><td colspan="4" class="muted">No active API tokens.</td></tr>') +
+        (tokens.length ? tokens.map((t) => '<tr><td><strong class="mono">' + esc(t.tokenPrefix) + '</strong> ' + esc(t.name) + ' ' + (t.paused ? '<span class="rr-adm-badge amber">PAUSED</span>' : '<span class="rr-adm-badge green">ACTIVE</span>') + '</td><td class="mono" style="font-size:11px;">' + esc(t.nodeId) + ' | ' + esc(t.role) + ' | DB ' + esc((t.allowedDbs || [0]).join(",")) + '</td><td class="mono">' + t.usageCount + ' ops</td><td><div class="rr-adm-acts"><button type="button" class="btn btn-ghost btn-xs" data-uw-tk="' + (t.paused ? "resume" : "pause") + '" data-uw-tid="' + t.id + '">' + (t.paused ? "Resume" : "Pause") + '</button><button type="button" class="btn btn-danger btn-xs" data-uw-tk="revoke" data-uw-tid="' + t.id + '">Revoke</button></div></td></tr>').join("") : emptyRow(4, "No active API tokens.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-uw-tk]").forEach((b) => b.addEventListener("click", async () => {
+        const tkAct = b.getAttribute("data-uw-tk"), tkId = b.getAttribute("data-uw-tid");
+        const runTk = async () => { const r = await vApi("/api/_sys/v/tokens/" + tkId + "/action", { method: "POST", body: { action: tkAct } }); notify(r.message); loadActiveTab(); };
+        if (tkAct === "revoke") {
+          return openDialog({ title: "Revoke API Token?", message: "Apps using this token lose access immediately. This cannot be undone.", danger: true, okText: "Revoke Token", requireTyped: "CONFIRM", onConfirm: runTk });
+        }
         b.disabled = true;
-        try { const r = await vApi("/api/_sys/v/tokens/" + b.getAttribute("data-uw-tid") + "/action", { method: "POST", body: { action: b.getAttribute("data-uw-tk") } }); notify(r.message); loadActiveTab(); }
-        catch (e) { notify(e.message, true); b.disabled = false; }
+        try { await runTk(); } catch (e) { notify(e.message, true); b.disabled = false; }
       }));
       return;
     }
@@ -699,7 +1340,7 @@
     if (selectedUserSub === "sessions") {
       pane.innerHTML =
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab E: Active Browser Sessions (' + sessions.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>IP / Browser</th><th>Created / Last Active / Expiry</th><th>Action</th></tr></thead><tbody>' +
-        (sessions.length ? sessions.map((s) => '<tr><td class="mono" style="font-size:11px;">' + esc(s.ip) + '<div class="muted">' + esc((s.ua || "").slice(0, 72)) + '</div></td><td class="mono" style="font-size:11px;">Created: ' + fmtT(s.createdAt) + '<div class="muted">Active: ' + fmtT(s.lastActiveAt) + ' | Exp: ' + fmtT(s.expiresAt) + '</div></td><td><button type="button" class="btn btn-danger btn-xs" data-uw-srev="' + s.id + '">Revoke</button></td></tr>').join("") : '<tr><td colspan="3" class="muted">No active browser sessions.</td></tr>') +
+        (sessions.length ? sessions.map((s) => '<tr><td class="mono" style="font-size:11px;">' + esc(s.ip) + '<div class="muted">' + esc((s.ua || "").slice(0, 72)) + '</div></td><td class="mono" style="font-size:11px;">Created: ' + fmtT(s.createdAt) + '<div class="muted">Active: ' + fmtT(s.lastActiveAt) + ' | Exp: ' + fmtT(s.expiresAt) + '</div></td><td><button type="button" class="btn btn-danger btn-xs" data-uw-srev="' + s.id + '">Revoke</button></td></tr>').join("") : emptyRow(3, "No active browser sessions.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-uw-srev]").forEach((b) => b.addEventListener("click", async () => {
         b.disabled = true;
@@ -721,7 +1362,7 @@
           '</div>' +
           (sy.lastSyncError ? ('<div class="alert alert-err mb-10" style="font-size:12px;">Last Sync Error: ' + esc(sy.lastSyncError) + '</div>') : "") +
           '<div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>WorkflowRunId / GH Run</th><th>Status / Conclusion</th><th>Last Keys</th><th>Started / Ended</th><th>Link</th></tr></thead><tbody>' +
-          ((gh.runs || []).length ? gh.runs.map((g) => '<tr><td class="mono" style="font-size:11px;">' + esc(g.workflowRunId || "--") + '<div class="muted">GH #' + esc(g.githubRunId || "--") + '</div></td><td>' + statusPillHtml("STATE", g.status) + (g.conclusion ? (' <span class="rr-adm-badge muted">' + esc(g.conclusion) + '</span>') : "") + (g.errorMessage ? ('<div class="muted" style="font-size:10.5px;">' + esc(g.errorMessage.slice(0, 70)) + '</div>') : "") + '</td><td class="mono">' + g.lastKeysCount + '</td><td class="mono" style="font-size:11px;">' + fmtT(g.startedAt) + '<div class="muted">' + fmtT(g.endedAt) + '</div></td><td>' + (g.runUrl ? ('<a href="' + esc(g.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">GitHub</a>') : "--") + '</td></tr>').join("") : '<tr><td colspan="5" class="muted">No GitHub workflow runs recorded.</td></tr>') +
+          ((gh.runs || []).length ? gh.runs.map((g) => '<tr><td class="mono" style="font-size:11px;">' + esc(g.workflowRunId || "--") + '<div class="muted">GH #' + esc(g.githubRunId || "--") + '</div></td><td>' + statusPillHtml("STATE", g.status) + (g.conclusion ? (' <span class="rr-adm-badge muted">' + esc(g.conclusion) + '</span>') : "") + (g.errorMessage ? ('<div class="muted" style="font-size:10.5px;">' + esc(g.errorMessage.slice(0, 70)) + '</div>') : "") + '</td><td class="mono">' + g.lastKeysCount + '</td><td class="mono" style="font-size:11px;">' + fmtT(g.startedAt) + '<div class="muted">' + fmtT(g.endedAt) + '</div></td><td>' + (g.runUrl ? ('<a href="' + esc(g.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">GitHub</a>') : "--") + '</td></tr>').join("") : emptyRow(5, "No GitHub workflow runs recorded.")) +
           '</tbody></table></div></div>';
       pane.querySelector("#rrUwGhRec").addEventListener("click", async (e) => {
         const b = e.currentTarget; b.disabled = true;
@@ -734,10 +1375,10 @@
     if (selectedUserSub === "alerts") {
       pane.innerHTML =
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab G: Open Alerts (' + openAlerts.length + ') & Resolved (' + resolvedAlerts.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Severity / Node</th><th>Alert</th><th>Action</th></tr></thead><tbody>' +
-        (openAlerts.length ? openAlerts.map((a) => '<tr><td><span class="rr-adm-badge ' + (a.severity === "critical" ? "red" : a.severity === "warn" ? "amber" : "") + '">' + esc(a.severity) + '</span><div class="mono muted" style="font-size:10.5px;">' + esc(a.nodeId) + '</div></td><td><strong>' + esc(a.title) + '</strong><div class="muted" style="font-size:11.5px;">' + esc(a.message) + '</div></td><td><button type="button" class="btn btn-cyan btn-xs" data-uw-resal="' + a.id + '">Resolve</button></td></tr>').join("") : '<tr><td colspan="3" class="muted">No open alerts.</td></tr>') +
+        (openAlerts.length ? openAlerts.map((a) => '<tr><td><span class="rr-adm-badge ' + (a.severity === "critical" ? "red" : a.severity === "warn" ? "amber" : "") + '">' + esc(a.severity) + '</span><div class="mono muted" style="font-size:10.5px;">' + esc(a.nodeId) + '</div></td><td><strong>' + esc(a.title) + '</strong><div class="muted" style="font-size:11.5px;">' + esc(a.message) + '</div></td><td><button type="button" class="btn btn-cyan btn-xs" data-uw-resal="' + a.id + '">Resolve</button></td></tr>').join("") : emptyRow(3, "No open alerts.")) +
         '</tbody></table></div></div>' +
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Recent Errors (' + errs.length + ') — Stack Traces Redacted</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Time</th><th>Source / HTTP / Code</th><th>Path / Message</th></tr></thead><tbody>' +
-        (errs.length ? errs.map((e) => '<tr><td class="mono" style="font-size:11px;white-space:nowrap;">' + fmtT(e.timestamp) + '</td><td class="mono">' + esc(e.source) + ' | ' + e.statusCode + ' | ' + esc(e.code) + '</td><td style="font-size:11.5px;"><span class="mono muted">' + esc(e.path || "") + '</span> ' + esc(e.message) + '</td></tr>').join("") : '<tr><td colspan="3" class="muted">No recent errors.</td></tr>') +
+        (errs.length ? errs.map((e) => '<tr><td class="mono" style="font-size:11px;white-space:nowrap;">' + fmtT(e.timestamp) + '</td><td class="mono">' + esc(e.source) + ' | ' + e.statusCode + ' | ' + esc(e.code) + '</td><td style="font-size:11.5px;"><span class="mono muted">' + esc(e.path || "") + '</span> ' + esc(e.message) + '</td></tr>').join("") : emptyRow(3, "No recent errors.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-uw-resal]").forEach((b) => b.addEventListener("click", async () => {
         b.disabled = true;
@@ -750,13 +1391,87 @@
     if (selectedUserSub === "tickets") {
       pane.innerHTML =
         '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab H: User Support Ticket History (' + tickets.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Ticket</th><th>Status / Priority</th><th>Messages / Attachments</th><th>Action</th></tr></thead><tbody>' +
-        (tickets.length ? tickets.map((t) => '<tr><td><strong>' + esc(t.subject) + '</strong><div class="mono muted" style="font-size:11px;">' + esc(t.ticketCode) + ' | ' + esc(t.category) + '</div></td><td><span class="rr-adm-badge">' + esc(t.status) + '</span> <span class="rr-adm-badge ' + (t.priority === "urgent" ? "red" : "muted") + '">' + esc(t.priority) + '</span></td><td class="mono">' + t.messageCount + ' msgs | ' + t.attachmentCount + ' files</td><td><button type="button" class="btn btn-cyan btn-xs" data-uw-opentk="' + t.id + '">Open Thread</button></td></tr>').join("") : '<tr><td colspan="4" class="muted">No support tickets submitted by this user.</td></tr>') +
+        (tickets.length ? tickets.map((t) => '<tr><td><strong>' + esc(t.subject) + '</strong><div class="mono muted" style="font-size:11px;">' + esc(t.ticketCode) + ' | ' + esc(t.category) + '</div></td><td><span class="rr-adm-badge">' + esc(t.status) + '</span> <span class="rr-adm-badge ' + (t.priority === "urgent" ? "red" : "muted") + '">' + esc(t.priority) + '</span></td><td class="mono">' + t.messageCount + ' msgs | ' + t.attachmentCount + ' files</td><td><button type="button" class="btn btn-cyan btn-xs" data-uw-opentk="' + t.id + '">Open Thread</button></td></tr>').join("") : emptyRow(4, "No support tickets submitted by this user.")) +
         '</tbody></table></div></div>';
       pane.querySelectorAll("[data-uw-opentk]").forEach((b) => b.addEventListener("click", () => {
         selectedTicketId = b.getAttribute("data-uw-opentk");
         selectedUserId = null;
         switchAdminTab("inbox");
       }));
+      return;
+    }
+
+    if (selectedUserSub === "quotas") {
+      pane.innerHTML = skeletonHtml();
+      let qd;
+      try {
+        qd = await vApi("/api/_sys/v/users/" + encodeURIComponent(u.id) + "/quotas", { signal });
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        if (guard()) pane.innerHTML = '<div class="alert alert-err">' + esc(e.message) + '</div>';
+        return;
+      }
+      if (!guard()) return;
+      const QFIELDS = [
+        { key: "maxNodes", label: "Max Nodes", min: 0, max: 500, usage: (qd.usage && qd.usage.nodes) + " nodes in use" },
+        { key: "maxTokens", label: "Max API Tokens", min: 0, max: 1000, usage: (qd.usage && qd.usage.tokens) + " tokens in use" },
+        { key: "rateLimitPerMin", label: "Rate Limit / min (per-token ceiling)", min: 10, max: 100000, usage: "per-token ceiling" }
+      ];
+      pane.innerHTML =
+        '<div class="rr-adm-card"><div class="rr-adm-card-title">Tab J: Per-User Quotas for @' + esc(u.username) + '</div>' +
+          '<p class="muted" style="font-size:12px;line-height:1.6;">Empty override = global default. Clearing an override (empty the box, then Save) restores the global default for nodes/tokens. ' +
+          esc(qd.rateLimitSemantics || "rateLimitPerMin is a per-token ceiling; clearing it does not restore prior per-token rates.") + '</p>' +
+          '<div class="rr-adm-table-wrap"><table class="rr-adm-table rr-adm-quota-table"><thead><tr><th>Quota</th><th>Usage</th><th>Effective</th><th>Override</th><th>Global Default</th><th>Edit Override</th><th></th></tr></thead><tbody>' +
+          QFIELDS.map((f) => {
+            const ov = qd.overrides ? qd.overrides[f.key] : null;
+            const gd = qd.globalDefaults ? qd.globalDefaults[f.key] : null;
+            const eff = qd.effective ? qd.effective[f.key] : null;
+            return '<tr>' +
+              '<td><strong>' + esc(f.label) + '</strong><div class="muted mono" style="font-size:10.5px;">' + esc(f.key) + ' | ' + f.min + '..' + f.max + '</div></td>' +
+              '<td class="mono">' + esc(f.usage) + '</td>' +
+              '<td class="mono"><strong>' + esc(eff === null || eff === undefined ? "--" : eff) + '</strong> <span class="rr-adm-badge ' + (ov !== null && ov !== undefined ? "amber" : "muted") + '">' + (ov !== null && ov !== undefined ? "OVERRIDE" : "GLOBAL") + '</span></td>' +
+              '<td class="mono">' + (ov === null || ov === undefined ? '<span class="muted">none</span>' : esc(ov)) + '</td>' +
+              '<td class="mono">' + esc(gd === null || gd === undefined ? "--" : gd) + '</td>' +
+              '<td><input type="number" class="rr-adm-quota-in mono" data-quota-in="' + f.key + '" min="' + f.min + '" max="' + f.max + '" step="1" value="' + (ov === null || ov === undefined ? "" : esc(ov)) + '" placeholder="global (' + esc(gd) + ')" aria-label="' + esc(f.label) + ' override" /></td>' +
+              '<td>' + (ov !== null && ov !== undefined ? ('<button type="button" class="btn btn-ghost btn-xs" data-quota-clear="' + f.key + '">Clear override</button>') : "") + '</td>' +
+            '</tr>';
+          }).join("") +
+          '</tbody></table></div>' +
+          '<div class="flex gap-8 mt-10"><button type="button" class="btn btn-cyan btn-sm" id="rrUwQuotaSave">Save Quotas</button>' +
+          '<span class="muted" style="font-size:11.5px;">Existing over-limit nodes/tokens are never deleted; limits apply at creation. Lowering the rate ceiling clamps existing tokens immediately.</span></div>' +
+        '</div>';
+      pane.querySelectorAll("[data-quota-clear]").forEach((b) => b.addEventListener("click", () => {
+        const inp = pane.querySelector('[data-quota-in="' + b.getAttribute("data-quota-clear") + '"]');
+        if (inp) { inp.value = ""; inp.focus(); }
+        notify("Override cleared in the form - press Save Quotas to apply.");
+      }));
+      pane.querySelector("#rrUwQuotaSave").addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const patch = {};
+        for (const f of QFIELDS) {
+          const inp = pane.querySelector('[data-quota-in="' + f.key + '"]');
+          const raw = inp ? inp.value.trim() : "";
+          const ov = qd.overrides ? qd.overrides[f.key] : null;
+          if (raw === "") {
+            if (ov !== null && ov !== undefined) patch[f.key] = null; // clear override
+            continue;
+          }
+          const v = Number(raw);
+          if (!Number.isInteger(v) || v < f.min || v > f.max) {
+            notify(f.key + " must be an integer " + f.min + ".." + f.max + " or empty to clear.", true);
+            if (inp) inp.focus();
+            return;
+          }
+          if (v !== ov) patch[f.key] = v;
+        }
+        if (!Object.keys(patch).length) { notify("No quota changes to save."); return; }
+        btn.disabled = true;
+        try {
+          const r = await vApi("/api/_sys/v/users/" + encodeURIComponent(u.id) + "/quotas", { method: "POST", body: patch });
+          notify((r.message || "Quotas saved.") + (r.clampedTokens ? (" Clamped " + r.clampedTokens + " token rate(s) to the new ceiling.") : ""));
+          loadActiveTab();
+        } catch (err) { notify(err.message, true); btn.disabled = false; }
+      });
       return;
     }
 
@@ -849,6 +1564,7 @@
               message: "Execute '" + clean + "' on " + wb.nodeName + " (DB " + wb.db + ", owner @" + wb.ownerUsername + ")?",
               inputLabel: err.data.requiresStepUp ? "Type FLUSHDB to confirm" : "",
               placeholder: err.data.requiresStepUp ? "FLUSHDB" : "",
+              requireTyped: err.data.requiresStepUp ? "" : "CONFIRM",
               danger: true,
               okText: "Execute Command",
               onConfirm: async (phrase) => {
@@ -892,7 +1608,7 @@
               const kt = typeof k === "object" ? (k.type || "string") : "--";
               const ttl = typeof k === "object" && k.ttl !== undefined ? (k.ttl < 0 ? "perm" : k.ttl + "s") : "--";
               return '<tr><td class="mono">' + esc(kn) + '</td><td class="mono">' + esc(kt) + ' | ' + esc(ttl) + '</td><td><div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" data-wb-edit="' + esc(kn) + '">Inspect / Edit</button><button type="button" class="btn btn-danger btn-xs" data-wb-del="' + esc(kn) + '">Del</button></div></td></tr>';
-            }).join("") : '<tr><td colspan="3" class="muted">No keys found matching ' + esc(pat) + '.</td></tr>') +
+            }).join("") : emptyRow(3, "No keys found matching " + pat + ".")) +
             '</tbody></table></div>';
 
           outEl.querySelectorAll("[data-wb-edit]").forEach((b) => b.addEventListener("click", async () => {
@@ -924,7 +1640,7 @@
             openDialog({
               title: "Delete Key '" + kName + "'?",
               message: "Permanently deletes this key from DB " + wb.db + " on " + wb.nodeName + " (@" + wb.ownerUsername + ").",
-              danger: true, okText: "Delete Key",
+              danger: true, okText: "Delete Key", requireTyped: "CONFIRM",
               onConfirm: async () => {
                 const res = await vApi("/api/_sys/v/nodes/" + encodeURIComponent(wb.nodeId) + "/keys/delete", { method: "POST", body: { db: wb.db, key: kName } });
                 notify(res.message); doScan();
@@ -991,11 +1707,20 @@
     });
     pane.querySelectorAll("[data-rp-act]").forEach((b) => b.addEventListener("click", async () => {
       const act = b.getAttribute("data-rp-act");
-      b.disabled = true;
-      try {
+      const runRp = async () => {
         const r = await vApi("/api/_sys/v/nodes/" + encodeURIComponent(wb.nodeId) + "/action", { method: "POST", body: { action: act } });
         notify(r.message);
-      } catch (e) { notify(e.message, true); }
+      };
+      if (act === "disconnect" || act === "kill_clients") {
+        return openDialog({
+          title: act === "disconnect" ? "Force Drop Uplink?" : "Kill SDK Clients?",
+          message: (act === "disconnect" ? "Drops the agent uplink for " : "Disconnects every SDK client on ") + wb.nodeName + " (@" + wb.ownerUsername + ").",
+          danger: true, okText: act === "disconnect" ? "Drop Uplink" : "Kill Clients", requireTyped: "CONFIRM",
+          onConfirm: runRp
+        });
+      }
+      b.disabled = true;
+      try { await runRp(); } catch (e) { notify(e.message, true); }
       finally { b.disabled = false; }
     }));
   }
@@ -1004,6 +1729,7 @@
   async function renderNodes(body, signal, guard) {
     const d = await vApi("/api/_sys/v/nodes", { signal });
     if (!guard()) return;
+    cachedNodes = d.nodes || [];
     const onlineCnt = d.nodes.filter((x) => x.status && x.status.runtimeConnectionState && x.status.runtimeConnectionState.state === "connected").length;
     const bdg = document.getElementById("rrAdmBdg_nodes");
     if (bdg) { bdg.textContent = onlineCnt + "/" + d.nodes.length; bdg.className = "rr-adm-badge " + (onlineCnt ? "green" : "amber"); }
@@ -1033,7 +1759,7 @@
             '<button type="button" class="btn btn-danger btn-xs" data-n-act="revoke" data-n-id="' + esc(n.nodeId) + '">Revoke</button>' +
           '</div></td>' +
         '</tr>';
-      }).join("") : '<tr><td colspan="4" class="muted">No nodes registered.</td></tr>') +
+      }).join("") : emptyRow(4, "No nodes registered.")) +
       '</tbody></table></div></div>';
 
     body.querySelectorAll("[data-n-user]").forEach((b) => b.addEventListener("click", () => {
@@ -1050,6 +1776,17 @@
       }
       if (act === "revoke") {
         return openDialog({ title: "Permanently Revoke Node?", message: "Revokes " + nid + " and drops all live clients.", inputLabel: "Type exact nodeId: " + nid, placeholder: nid, danger: true, okText: "Revoke Node", onConfirm: async (confirmPhrase) => { const r = await vApi("/api/_sys/v/nodes/" + encodeURIComponent(nid) + "/action", { method: "POST", body: { action: "revoke", confirmPhrase } }); notify(r.message); loadActiveTab(); } });
+      }
+      if (act === "disconnect" || act === "kill_clients") {
+        return openDialog({
+          title: act === "disconnect" ? "Force Drop Uplink?" : "Kill SDK Clients?",
+          message: (act === "disconnect" ? "Drops the agent uplink for node " : "Disconnects every SDK client on node ") + nid + ".",
+          danger: true, okText: act === "disconnect" ? "Drop Uplink" : "Kill Clients", requireTyped: "CONFIRM",
+          onConfirm: async () => {
+            const r = await vApi("/api/_sys/v/nodes/" + encodeURIComponent(nid) + "/action", { method: "POST", body: { action: act } });
+            notify(r.message); loadActiveTab({ silent: true });
+          }
+        });
       }
       const orig = b.textContent; b.disabled = true; b.textContent = "...";
       try {
@@ -1075,10 +1812,10 @@
         (connFilterUserId ? '<button type="button" class="btn btn-cyan btn-xs" id="rrConnOpenUw">Open User Diagnostics</button>' : "") +
       '</div></div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Live SDK WebSocket Apps (' + d.wsClients.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>App / Token</th><th>Owner</th><th>Node / DB</th><th>IP / Reqs / Last Cmd</th><th>Action</th></tr></thead><tbody>' +
-      (d.wsClients.length ? d.wsClients.map((c) => '<tr><td><strong>' + esc(c.appName) + '</strong><div class="muted mono" style="font-size:10.5px;">' + esc(c.tokenName) + (c.tokenPrefix ? (' | ' + esc(c.tokenPrefix)) : "") + ' | ' + esc(c.role) + '</div></td><td><button type="button" class="btn btn-ghost btn-xs mono" data-c-user="' + esc(c.ownerId) + '">@' + esc(c.ownerUsername) + '</button></td><td class="mono" style="font-size:11px;">' + esc(c.nodeId) + ' / DB ' + c.db + '</td><td class="mono" style="font-size:11px;">' + esc(c.ip) + ' | ' + c.reqCount + ' reqs / ' + c.errorCount + ' err' + (c.lastCmd ? ('<div class="muted">Last: ' + esc(c.lastCmd) + '</div>') : "") + '</td><td><button type="button" class="btn btn-danger btn-xs" data-kick="1" data-oid="' + esc(c.ownerId) + '" data-cid="' + esc(c.connId) + '">Kick</button></td></tr>').join("") : '<tr><td colspan="5" class="muted">No live SDK WebSockets connected.</td></tr>') +
+      (d.wsClients.length ? d.wsClients.map((c) => '<tr><td><strong>' + esc(c.appName) + '</strong><div class="muted mono" style="font-size:10.5px;">' + esc(c.tokenName) + (c.tokenPrefix ? (' | ' + esc(c.tokenPrefix)) : "") + ' | ' + esc(c.role) + '</div></td><td><button type="button" class="btn btn-ghost btn-xs mono" data-c-user="' + esc(c.ownerId) + '">@' + esc(c.ownerUsername) + '</button></td><td class="mono" style="font-size:11px;">' + esc(c.nodeId) + ' / DB ' + c.db + '</td><td class="mono" style="font-size:11px;">' + esc(c.ip) + ' | ' + c.reqCount + ' reqs / ' + c.errorCount + ' err' + (c.lastCmd ? ('<div class="muted">Last: ' + esc(c.lastCmd) + '</div>') : "") + '</td><td><button type="button" class="btn btn-danger btn-xs" data-kick="1" data-oid="' + esc(c.ownerId) + '" data-cid="' + esc(c.connId) + '">Kick</button></td></tr>').join("") : emptyRow(5, "No live SDK WebSockets connected.")) +
       '</tbody></table></div></div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Active Browser Sessions (' + d.sessions.length + ') <button type="button" class="btn btn-danger btn-xs" id="rrAdRevNonAdm">Revoke Non-Admin Sessions</button></div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>User</th><th>IP / Device</th><th>Last Active</th><th>Action</th></tr></thead><tbody>' +
-      d.sessions.map((s) => '<tr><td><strong>@' + esc(s.username) + '</strong> ' + (s.current ? '<span class="rr-adm-badge green">YOU</span>' : "") + '</td><td class="mono" style="font-size:11px;">' + esc(s.ip) + '<div class="muted">' + esc(s.ua.slice(0, 64)) + '</div></td><td class="mono" style="font-size:11px;">' + fmtT(s.lastActiveAt) + '</td><td>' + (s.current ? "--" : ('<button type="button" class="btn btn-danger btn-xs" data-srev="' + s.id + '">Revoke</button>')) + '</td></tr>').join("") +
+      (d.sessions.length ? d.sessions.map((s) => '<tr><td><strong>@' + esc(s.username) + '</strong> ' + (s.current ? '<span class="rr-adm-badge green">YOU</span>' : "") + '</td><td class="mono" style="font-size:11px;">' + esc(s.ip) + '<div class="muted">' + esc(s.ua.slice(0, 64)) + '</div></td><td class="mono" style="font-size:11px;">' + fmtT(s.lastActiveAt) + '</td><td>' + (s.current ? "--" : ('<button type="button" class="btn btn-danger btn-xs" data-srev="' + s.id + '">Revoke</button>')) + '</td></tr>').join("") : emptyRow(4, "No active browser sessions.")) +
       '</tbody></table></div></div>';
 
     body.querySelector("#rrConnUserSel").addEventListener("change", (e) => { connFilterUserId = e.target.value; loadActiveTab(); });
@@ -1095,7 +1832,7 @@
       try { const r = await vApi("/api/_sys/v/sessions/" + b.getAttribute("data-srev") + "/revoke", { method: "POST" }); notify(r.message); loadActiveTab(); }
       catch (e) { notify(e.message, true); b.disabled = false; }
     }));
-    body.querySelector("#rrAdRevNonAdm").addEventListener("click", () => openDialog({ title: "Logout All Non-Admin Users?", message: "Forces every non-admin user to sign in again.", danger: true, okText: "Revoke All", onConfirm: async () => { const r = await vApi("/api/_sys/v/sessions/all_non_admin/revoke", { method: "POST" }); notify(r.message); loadActiveTab(); } }));
+    body.querySelector("#rrAdRevNonAdm").addEventListener("click", () => openDialog({ title: "Logout All Non-Admin Users?", message: "Forces every non-admin user to sign in again.", danger: true, okText: "Revoke All", requireTyped: "CONFIRM", onConfirm: async () => { const r = await vApi("/api/_sys/v/sessions/all_non_admin/revoke", { method: "POST" }); notify(r.message); loadActiveTab(); } }));
   }
 
   // ---- TAB 5: TOKENS & IP FIREWALL (SEARCHABLE + PAGINATED) ----
@@ -1107,12 +1844,12 @@
     body.innerHTML =
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Global IP Banlist (Your IP: ' + esc(sRes.yourIp) + ') <button type="button" class="btn btn-ghost btn-xs" id="rrAdClrLim">Clear ' + sRes.rateBucketsCount + ' Rate Buckets</button></div>' +
         '<div class="rr-adm-toolbar"><input id="rrAdBanIp" placeholder="IPv4 / IPv6 to ban" style="width:190px;" /><input id="rrAdBanRsn" placeholder="Reason" style="flex:1;min-width:160px;" /><button type="button" class="btn btn-danger btn-sm" id="rrAdBanBtn">Ban IP</button></div>' +
-        (sRes.bannedIps.length ? sRes.bannedIps.map((x) => '<div class="spec-row"><span class="mono"><strong>' + esc(x.ip) + '</strong> | ' + esc(x.reason) + '</span><button type="button" class="btn btn-ghost btn-xs" data-unban="' + esc(x.ip) + '">Unban</button></div>').join("") : '<div class="muted" style="font-size:12px;">No globally banned IPs.</div>') +
+        (sRes.bannedIps.length ? sRes.bannedIps.map((x) => '<div class="spec-row"><span class="mono"><strong>' + esc(x.ip) + '</strong> | ' + esc(x.reason) + '</span><button type="button" class="btn btn-ghost btn-xs" data-unban="' + esc(x.ip) + '">Unban</button></div>').join("") : emptyHtml("No globally banned IPs.")) +
       '</div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Global API Tokens (' + tRes.pagination.total + ')</div>' +
         '<div class="rr-adm-toolbar"><input id="rrTokQ" value="' + esc(tokensQuery.q) + '" placeholder="Search token prefix, name, nodeId..." style="flex:1;min-width:180px;" /><button type="button" class="btn btn-cyan btn-sm" id="rrTokGo">Search</button></div>' +
         '<div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Prefix / Name</th><th>Owner / Node</th><th>Scope / Uses</th><th>Action</th></tr></thead><tbody>' +
-        (tRes.tokens.length ? tRes.tokens.map((t) => '<tr><td><strong class="mono">' + esc(t.tokenPrefix) + '</strong> ' + esc(t.name) + ' ' + (t.paused ? '<span class="rr-adm-badge amber">PAUSED</span>' : "") + '</td><td class="mono">@' + esc(t.ownerUsername) + ' | ' + esc(t.nodeId) + '</td><td class="mono">' + esc(t.role) + ' | DBs ' + esc(t.allowedDbs.join(",")) + ' | ' + t.usageCount + ' ops</td><td><div class="rr-adm-acts"><button type="button" class="btn btn-ghost btn-xs" data-tk-act="' + (t.paused ? "resume" : "pause") + '" data-tk-id="' + t.id + '">' + (t.paused ? "Resume" : "Pause") + '</button><button type="button" class="btn btn-danger btn-xs" data-tk-act="revoke" data-tk-id="' + t.id + '">Revoke</button></div></td></tr>').join("") : '<tr><td colspan="4" class="muted">No matching tokens.</td></tr>') +
+        (tRes.tokens.length ? tRes.tokens.map((t) => '<tr><td><strong class="mono">' + esc(t.tokenPrefix) + '</strong> ' + esc(t.name) + ' ' + (t.paused ? '<span class="rr-adm-badge amber">PAUSED</span>' : "") + '</td><td class="mono">@' + esc(t.ownerUsername) + ' | ' + esc(t.nodeId) + '</td><td class="mono">' + esc(t.role) + ' | DBs ' + esc(t.allowedDbs.join(",")) + ' | ' + t.usageCount + ' ops</td><td><div class="rr-adm-acts"><button type="button" class="btn btn-ghost btn-xs" data-tk-act="' + (t.paused ? "resume" : "pause") + '" data-tk-id="' + t.id + '">' + (t.paused ? "Resume" : "Pause") + '</button><button type="button" class="btn btn-danger btn-xs" data-tk-act="revoke" data-tk-id="' + t.id + '">Revoke</button></div></td></tr>').join("") : emptyRow(4, "No matching tokens.")) +
         '</tbody></table></div>' +
         renderPagerHtml(tRes.pagination, "tokens") +
       '</div>';
@@ -1121,39 +1858,265 @@
     body.querySelector("#rrTokGo").addEventListener("click", runTokSearch);
     body.querySelector("#rrTokQ").addEventListener("keydown", (e) => { if (e.key === "Enter") runTokSearch(); });
     body.querySelectorAll('[data-pg="tokens"]').forEach((b) => b.addEventListener("click", () => { tokensQuery.page = Number(b.getAttribute("data-pg-to")); loadActiveTab(); }));
-    body.querySelector("#rrAdBanBtn").addEventListener("click", async () => {
-      try { const r = await vApi("/api/_sys/v/security/ip-ban", { method: "POST", body: { ip: body.querySelector("#rrAdBanIp").value.trim(), reason: body.querySelector("#rrAdBanRsn").value.trim() } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); }
+    body.querySelector("#rrAdBanBtn").addEventListener("click", () => {
+      const ip = body.querySelector("#rrAdBanIp").value.trim();
+      const reason = body.querySelector("#rrAdBanRsn").value.trim();
+      if (!ip) return notify("Enter an IP address to ban.", true);
+      openDialog({
+        title: "Ban IP " + ip + "?",
+        message: "Blocks all traffic from this IP at the hub firewall" + (reason ? (" (" + reason + ")") : "") + ".",
+        danger: true, okText: "Ban IP", requireTyped: "CONFIRM",
+        onConfirm: async () => { const r = await vApi("/api/_sys/v/security/ip-ban", { method: "POST", body: { ip, reason } }); notify(r.message); loadActiveTab(); }
+      });
     });
-    body.querySelector("#rrAdClrLim").addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/security/clear-limits", { method: "POST" }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } });
+    body.querySelector("#rrAdClrLim").addEventListener("click", clearRateLimits);
     body.querySelectorAll("[data-unban]").forEach((b) => b.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/security/ip-ban?ip=" + encodeURIComponent(b.getAttribute("data-unban")), { method: "DELETE" }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
-    body.querySelectorAll("[data-tk-act]").forEach((b) => b.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/tokens/" + b.getAttribute("data-tk-id") + "/action", { method: "POST", body: { action: b.getAttribute("data-tk-act") } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
+    body.querySelectorAll("[data-tk-act]").forEach((b) => b.addEventListener("click", async () => {
+      const tkAct = b.getAttribute("data-tk-act"), tkId = b.getAttribute("data-tk-id");
+      const runTk = async () => { const r = await vApi("/api/_sys/v/tokens/" + tkId + "/action", { method: "POST", body: { action: tkAct } }); notify(r.message); loadActiveTab(); };
+      if (tkAct === "revoke") {
+        return openDialog({ title: "Revoke API Token?", message: "Apps using this token lose access immediately. This cannot be undone.", danger: true, okText: "Revoke Token", requireTyped: "CONFIRM", onConfirm: runTk });
+      }
+      try { await runTk(); } catch (e) { notify(e.message, true); }
+    }));
   }
 
   // ---- TAB 6: BRIDGES, GITHUB RUNS (CANONICAL SCHEMA) & DLQ ----
+  // ---- TAB 6: LIVE BRIDGE BOARD, GH RUNNERS, DLQ & SNAPSHOT CENTER ----
   async function renderOps(body, signal, guard) {
-    const d = await vApi("/api/_sys/v/ops", { signal });
+    const snapQs = "?page=" + snapQuery.page + "&limit=25" +
+      (snapQuery.logicalNodeId ? "&logicalNodeId=" + encodeURIComponent(snapQuery.logicalNodeId) : "") +
+      (snapQuery.ownerId ? "&ownerId=" + encodeURIComponent(snapQuery.ownerId) : "");
+    const [opsRes, boardRes, snapRes] = await Promise.allSettled([
+      vApi("/api/_sys/v/ops", { signal }),
+      vApi("/api/_sys/v/bridge-board", { signal }),
+      vApi("/api/_sys/v/snapshots" + snapQs, { signal })
+    ]);
+    if (opsRes.status === "rejected") throw opsRes.reason;
     if (!guard()) return;
+    const d = opsRes.value;
+    const liveBridges = boardRes.status === "fulfilled" ? (boardRes.value.liveBridges || []) : null;
+    const boardErr = boardRes.status === "rejected" && boardRes.reason && boardRes.reason.name !== "AbortError" ? boardRes.reason.message : null;
+    const snapData = snapRes.status === "fulfilled" ? snapRes.value : null;
+    const snapErr = snapRes.status === "rejected" && snapRes.reason && snapRes.reason.name !== "AbortError" ? snapRes.reason.message : null;
+    const snapshots = snapData ? (snapData.snapshots || []) : [];
+
+    const ghStatus = (g) => String(g.status || "").toLowerCase();
+    const ghRunning = d.ghRuns.filter((g) => ["running", "in_progress"].includes(ghStatus(g))).length;
+    const ghQueued = d.ghRuns.filter((g) => ["queued", "dispatched", "dispatching"].includes(ghStatus(g))).length;
+    const ghLatest = d.ghRuns[0] || null;
+    const liveIds = new Set((liveBridges || []).map((b) => b.logicalNodeId));
+    const persistedOnly = d.bridges.filter((b) => !liveIds.has(b.logicalNodeId));
+    const degradedCount = (liveBridges || []).filter((b) => b.degraded).length;
+    const pendingTotal = (liveBridges || []).reduce((n, b) => n + Number(b.pendingCount || 0), 0);
+
+    const bridgeRow = (b, live) => '<tr>' +
+      '<td class="mono">' + esc(b.logicalNodeId) + (live ? "" : ' <span class="rr-adm-badge muted">PERSISTED ONLY</span>') +
+        (b.ownerId ? ('<div class="muted" style="font-size:10.5px;">owner ' + esc(String(b.ownerId).slice(0, 12)) + '...</div>') : "") + '</td>' +
+      '<td>' + statusPillHtml("BRIDGE", b.status) + (live && b.degraded ? ' <span class="rr-adm-badge red">DEGRADED</span>' : "") + '</td>' +
+      '<td class="mono" style="font-size:11px;">' + (live ? (esc(b.mode || "--") + (b.durable ? ' <span class="rr-adm-badge green">DURABLE</span>' : ' <span class="rr-adm-badge amber">MEMORY</span>')) : '<span class="muted">--</span>') + '</td>' +
+      '<td class="mono" style="font-size:11px;">' + (live ? (Number(b.pendingCount || 0) + ' pending | ' + fmtB(b.pendingBytes || 0) + '<div class="muted">DLQ ' + Number(b.dlqCount || 0) + ' | ops ' + Number(b.opsServed || 0) + '</div>') : '<span class="muted">--</span>') + '</td>' +
+      '<td class="mono" style="font-size:11px;">' + (live ? (fmtT(b.startedAt) + (b.reason ? ('<div class="muted">' + esc(b.reason) + '</div>') : "")) : fmtT(b.updatedAt)) + '</td>' +
+      '<td><button type="button" class="btn btn-danger btn-xs" data-deact="' + esc(b.logicalNodeId) + '">Abort</button></td>' +
+    '</tr>';
 
     body.innerHTML =
+      '<div class="rr-adm-bridge-board">' +
+        '<div class="rr-adm-bridge-card"><span>Live Bridges</span><strong>' + (liveBridges === null ? "--" : liveBridges.length) + ' live</strong><small>' +
+          (liveBridges === null ? esc("Bridge board unavailable: " + (boardErr || "request failed"))
+            : (pendingTotal + ' pending ops | ' + degradedCount + ' degraded | ' + persistedOnly.length + ' persisted-only')) + '</small></div>' +
+        '<div class="rr-adm-bridge-card"><span>Dead-Letter Queue</span><strong>' + d.dlqs.length + ' entries</strong><small>' + (d.dlqs.length ? "Purge from Ops Maintenance below" : "Queue clear") + '</small></div>' +
+        '<div class="rr-adm-bridge-card"><span>GitHub Runners</span><strong>' + ghRunning + ' running | ' + ghQueued + ' queued</strong><small>' +
+          (ghLatest ? ('Latest: ' + esc(ghLatest.status || "--") + (ghLatest.runUrl ? (' - <a href="' + esc(ghLatest.runUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">GH #' + esc(ghLatest.githubRunId || "link") + '</a>') : "") + ' | ' + d.ghRuns.length + ' recent runs')
+            : "No recent runs tracked") + '</small></div>' +
+        '<div class="rr-adm-bridge-card"><span>Snapshots</span><strong>' + d.snapshotsSummary.count + ' stored</strong><small>' + d.snapshotsSummary.totalKeys + ' keys | ' + fmtB(d.snapshotsSummary.totalBytes) +
+          (snapData ? (' | ' + snapData.total + ' generations listed below') : "") + '</small></div>' +
+      '</div>' +
+      '<div class="rr-adm-card" id="rrAdmBridgeBoard"><div class="rr-adm-card-title">Live Bridge Board' +
+        (boardRes.status === "fulfilled" && boardRes.value.observedAt ? (' <span class="muted mono" style="font-size:10.5px;text-transform:none;">observed ' + esc(fmtT(boardRes.value.observedAt)) + '</span>') : "") +
+        '</div>' +
+        (liveBridges === null
+          ? ('<div class="alert alert-err">Live bridge board unavailable: ' + esc(boardErr || "request failed") + '. Persisted bridge states below may be stale.</div>')
+          : "") +
+        '<div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Logical Node</th><th>Status</th><th>Mode</th><th>Pending / DLQ</th><th>Started / Updated</th><th>Action</th></tr></thead><tbody>' +
+        (((liveBridges || []).length || persistedOnly.length)
+          ? (liveBridges || []).map((b) => bridgeRow(b, true)).join("") + persistedOnly.map((b) => bridgeRow(b, false)).join("")
+          : emptyRow(6, "No live or persisted bridges.")) +
+        '</tbody></table></div></div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Snapshots, GitHub Sync & Ops Maintenance <div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" id="rrOpsGhRec">Reconcile GitHub</button><button type="button" class="btn btn-amber btn-xs" data-op="prune_snapshots">Prune Orphaned</button><button type="button" class="btn btn-danger btn-xs" data-op="purge_dlq">Purge DLQ (' + d.dlqs.length + ')</button></div></div>' +
         '<div class="mono" style="font-size:12.5px;">Total Snapshots: <strong>' + d.snapshotsSummary.count + '</strong> | Keys: <strong>' + d.snapshotsSummary.totalKeys + '</strong> | Storage: <strong>' + fmtB(d.snapshotsSummary.totalBytes) + '</strong></div>' +
       '</div>' +
-      '<div class="rr-adm-grid2">' +
-        '<div class="rr-adm-card"><div class="rr-adm-card-title">Bridge States (' + d.bridges.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Logical Node</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
-        (d.bridges.length ? d.bridges.map((b) => '<tr><td class="mono">' + esc(b.logicalNodeId) + '</td><td>' + statusPillHtml("BRIDGE", b.status) + '</td><td><button type="button" class="btn btn-danger btn-xs" data-deact="' + esc(b.logicalNodeId) + '">Abort</button></td></tr>').join("") : '<tr><td colspan="3" class="muted">No bridge states.</td></tr>') +
-        '</tbody></table></div></div>' +
-        '<div class="rr-adm-card"><div class="rr-adm-card-title">Recent GitHub Runs (' + d.ghRuns.length + ')</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>WorkflowRunId / GH ID</th><th>Status / Conclusion</th><th>Last Keys</th></tr></thead><tbody>' +
-        (d.ghRuns.length ? d.ghRuns.map((g) => '<tr><td class="mono" style="font-size:11px;">' + esc(g.workflowRunId || "--") + '<div class="muted">' + (g.runUrl ? ('<a href="' + esc(g.runUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">GH #' + esc(g.githubRunId || "link") + '</a>') : ('GH #' + esc(g.githubRunId || "--"))) + '</div></td><td>' + statusPillHtml("GH", g.status) + (g.conclusion ? (' <span class="rr-adm-badge muted">' + esc(g.conclusion) + '</span>') : "") + '</td><td class="mono">' + Number(g.lastKeysCount || 0) + '</td></tr>').join("") : '<tr><td colspan="3" class="muted">No GitHub runs.</td></tr>') +
-        '</tbody></table></div></div>' +
-      '</div>';
+      '<div class="rr-adm-card" id="rrAdmSnapshots"><div class="rr-adm-card-title">Backup / Restore Center - Snapshot Generations' +
+        (snapData ? (' (' + snapData.total + ')') : "") +
+        ' <div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" id="rrSnapCapture">Capture Snapshot</button></div></div>' +
+        '<div class="rr-adm-toolbar">' +
+          '<input id="rrSnapNodeQ" value="' + esc(snapQuery.logicalNodeId) + '" placeholder="Filter logicalNodeId..." style="flex:1;min-width:170px;" />' +
+          '<input id="rrSnapOwnerQ" value="' + esc(snapQuery.ownerId) + '" placeholder="Owner ID (for BYO generations)..." style="flex:1;min-width:170px;" />' +
+          '<button type="button" class="btn btn-cyan btn-sm" id="rrSnapFilter">Filter</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="rrSnapClear">Clear</button>' +
+        '</div>' +
+        (snapData && snapData.storageNote ? ('<p class="muted" style="font-size:11.5px;">' + esc(snapData.storageNote) + '</p>') : "") +
+        '<p class="muted" style="font-size:11.5px;line-height:1.6;">Retention keeps snapshot <strong>data</strong> only for the latest verified generation per node; older generations are history-only (data pruned) and cannot be restored. Metadata export never includes decrypted records.</p>' +
+        (snapData === null
+          ? ('<div class="alert alert-err">Snapshot generations unavailable: ' + esc(snapErr || "request failed") + '</div>')
+          : ('<div class="rr-adm-table-wrap"><table class="rr-adm-table rr-adm-snap-table"><thead><tr><th>Node / Owner</th><th>Captured</th><th>Generation / State</th><th>Keys / Size / DBs</th><th>Data</th><th>Actions</th></tr></thead><tbody>' +
+            (snapshots.length ? snapshots.map((sn, i) => '<tr>' +
+              '<td class="mono" style="font-size:11px;">' + esc(sn.logicalNodeId) + '<div class="muted">' + (sn.ownerUsername ? ("@" + esc(sn.ownerUsername)) : esc(sn.ownerId || "--")) + '</div></td>' +
+              '<td class="mono" style="font-size:11px;white-space:nowrap;">' + fmtT(sn.capturedAt) + '</td>' +
+              '<td class="mono" style="font-size:11px;">' + esc(String(sn.generationId || "--").slice(0, 18)) +
+                '<div class="flex gap-6 wrap mt-6"><span class="rr-adm-badge ' + (sn.complete ? "green" : "amber") + '">' + esc(sn.state || "unknown") + '</span>' +
+                (sn.isLatestComplete ? '<span class="rr-adm-badge purple">LATEST COMPLETE</span>' : "") + '</div>' +
+                (sn.aggregateSha256 ? ('<div class="muted" style="font-size:10px;">sha256 ' + esc(String(sn.aggregateSha256).slice(0, 16)) + '...</div>') : "") + '</td>' +
+              '<td class="mono" style="font-size:11px;">' + Number(sn.keyCount || 0) + ' keys | ' + fmtB(sn.byteSize || 0) +
+                '<div class="muted">DBs: ' + esc((sn.dbCoverage || []).join(",") || "--") + (sn.skippedRecords ? (" | skipped " + Number(sn.skippedRecords)) : "") + '</div></td>' +
+              '<td>' + (sn.dataRetained
+                ? '<span class="rr-adm-badge green">RETAINED</span>'
+                : '<span class="rr-adm-badge muted" title="Only the latest verified generation per node keeps its data; this generation was pruned by retention.">PRUNED</span>') + '</td>' +
+              '<td><div class="rr-adm-acts">' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-snap-capture="' + i + '">Capture</button>' +
+                '<button type="button" class="btn btn-amber btn-xs" data-snap-restore="' + i + '"' + (sn.dataRetained ? "" : ' disabled title="Data pruned by retention (only latest verified generation is kept) - not restorable"') + '>Restore</button>' +
+                '<button type="button" class="btn btn-ghost btn-xs" data-snap-export="' + i + '">Export metadata</button>' +
+              '</div></td>' +
+            '</tr>').join("") : emptyRow(6, "No snapshot generations match.")) +
+            '</tbody></table></div>' +
+            renderPagerHtml({ page: snapData.page, pages: snapData.totalPages, total: snapData.total }, "snaps"))) +
+      '</div>' +
+      '<div class="rr-adm-card"><div class="rr-adm-card-title">Recent GitHub Runs (' + d.ghRuns.length + ') - ' + ghRunning + ' running, ' + ghQueued + ' queued</div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>WorkflowRunId / GH ID</th><th>Status / Conclusion</th><th>Last Keys</th></tr></thead><tbody>' +
+        (d.ghRuns.length ? d.ghRuns.map((g) => '<tr><td class="mono" style="font-size:11px;">' + esc(g.workflowRunId || "--") + '<div class="muted">' + (g.runUrl ? ('<a href="' + esc(g.runUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">GH #' + esc(g.githubRunId || "link") + '</a>') : ('GH #' + esc(g.githubRunId || "--"))) + '</div></td><td>' + statusPillHtml("GH", g.status) + (g.conclusion ? (' <span class="rr-adm-badge muted">' + esc(g.conclusion) + '</span>') : "") + '</td><td class="mono">' + Number(g.lastKeysCount || 0) + '</td></tr>').join("") : emptyRow(3, "No GitHub runs.")) +
+        '</tbody></table></div></div>';
 
-    body.querySelector("#rrOpsGhRec").addEventListener("click", async (e) => {
-      const b = e.currentTarget; b.disabled = true;
-      try { const r = await vApi("/api/_sys/v/github/reconcile", { method: "POST", body: {} }); notify(r.message); loadActiveTab(); }
-      catch (err) { notify(err.message, true); b.disabled = false; }
+    body.querySelector("#rrOpsGhRec").addEventListener("click", reconcileGitHub);
+    body.querySelectorAll("[data-op]").forEach((b) => b.addEventListener("click", () => {
+      const op = b.getAttribute("data-op");
+      const labels = {
+        purge_dlq: ["Purge Dead-Letter Queue?", "Permanently deletes every DLQ entry. Failed bridge jobs cannot be replayed afterwards.", "Purge DLQ"],
+        prune_snapshots: ["Prune Orphaned Snapshots?", "Deletes snapshot records whose node no longer exists.", "Prune Snapshots"]
+      };
+      const [title, message, okText] = labels[op] || ["Run Ops Action?", "Proceed with " + op + "?", "Run"];
+      openDialog({
+        title, message, danger: true, okText, requireTyped: "CONFIRM",
+        onConfirm: async () => { const r = await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: op } }); notify(r.message); loadActiveTab(); }
+      });
+    }));
+    body.querySelectorAll("[data-deact]").forEach((b) => b.addEventListener("click", () => {
+      const logicalNodeId = b.getAttribute("data-deact");
+      openDialog({
+        title: "Abort Bridge " + logicalNodeId + "?",
+        message: "Deactivates this bridge state; in-flight bridge traffic for the node will stop.",
+        danger: true, okText: "Abort Bridge", requireTyped: "CONFIRM",
+        onConfirm: async () => { const r = await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: "deactivate_bridge", logicalNodeId } }); notify(r.message); loadActiveTab(); }
+      });
+    }));
+
+    // ---- Snapshot center wiring ----
+    const runSnapFilter = () => {
+      snapQuery.logicalNodeId = body.querySelector("#rrSnapNodeQ").value.trim();
+      snapQuery.ownerId = body.querySelector("#rrSnapOwnerQ").value.trim();
+      snapQuery.page = 1;
+      loadActiveTab();
+    };
+    body.querySelector("#rrSnapFilter").addEventListener("click", runSnapFilter);
+    ["#rrSnapNodeQ", "#rrSnapOwnerQ"].forEach((sel) => body.querySelector(sel).addEventListener("keydown", (e) => { if (e.key === "Enter") runSnapFilter(); }));
+    body.querySelector("#rrSnapClear").addEventListener("click", () => { snapQuery = { logicalNodeId: "", ownerId: "", page: 1 }; loadActiveTab(); });
+    body.querySelectorAll('[data-pg="snaps"]').forEach((b) => b.addEventListener("click", () => { snapQuery.page = Number(b.getAttribute("data-pg-to")); loadActiveTab(); }));
+
+    const captureDialog = (prefill) => openDialog({
+      title: "Capture Snapshot",
+      message: "Captures a fresh verified snapshot generation for the node. This becomes the retained generation (older data is pruned by retention).",
+      inputLabel: "Logical Node ID", inputValue: prefill || "", placeholder: "logicalNodeId",
+      okText: "Capture Now",
+      onConfirm: async (val) => {
+        const logicalNodeId = String(val || "").trim();
+        if (!logicalNodeId) throw new Error("logicalNodeId required.");
+        const r = await vApi("/api/_sys/v/snapshots/capture", { method: "POST", body: { logicalNodeId } });
+        const out = r.result || {};
+        notify("Snapshot " + (out.state || "captured") + " for " + logicalNodeId + " (" + Number(out.totalKeys || 0) + " keys" + (out.generationId ? (", gen " + String(out.generationId).slice(0, 18)) : "") + ").");
+        loadActiveTab();
+      }
     });
-    body.querySelectorAll("[data-op]").forEach((b) => b.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: b.getAttribute("data-op") } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
-    body.querySelectorAll("[data-deact]").forEach((b) => b.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/ops/action", { method: "POST", body: { action: "deactivate_bridge", logicalNodeId: b.getAttribute("data-deact") } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
+    body.querySelector("#rrSnapCapture").addEventListener("click", () => captureDialog(snapQuery.logicalNodeId));
+    body.querySelectorAll("[data-snap-capture]").forEach((b) => b.addEventListener("click", () => {
+      const sn = snapshots[Number(b.getAttribute("data-snap-capture"))];
+      if (sn) captureDialog(sn.logicalNodeId);
+    }));
+    body.querySelectorAll("[data-snap-export]").forEach((b) => b.addEventListener("click", async () => {
+      const sn = snapshots[Number(b.getAttribute("data-snap-export"))];
+      if (!sn) return;
+      b.disabled = true;
+      try {
+        const p = new URLSearchParams({ logicalNodeId: sn.logicalNodeId, generationId: sn.generationId });
+        if (sn.ownerId) p.set("ownerId", sn.ownerId);
+        await vDownload("/api/_sys/v/snapshots/export?" + p.toString(), "snapshot-metadata-" + sn.generationId + ".json");
+        notify("Snapshot metadata exported (no decrypted data).");
+      } catch (e) { notify(e.message, true); }
+      finally { b.disabled = false; }
+    }));
+    body.querySelectorAll("[data-snap-restore]").forEach((b) => b.addEventListener("click", () => {
+      const sn = snapshots[Number(b.getAttribute("data-snap-restore"))];
+      if (!sn || !sn.dataRetained) return;
+      const extraHtml =
+        '<div class="field"><label for="rrSnapTarget">Target Logical Node ID (same owner; must be online)</label>' +
+          '<input id="rrSnapTarget" class="mono" value="' + esc(sn.logicalNodeId) + '" /></div>' +
+        '<div id="rrSnapForceRow" class="rr-adm-check-row">' +
+          '<label class="flex items-center gap-6" style="cursor:pointer;"><input type="checkbox" id="rrSnapForce" /> Force: restore without a safety snapshot</label>' +
+          '<div id="rrSnapForceWarn" class="muted" style="font-size:11.5px;line-height:1.55;"></div>' +
+        '</div>' +
+        '<div class="rr-adm-check-row"><label class="flex items-center gap-6" style="cursor:pointer;"><input type="checkbox" id="rrSnapClean" checked /> Clean target DBs before restore (cleanTargetDb)</label></div>' +
+        '<p class="muted" style="font-size:11.5px;line-height:1.6;">Cross-node restore first captures a safety snapshot of the target automatically. Same-node restore cannot (capturing would overwrite the generation being restored), so it requires Force.</p>';
+      const bg = openDialog({
+        title: "Restore Snapshot Generation?",
+        message: "Restores gen " + String(sn.generationId || "").slice(0, 24) + " of " + sn.logicalNodeId + " (" + Number(sn.keyCount || 0) + " keys, captured " + fmtT(sn.capturedAt) + ") into the target node. This overwrites target data.",
+        extraHtml,
+        danger: true, okText: "Restore Snapshot", requireTyped: "RESTORE",
+        onConfirm: async (_v, dlg) => {
+          const targetNodeId = dlg.querySelector("#rrSnapTarget").value.trim();
+          const force = dlg.querySelector("#rrSnapForce").checked;
+          const cleanTargetDb = dlg.querySelector("#rrSnapClean").checked;
+          if (!targetNodeId) throw new Error("Target logicalNodeId required.");
+          if (targetNodeId === sn.logicalNodeId && !force) {
+            throw new Error("Same-node restore has no safety snapshot. Tick Force to acknowledge, or choose a different target node.");
+          }
+          let r;
+          try {
+            r = await vApi("/api/_sys/v/snapshots/restore", {
+              method: "POST",
+              body: { logicalNodeId: sn.logicalNodeId, targetNodeId, generationId: sn.generationId, confirm: "RESTORE", force, cleanTargetDb }
+            });
+          } catch (err) {
+            // Safety-capture 409s: reveal Force so the operator can acknowledge
+            // without retyping RESTORE; dialog stays open via rethrow.
+            const row = dlg.querySelector("#rrSnapForceRow");
+            if (row) row.style.display = "";
+            const warn = dlg.querySelector("#rrSnapForceWarn");
+            if (warn && err.data && err.data.safetyCapture) {
+              warn.textContent = "Safety capture did not complete: " + JSON.stringify(err.data.safetyCapture) + " Tick Force to restore without it.";
+            }
+            throw err;
+          }
+          const out = r.result || {};
+          notify("Restore complete: " + Number(out.keysRestored || 0) + " keys into " + targetNodeId + " (failed " + Number(out.failedKeys || 0) + ").");
+          loadActiveTab();
+          openDialog({
+            title: "Restore Result",
+            message: "Keys restored: " + Number(out.keysRestored || 0) + " | Failed keys: " + Number(out.failedKeys || 0) +
+              " | DBs restored: " + Number(out.dbsRestored || 0) + " | Generation: " + (out.generationId || sn.generationId),
+            extraHtml: '<div class="field"><label>Safety Capture</label><div class="rr-adm-pre">' + esc(JSON.stringify(r.safetyCapture || null, null, 2)) + '</div></div>'
+          });
+        }
+      });
+      const targetIn = bg.querySelector("#rrSnapTarget");
+      const forceRow = bg.querySelector("#rrSnapForceRow");
+      const forceWarn = bg.querySelector("#rrSnapForceWarn");
+      const syncForceRow = () => {
+        const same = targetIn.value.trim() === sn.logicalNodeId;
+        forceRow.style.display = same ? "" : "none";
+        forceWarn.textContent = same
+          ? "Same-node restore: no safety snapshot is possible (capturing current state would replace the generation being restored). Force is required."
+          : "";
+      };
+      targetIn.addEventListener("input", syncForceRow);
+      syncForceRow();
+    }));
   }
 
   // ---- TAB 7A: SUPPORT INBOX & SPONSOR TIPS (PHASE 5) ----
@@ -1181,12 +2144,12 @@
             '<td class="mono" style="font-size:11px;">' + fmtT(t.lastActivityAt) + '</td>' +
             '<td><div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" data-tk-open="' + t.id + '">Open Thread</button><button type="button" class="btn btn-danger btn-xs" data-tk-del="' + t.id + '">Del</button></div></td>' +
           '</tr>'
-        ).join("") : '<tr><td colspan="5" class="muted">No tickets matching filters.</td></tr>') +
+        ).join("") : emptyRow(5, "No tickets matching filters.")) +
         '</tbody></table></div>' +
         renderPagerHtml(tk.pagination, "tickets") +
       '</div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Sponsor Tips & UPI Verification (' + tp.tips.length + ') <a href="/api/admin/sponsor/tips/export.csv" class="btn btn-ghost btn-xs">Export CSV</a></div><div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Supporter</th><th>Amount / UTR</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
-      (tp.tips.length ? tp.tips.map((x) => '<tr><td><strong>' + esc(x.supporterName || x.username || "Anon") + '</strong><div class="muted" style="font-size:11px;">' + esc(x.note || "") + '</div></td><td class="mono">' + esc(x.currency) + ' ' + x.amount + '<div class="muted">UTR: ' + esc(x.utr || "--") + '</div></td><td><span class="rr-adm-badge ' + (x.status === "verified" ? "green" : x.status === "rejected" ? "red" : "amber") + '">' + esc(x.status) + '</span></td><td><div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" data-tip-st="verified" data-tip-id="' + x.id + '">Verify</button><button type="button" class="btn btn-amber btn-xs" data-tip-st="rejected" data-tip-id="' + x.id + '">Reject</button><button type="button" class="btn btn-danger btn-xs" data-tip-del="' + x.id + '">Del</button></div></td></tr>').join("") : '<tr><td colspan="4" class="muted">No sponsor tips yet.</td></tr>') +
+      (tp.tips.length ? tp.tips.map((x) => '<tr><td><strong>' + esc(x.supporterName || x.username || "Anon") + '</strong><div class="muted" style="font-size:11px;">' + esc(x.note || "") + '</div></td><td class="mono">' + esc(x.currency) + ' ' + x.amount + '<div class="muted">UTR: ' + esc(x.utr || "--") + '</div></td><td><span class="rr-adm-badge ' + (x.status === "verified" ? "green" : x.status === "rejected" ? "red" : "amber") + '">' + esc(x.status) + '</span></td><td><div class="rr-adm-acts"><button type="button" class="btn btn-cyan btn-xs" data-tip-st="verified" data-tip-id="' + x.id + '">Verify</button><button type="button" class="btn btn-amber btn-xs" data-tip-st="rejected" data-tip-id="' + x.id + '">Reject</button><button type="button" class="btn btn-danger btn-xs" data-tip-del="' + x.id + '">Del</button></div></td></tr>').join("") : emptyRow(4, "No sponsor tips yet.")) +
       '</tbody></table></div></div>';
 
     body.querySelector("#rrTkSt").value = ticketsQuery.status;
@@ -1207,9 +2170,13 @@
     body.querySelectorAll('[data-pg="tickets"]').forEach((b) => b.addEventListener("click", () => { ticketsQuery.page = Number(b.getAttribute("data-pg-to")); loadActiveTab(); }));
     body.querySelectorAll("[data-tk-open]").forEach((b) => b.addEventListener("click", () => { selectedTicketId = b.getAttribute("data-tk-open"); loadActiveTab(); }));
     body.querySelectorAll("[data-tk-user]").forEach((b) => b.addEventListener("click", () => { selectedUserId = b.getAttribute("data-tk-user"); selectedUserSub = "account"; switchAdminTab("users"); }));
-    body.querySelectorAll("[data-tk-del]").forEach((b) => b.addEventListener("click", () => openDialog({ title: "Delete Support Ticket?", message: "Permanently deletes this ticket and its attachments.", danger: true, okText: "Delete", onConfirm: async () => { await vApi("/api/_sys/v/tickets/" + b.getAttribute("data-tk-del"), { method: "DELETE" }); notify("Ticket deleted"); loadActiveTab(); } })));
+    body.querySelectorAll("[data-tk-del]").forEach((b) => b.addEventListener("click", () => openDialog({ title: "Delete Support Ticket?", message: "Permanently deletes this ticket and its attachments.", danger: true, okText: "Delete", requireTyped: "CONFIRM", onConfirm: async () => { await vApi("/api/_sys/v/tickets/" + b.getAttribute("data-tk-del"), { method: "DELETE" }); notify("Ticket deleted"); loadActiveTab(); } })));
     body.querySelectorAll("[data-tip-st]").forEach((b) => b.addEventListener("click", async () => { try { await vApi("/api/_sys/v/tips/" + b.getAttribute("data-tip-id") + "/status", { method: "POST", body: { status: b.getAttribute("data-tip-st") } }); notify("Tip updated"); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
-    body.querySelectorAll("[data-tip-del]").forEach((b) => b.addEventListener("click", async () => { try { await vApi("/api/_sys/v/tips/" + b.getAttribute("data-tip-del"), { method: "DELETE" }); notify("Tip deleted"); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
+    body.querySelectorAll("[data-tip-del]").forEach((b) => b.addEventListener("click", () => openDialog({
+      title: "Delete Sponsor Tip Record?", message: "Permanently deletes this tip / UPI verification record.",
+      danger: true, okText: "Delete Tip", requireTyped: "CONFIRM",
+      onConfirm: async () => { await vApi("/api/_sys/v/tips/" + b.getAttribute("data-tip-del"), { method: "DELETE" }); notify("Tip deleted"); loadActiveTab(); }
+    })));
   }
 
   // ---- TAB 7B: FULL CANONICAL SUPPORT TICKET CONVERSATION & ATTACHMENTS ----
@@ -1254,7 +2221,7 @@
             '<div class="rr-adm-msg-head"><strong>' + (m.senderRole === "admin" ? "[ADMIN] @" : "@") + esc(m.senderName) + '</strong><span class="muted">' + esc((m.deliveryChannels || ["hub"]).join("+")) + ' | ' + fmtT(m.createdAt) + '</span></div>' +
             '<div style="font-size:12.5px;line-height:1.5;white-space:pre-wrap;">' + esc(m.text) + '</div>' +
           '</div>'
-        ).join("") : '<div class="muted" style="font-size:12px;">No replies yet.</div>') +
+        ).join("") : emptyHtml("No replies yet.")) +
       '</div>' +
 
       '<form id="rrTdRepForm" class="rr-adm-card">' +
@@ -1293,23 +2260,61 @@
     });
   }
 
-  // ---- TAB 8: AUDIT, ERRORS & ALERTS (SEARCHABLE + PAGINATED) ----
+  // ---- TAB 8: AUDIT SEARCH (server /audit), ERRORS & ALERTS (/logs) ----
   async function renderLogs(body, signal, guard) {
-    const qs = "?kind=" + encodeURIComponent(logsQuery.kind) + "&category=" + encodeURIComponent(logsQuery.category) + "&q=" + encodeURIComponent(logsQuery.q) + "&page=" + logsQuery.page + "&limit=35";
-    const d = await vApi("/api/_sys/v/logs" + qs, { signal });
+    const isAudit = logsQuery.kind === "audit";
+    const auditParams = () => {
+      const p = new URLSearchParams();
+      if (logsQuery.q) p.set("q", logsQuery.q);
+      if (logsQuery.actor) p.set("actor", logsQuery.actor);
+      if (logsQuery.action) p.set("action", logsQuery.action);
+      if (logsQuery.category && logsQuery.category !== "ALL") p.set("category", logsQuery.category);
+      const fromIso = localInputToIso(logsQuery.from);
+      const toIso = localInputToIso(logsQuery.to);
+      if (fromIso) p.set("from", fromIso);
+      if (toIso) p.set("to", toIso);
+      return p;
+    };
+    let d;
+    if (isAudit) {
+      const p = auditParams();
+      p.set("page", String(logsQuery.page));
+      p.set("limit", "35");
+      d = await vApi("/api/_sys/v/audit?" + p.toString(), { signal });
+    } else {
+      const qs = "?kind=" + encodeURIComponent(logsQuery.kind) + "&category=" + encodeURIComponent(logsQuery.category) + "&q=" + encodeURIComponent(logsQuery.q) + "&page=" + logsQuery.page + "&limit=35";
+      d = await vApi("/api/_sys/v/logs" + qs, { signal });
+    }
     if (!guard()) return;
+    lastLogsItems = d.items || [];
+    lastLogsKind = logsQuery.kind;
+    const auditCats = ["AUTH", "SESSION", "PASSWORD", "DB", "TOKEN", "DEVICE", "CONFIG", "CLI", "BACKUP", "SYSTEM"];
 
     body.innerHTML =
-      '<div class="rr-adm-card"><div class="rr-adm-card-title"><div class="flex gap-6 wrap"><button type="button" class="btn btn-xs ' + (logsQuery.kind === "audit" ? "btn-cyan" : "btn-ghost") + '" data-lk="audit">Audit Logs</button><button type="button" class="btn btn-xs ' + (logsQuery.kind === "errors" ? "btn-cyan" : "btn-ghost") + '" data-lk="errors">Error Tracker</button><button type="button" class="btn btn-xs ' + (logsQuery.kind === "alerts" ? "btn-cyan" : "btn-ghost") + '" data-lk="alerts">Platform Alerts</button></div>' +
-        (logsQuery.kind === "errors" ? '<div class="flex gap-6"><button type="button" class="btn btn-ghost btn-xs" id="rrAdResErr">Mark All Resolved</button><button type="button" class="btn btn-danger btn-xs" id="rrAdPrgErr">Purge Errors</button></div>' : "") +
+      '<div class="rr-adm-card" id="rrAdmLogsCard"><div class="rr-adm-card-title"><div class="flex gap-6 wrap"><button type="button" class="btn btn-xs ' + (logsQuery.kind === "audit" ? "btn-cyan" : "btn-ghost") + '" data-lk="audit">Audit Logs</button><button type="button" class="btn btn-xs ' + (logsQuery.kind === "errors" ? "btn-cyan" : "btn-ghost") + '" data-lk="errors">Error Tracker</button><button type="button" class="btn btn-xs ' + (logsQuery.kind === "alerts" ? "btn-cyan" : "btn-ghost") + '" data-lk="alerts">Platform Alerts</button></div>' +
+        '<div class="flex gap-6">' +
+          (isAudit
+            ? '<button type="button" class="btn btn-ghost btn-xs" id="rrLgCsvServer">Export CSV (server, filtered, max 5000)</button>'
+            : (lastLogsItems.length ? '<button type="button" class="btn btn-ghost btn-xs" id="rrLgCsv">Export CSV (this page, ' + lastLogsItems.length + ')</button>' : "")) +
+          (logsQuery.kind === "errors" ? '<button type="button" class="btn btn-ghost btn-xs" id="rrAdResErr">Mark All Resolved</button><button type="button" class="btn btn-danger btn-xs" id="rrAdPrgErr">Purge Errors</button>' : "") +
+        '</div>' +
       '</div>' +
       '<div class="rr-adm-toolbar">' +
-        '<input id="rrLgQ" value="' + esc(logsQuery.q) + '" placeholder="Search actor, action, IP, path, message..." style="flex:1;min-width:180px;" />' +
-        (logsQuery.kind === "audit" ? '<select id="rrLgCat" style="width:130px;"><option value="ALL">All Categories</option><option value="AUTH">AUTH</option><option value="SESSION">SESSION</option><option value="PASSWORD">PASSWORD</option><option value="TOKEN">TOKEN</option><option value="DEVICE">DEVICE</option><option value="DB">DB</option><option value="CLI">CLI</option><option value="CONFIG">CONFIG</option><option value="BACKUP">BACKUP</option><option value="SYSTEM">SYSTEM</option></select>' : "") +
+        '<input id="rrLgQ" value="' + esc(logsQuery.q) + '" placeholder="Search actor, action, IP, message..." style="flex:1;min-width:180px;" />' +
+        (isAudit ? '<select id="rrLgCat" style="width:130px;"><option value="ALL">All Categories</option>' + auditCats.map((c) => '<option value="' + c + '">' + c + '</option>').join("") + '</select>' : "") +
         '<button type="button" class="btn btn-cyan btn-sm" id="rrLgGo">Filter</button>' +
+        (isAudit ? '<button type="button" class="btn btn-ghost btn-sm" id="rrLgClear">Clear filters</button>' : "") +
       '</div>' +
+      (isAudit
+        ? '<div class="rr-adm-audit-filters">' +
+            '<div class="field"><label for="rrLgActor">Actor</label><input id="rrLgActor" value="' + esc(logsQuery.actor) + '" placeholder="username contains..." /></div>' +
+            '<div class="field"><label for="rrLgAction">Action</label><input id="rrLgAction" value="' + esc(logsQuery.action) + '" placeholder="e.g. admin_flag_toggle" /></div>' +
+            '<div class="field"><label for="rrLgFrom">From</label><input id="rrLgFrom" type="datetime-local" value="' + esc(logsQuery.from) + '" /></div>' +
+            '<div class="field"><label for="rrLgTo">To</label><input id="rrLgTo" type="datetime-local" value="' + esc(logsQuery.to) + '" /></div>' +
+          '</div>'
+        : "") +
       '<div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>Time</th><th>Tag / Actor</th><th>Details</th>' + (logsQuery.kind === "alerts" ? '<th>Action</th>' : "") + '</tr></thead><tbody>' +
-      (d.items.length ? d.items.map((it) => '<tr><td class="mono" style="font-size:11px;white-space:nowrap;">' + fmtT(it.timestamp || it.createdAt) + '</td><td class="mono"><span class="rr-adm-badge ' + (it.level === "error" || it.statusCode >= 500 || it.severity === "critical" ? "red" : it.level === "warn" || it.severity === "warn" ? "amber" : "") + '">' + esc(it.category || it.source || it.severity) + '</span><div>' + esc(it.actor || (it.ownerUsername ? ("@" + it.ownerUsername) : "") || it.nodeId || "") + '</div></td><td style="font-size:12px;">' + (it.title ? ('<strong>' + esc(it.title) + '</strong>: ') : "") + esc(it.message) + (it.ip ? (' <span class="muted mono">[' + esc(it.ip) + ']</span>') : "") + '</td>' + (logsQuery.kind === "alerts" ? ('<td>' + (it.resolved ? '<span class="rr-adm-badge green">RESOLVED</span>' : ('<button type="button" class="btn btn-cyan btn-xs" data-lg-resal="' + it.id + '">Resolve</button>')) + '</td>') : "") + '</tr>').join("") : '<tr><td colspan="4" class="muted">No records found.</td></tr>') +
+      (d.items.length ? d.items.map((it) => '<tr><td class="mono" style="font-size:11px;white-space:nowrap;">' + fmtT(it.timestamp || it.createdAt) + '</td><td class="mono"><span class="rr-adm-badge ' + (it.level === "error" || it.statusCode >= 500 || it.severity === "critical" ? "red" : it.level === "warn" || it.severity === "warn" ? "amber" : "") + '">' + esc(it.category || it.source || it.severity) + '</span><div>' + esc(it.actor || (it.ownerUsername ? ("@" + it.ownerUsername) : "") || it.nodeId || "") + '</div></td><td style="font-size:12px;">' + (it.action ? ('<span class="mono muted">' + esc(it.action) + '</span> ') : "") + (it.title ? ('<strong>' + esc(it.title) + '</strong>: ') : "") + esc(it.message) + (it.nodeId ? (' <span class="muted mono">[' + esc(it.nodeId) + ']</span>') : "") + (it.ip ? (' <span class="muted mono">[' + esc(it.ip) + ']</span>') : "") + '</td>' + (logsQuery.kind === "alerts" ? ('<td>' + (it.resolved ? '<span class="rr-adm-badge green">RESOLVED</span>' : ('<button type="button" class="btn btn-cyan btn-xs" data-lg-resal="' + it.id + '">Resolve</button>')) + '</td>') : "") + '</tr>').join("") : emptyRow(4, "No records found.")) +
       '</tbody></table></div>' +
       renderPagerHtml(d.pagination, "logs") +
       '</div>';
@@ -1319,23 +2324,75 @@
     const runLgF = () => {
       logsQuery.q = body.querySelector("#rrLgQ").value.trim();
       if (catSel) logsQuery.category = catSel.value;
+      if (isAudit) {
+        logsQuery.actor = body.querySelector("#rrLgActor").value.trim();
+        logsQuery.action = body.querySelector("#rrLgAction").value.trim();
+        logsQuery.from = body.querySelector("#rrLgFrom").value;
+        logsQuery.to = body.querySelector("#rrLgTo").value;
+        const fromIso = localInputToIso(logsQuery.from);
+        const toIso = localInputToIso(logsQuery.to);
+        if ((logsQuery.from && !fromIso) || (logsQuery.to && !toIso)) { notify("From/To must be valid dates.", true); return; }
+        if (fromIso && toIso && toIso < fromIso) { notify("To must be on/after From.", true); return; }
+      }
       logsQuery.page = 1;
       loadActiveTab();
     };
     body.querySelector("#rrLgGo").addEventListener("click", runLgF);
     if (catSel) catSel.addEventListener("change", runLgF);
-    body.querySelector("#rrLgQ").addEventListener("keydown", (e) => { if (e.key === "Enter") runLgF(); });
+    ["#rrLgQ", "#rrLgActor", "#rrLgAction"].forEach((sel) => {
+      const el = body.querySelector(sel);
+      if (el) el.addEventListener("keydown", (e) => { if (e.key === "Enter") runLgF(); });
+    });
+    const clearBtn = body.querySelector("#rrLgClear");
+    if (clearBtn) clearBtn.addEventListener("click", () => {
+      logsQuery = { kind: "audit", category: "ALL", q: "", actor: "", action: "", from: "", to: "", page: 1 };
+      loadActiveTab();
+    });
     body.querySelectorAll("[data-lk]").forEach((b) => b.addEventListener("click", () => { logsQuery.kind = b.getAttribute("data-lk"); logsQuery.page = 1; loadActiveTab(); }));
     body.querySelectorAll('[data-pg="logs"]').forEach((b) => b.addEventListener("click", () => { logsQuery.page = Number(b.getAttribute("data-pg-to")); loadActiveTab(); }));
     body.querySelectorAll("[data-lg-resal]").forEach((b) => b.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/alerts/" + b.getAttribute("data-lg-resal") + "/resolve", { method: "POST" }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } }));
     const rBtn = body.querySelector("#rrAdResErr"); if (rBtn) rBtn.addEventListener("click", async () => { try { const r = await vApi("/api/_sys/v/logs/resolve-errors", { method: "POST", body: { purge: false } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); } });
-    const pBtn = body.querySelector("#rrAdPrgErr"); if (pBtn) pBtn.addEventListener("click", () => openDialog({ title: "Purge All Error Logs?", message: "Deletes all ErrorLog entries from MongoDB.", danger: true, okText: "Purge", onConfirm: async () => { const r = await vApi("/api/_sys/v/logs/resolve-errors", { method: "POST", body: { purge: true } }); notify(r.message); loadActiveTab(); } }));
+    const csvServerBtn = body.querySelector("#rrLgCsvServer");
+    if (csvServerBtn) csvServerBtn.addEventListener("click", async () => {
+      csvServerBtn.disabled = true;
+      try {
+        const p = auditParams();
+        await vDownload("/api/_sys/v/audit/export.csv" + (p.toString() ? "?" + p.toString() : ""), "redrelay-audit-" + Date.now() + ".csv");
+        notify("Audit CSV exported (server-side, current filters).");
+      } catch (e) { notify(e.message, true); }
+      finally { csvServerBtn.disabled = false; }
+    });
+    const csvBtn = body.querySelector("#rrLgCsv");
+    if (csvBtn) csvBtn.addEventListener("click", () => {
+      const cols = ["timestamp", "createdAt", "category", "source", "severity", "level", "statusCode", "actor", "ownerUsername", "nodeId", "ip", "title", "message", "id"];
+      const cell = (v) => {
+        let t = v === null || v === undefined ? "" : String(v);
+        if (/^[=+\-@]/.test(t)) t = "'" + t; // spreadsheet formula-injection guard
+        return '"' + t.replace(/"/g, '""') + '"';
+      };
+      const csv = [cols.join(",")].concat(lastLogsItems.map((it) => cols.map((c) => cell(it[c])).join(","))).join("\r\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "redrelay-" + lastLogsKind + "-logs-" + Date.now() + ".csv";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    });
+    const pBtn = body.querySelector("#rrAdPrgErr"); if (pBtn) pBtn.addEventListener("click", () => openDialog({ title: "Purge All Error Logs?", message: "Deletes all ErrorLog entries from MongoDB.", danger: true, okText: "Purge", requireTyped: "CONFIRM", onConfirm: async () => { const r = await vApi("/api/_sys/v/logs/resolve-errors", { method: "POST", body: { purge: true } }); notify(r.message); loadActiveTab(); } }));
   }
 
-  // ---- TAB 9: PLATFORM BROADCAST & POLICY ----
+  // ---- TAB 9: PLATFORM BROADCAST, POLICY & FEATURE FLAGS ----
   async function renderPlatform(body, signal, guard) {
-    const d = await vApi("/api/_sys/v/platform", { signal });
+    const [platRes, flagsRes] = await Promise.allSettled([
+      vApi("/api/_sys/v/platform", { signal }),
+      vApi("/api/_sys/v/flags", { signal })
+    ]);
+    if (platRes.status === "rejected") throw platRes.reason;
     if (!guard()) return;
+    const d = platRes.value;
+    const flags = flagsRes.status === "fulfilled" ? (flagsRes.value.flags || []) : null;
+    const flagsErr = flagsRes.status === "rejected" && flagsRes.reason && flagsRes.reason.name !== "AbortError"
+      ? flagsRes.reason.message : null;
     const s = d.settings, a = s.announcement || {};
     body.innerHTML =
       '<form id="rrAdPlatForm" class="rr-adm-card"><div class="rr-adm-card-title">Global Platform Announcement & Quotas</div>' +
@@ -1345,6 +2402,13 @@
             '<div class="field"><label>Banner Level</label><select id="rrPlAnnLvl"><option value="info">Info (Cyan)</option><option value="success">Success (Green)</option><option value="warn">Warning (Amber)</option><option value="critical">Critical (Red)</option></select></div>' +
             '<div class="field"><label>Announcement Message</label><textarea id="rrPlAnnMsg" rows="3">' + esc(a.message || "") + '</textarea></div>' +
             '<div class="field"><label>Optional CTA Link</label><input id="rrPlAnnLink" value="' + esc(a.link || "") + '" placeholder="https://..." /></div>' +
+            '<div class="rr-adm-grid2">' +
+              '<div class="field"><label for="rrPlAnnStarts">Starts At (optional)</label><input id="rrPlAnnStarts" type="datetime-local" value="' + esc(isoToLocalInput(a.startsAt)) + '" /></div>' +
+              '<div class="field"><label for="rrPlAnnExpires">Expires At (optional)</label><input id="rrPlAnnExpires" type="datetime-local" value="' + esc(isoToLocalInput(a.expiresAt)) + '" /></div>' +
+            '</div>' +
+            '<div class="flex gap-8 mb-10"><button type="button" class="btn btn-ghost btn-xs" id="rrPlAnnClearSched">Clear Schedule</button>' +
+            '<span class="muted" style="font-size:11.5px;">Empty = unbounded. Banner shows only inside the [starts, expires) window.</span></div>' +
+            '<div class="field"><label>Live Preview</label><div id="rrPlAnnPrev" class="rr-adm-announce-preview" data-level="' + esc(a.level || "info") + '">' + esc(a.message || "") + '</div></div>' +
           '</div>' +
           '<div>' +
             '<label class="flex items-center gap-8 mb-10" style="cursor:pointer;color:#fca5a5;"><input type="checkbox" id="rrPlMaint"' + (s.maintenanceMode ? " checked" : "") + ' /> Global Maintenance Mode (503 for non-founders)</label>' +
@@ -1356,19 +2420,76 @@
               '<div class="field"><label>Hub Snapshot Cap (MB)</label><input id="rrPlHubCap" type="number" step="0.5" min="0.5" max="16" value="' + (s.hubSnapshotCapMb || 2) + '" /></div>' +
               '<div class="field"><label>Max Nodes / Tokens per User</label><div class="flex gap-6"><input id="rrPlMaxN" type="number" min="1" max="500" value="' + (s.maxNodesPerUser || 20) + '" /><input id="rrPlMaxT" type="number" min="1" max="1000" value="' + (s.maxTokensPerUser || 60) + '" /></div></div>' +
             '</div>' +
+            '<p class="muted" style="font-size:11.5px;line-height:1.6;">Maintenance / signups / BYO / announcement toggles here write the same settings fields as the Feature Flags card below. Save this form first if you have unsaved edits, then toggle flags (toggling reloads this tab).</p>' +
           '</div>' +
         '</div>' +
         '<button type="submit" class="btn btn-cyan btn-sm mt-10" id="rrPlSaveBtn">Save & Apply Globally</button>' +
-      '</form>';
+      '</form>' +
+      '<div class="rr-adm-card" id="rrAdmFlagsCard"><div class="rr-adm-card-title">Feature Flags</div>' +
+        (flags === null
+          ? ('<div class="alert alert-err">Feature flags unavailable: ' + esc(flagsErr || "request failed") + '</div>')
+          : (flags.length ? flags.map((f) =>
+              '<div class="rr-adm-flag-row">' +
+                '<div class="rr-adm-flag-main">' +
+                  '<div class="flex items-center gap-6 wrap"><strong>' + esc(f.label) + '</strong>' +
+                    '<span class="rr-adm-badge ' + (f.value ? "amber" : "muted") + '">' + (f.value ? "ON" : "OFF") + '</span>' +
+                    '<span class="mono muted" style="font-size:10.5px;">' + esc(f.key) + ' | default ' + (f.default ? "ON" : "OFF") + '</span></div>' +
+                  '<div class="muted" style="font-size:12px;line-height:1.55;">' + esc(f.description) + '</div>' +
+                  '<div class="mono muted" style="font-size:10.5px;">' + (f.changedBy
+                    ? ("Last changed by @" + esc(f.changedBy) + " at " + esc(fmtT(f.changedAt)))
+                    : "Never changed via flags") + '</div>' +
+                '</div>' +
+                '<label class="rr-adm-switch" title="Toggle ' + esc(f.label) + '">' +
+                  '<input type="checkbox" data-flag-key="' + esc(f.key) + '" data-flag-label="' + esc(f.label) + '"' + (f.value ? " checked" : "") + ' aria-label="Toggle ' + esc(f.label) + '" />' +
+                  '<span class="rr-adm-switch-track"></span>' +
+                '</label>' +
+              '</div>'
+            ).join("") : emptyHtml("No feature flags registered."))) +
+      '</div>';
     body.querySelector("#rrPlAnnLvl").value = a.level || "info";
+    const annPrev = body.querySelector("#rrPlAnnPrev");
+    const updateAnnPreview = () => {
+      const lvl = body.querySelector("#rrPlAnnLvl").value || "info";
+      const msg = body.querySelector("#rrPlAnnMsg").value.trim();
+      const link = body.querySelector("#rrPlAnnLink").value.trim();
+      const on = body.querySelector("#rrPlAnnOn").checked;
+      const startsIso = localInputToIso(body.querySelector("#rrPlAnnStarts").value);
+      const expiresIso = localInputToIso(body.querySelector("#rrPlAnnExpires").value);
+      const now = Date.now();
+      let sched = "";
+      if (startsIso && now < new Date(startsIso).getTime()) sched = " (scheduled: starts " + fmtT(startsIso) + (expiresIso ? (", expires " + fmtT(expiresIso)) : "") + " - not visible yet)";
+      else if (expiresIso && now >= new Date(expiresIso).getTime()) sched = " (expired " + fmtT(expiresIso) + " - not visible)";
+      else if (startsIso || expiresIso) sched = " (live in schedule window" + (expiresIso ? (", expires " + fmtT(expiresIso)) : "") + ")";
+      annPrev.className = "rr-adm-announce-preview " + lvl;
+      annPrev.setAttribute("data-level", lvl);
+      annPrev.style.opacity = on && !/not visible/.test(sched) ? "" : "0.45";
+      annPrev.textContent = (on ? "" : "(banner off) ") + (msg || "(empty announcement)") + (link ? ("  \u2014  " + link) : "") + sched;
+    };
+    ["#rrPlAnnMsg", "#rrPlAnnLink"].forEach((sel) => body.querySelector(sel).addEventListener("input", updateAnnPreview));
+    ["#rrPlAnnLvl", "#rrPlAnnOn", "#rrPlAnnStarts", "#rrPlAnnExpires"].forEach((sel) => body.querySelector(sel).addEventListener("change", updateAnnPreview));
+    body.querySelector("#rrPlAnnClearSched").addEventListener("click", () => {
+      body.querySelector("#rrPlAnnStarts").value = "";
+      body.querySelector("#rrPlAnnExpires").value = "";
+      updateAnnPreview();
+    });
+    updateAnnPreview();
     body.querySelector("#rrAdPlatForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const startsRaw = body.querySelector("#rrPlAnnStarts").value;
+      const expiresRaw = body.querySelector("#rrPlAnnExpires").value;
+      const startsAt = localInputToIso(startsRaw);
+      const expiresAt = localInputToIso(expiresRaw);
+      if ((startsRaw && !startsAt) || (expiresRaw && !expiresAt)) { notify("Announcement schedule dates must be valid.", true); return; }
+      if (startsAt && expiresAt && new Date(expiresAt).getTime() <= new Date(startsAt).getTime()) {
+        notify("Announcement expiresAt must be after startsAt.", true);
+        return;
+      }
       const btn = body.querySelector("#rrPlSaveBtn"); btn.disabled = true;
       try {
         const r = await vApi("/api/_sys/v/platform", {
           method: "POST",
           body: {
-            announcement: { active: body.querySelector("#rrPlAnnOn").checked, level: body.querySelector("#rrPlAnnLvl").value, message: body.querySelector("#rrPlAnnMsg").value.trim(), link: body.querySelector("#rrPlAnnLink").value.trim() },
+            announcement: { active: body.querySelector("#rrPlAnnOn").checked, level: body.querySelector("#rrPlAnnLvl").value, message: body.querySelector("#rrPlAnnMsg").value.trim(), link: body.querySelector("#rrPlAnnLink").value.trim(), startsAt, expiresAt },
             maintenanceMode: body.querySelector("#rrPlMaint").checked,
             maintenanceMessage: body.querySelector("#rrPlMaintMsg").value.trim(),
             signupsDisabled: body.querySelector("#rrPlNoSignup").checked,
@@ -1380,9 +2501,36 @@
           }
         });
         notify(r.message);
+        loadActiveTab();
       } catch (err) { notify(err.message, true); }
       finally { btn.disabled = false; }
     });
+
+    body.querySelectorAll("[data-flag-key]").forEach((inp) => inp.addEventListener("change", () => {
+      const key = inp.getAttribute("data-flag-key");
+      const label = inp.getAttribute("data-flag-label") || key;
+      const desired = inp.checked;
+      inp.checked = !desired; // revert until confirmed + saved; tab reload shows truth
+      const apply = async () => {
+        const r = await vApi("/api/_sys/v/flags/" + encodeURIComponent(key), { method: "POST", body: { value: desired } });
+        notify(r.message || ("Flag " + key + " -> " + desired));
+        loadActiveTab();
+      };
+      if (desired && (key === "maintenance_mode" || key === "signups_disabled")) {
+        openDialog({
+          title: "Enable " + label + "?",
+          message: key === "maintenance_mode"
+            ? "Maintenance mode immediately returns 503 for all non-founder API traffic. Founders and the vault keep working."
+            : "New account registration is blocked immediately until this flag is turned back off.",
+          danger: true, okText: "Enable " + label,
+          requireTyped: key === "maintenance_mode" ? "CONFIRM" : undefined,
+          onConfirm: apply
+        });
+        return;
+      }
+      inp.disabled = true;
+      apply().catch((err) => { notify(err.message, true); inp.disabled = false; });
+    }));
   }
 
   // ---- TAB 10: VAULT SECURITY, INDIVIDUAL SESSION REVOKE & DB ----
@@ -1400,11 +2548,15 @@
           )) +
         '</div>' +
         '<div class="rr-adm-card"><div class="rr-adm-card-title">MongoDB Collections <button type="button" class="btn btn-cyan btn-xs" id="rrVcCleanBtn">Run Cleanup</button></div>' +
-          d.collections.map((c) => '<div class="spec-row"><span>' + esc(c.name) + '</span><strong class="mono">' + c.count + '</strong></div>').join("") +
+          (d.collections.length ? d.collections.map((c) => '<div class="spec-row"><span>' + esc(c.name) + '</span><strong class="mono">' + c.count + '</strong></div>').join("") : emptyHtml("No collections reported.")) +
         '</div>' +
       '</div>' +
       '<div class="rr-adm-card"><div class="rr-adm-card-title">Active Elevated Admin Vault Sessions (' + d.vaultSessions.length + ')</div>' +
-        d.vaultSessions.map((s) => '<div class="spec-row"><span class="mono">@' + esc(s.username) + ' | ' + esc(s.ip) + ' ' + (s.current ? '<span class="rr-adm-badge green">CURRENT</span>' : "") + '</span><div class="flex items-center gap-8"><span class="muted mono">Exp ' + fmtT(s.expiresAt) + '</span>' + (s.current ? "" : ('<button type="button" class="btn btn-danger btn-xs" data-vs-rev="' + s.id + '">Revoke</button>')) + '</div></div>').join("") +
+        (() => {
+          const cur = d.vaultSessions.find((x) => x.current);
+          return cur ? ('<div class="muted mono" style="font-size:11.5px;margin-bottom:8px;">Your vault session (@' + esc(cur.username) + ' | ' + esc(cur.ip) + ') expires ' + esc(fmtT(cur.expiresAt)) + '.</div>') : "";
+        })() +
+        (d.vaultSessions.length ? d.vaultSessions.map((s) => '<div class="spec-row"><span class="mono">@' + esc(s.username) + ' | ' + esc(s.ip) + ' ' + (s.current ? '<span class="rr-adm-badge green">CURRENT</span>' : "") + '</span><div class="flex items-center gap-8"><span class="muted mono">Exp ' + fmtT(s.expiresAt) + '</span>' + (s.current ? "" : ('<button type="button" class="btn btn-danger btn-xs" data-vs-rev="' + s.id + '">Revoke</button>')) + '</div></div>').join("") : emptyHtml("No active vault sessions.")) +
       '</div>';
 
     const chk2fa = body.querySelector("#rrVc2fa");
@@ -1416,9 +2568,12 @@
     if (rotBtn) rotBtn.addEventListener("click", async () => {
       try { const r = await vApi("/api/_sys/v/vault-config", { method: "POST", body: { action: "rotate_passphrase", currentPassword: body.querySelector("#rrVcCurPw").value, newVaultSecret: body.querySelector("#rrVcNewSec").value } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); }
     });
-    body.querySelector("#rrVcCleanBtn").addEventListener("click", async () => {
-      try { const r = await vApi("/api/_sys/v/vault-config", { method: "POST", body: { action: "db_cleanup" } }); notify(r.message); loadActiveTab(); } catch (e) { notify(e.message, true); }
-    });
+    body.querySelector("#rrVcCleanBtn").addEventListener("click", () => openDialog({
+      title: "Run Database Cleanup?",
+      message: "Prunes expired/stale records across hub collections.",
+      danger: true, okText: "Run Cleanup", requireTyped: "CONFIRM",
+      onConfirm: async () => { const r = await vApi("/api/_sys/v/vault-config", { method: "POST", body: { action: "db_cleanup" } }); notify(r.message); loadActiveTab(); }
+    }));
     body.querySelectorAll("[data-vs-rev]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true;
       try { const r = await vApi("/api/_sys/v/vault-sessions/" + b.getAttribute("data-vs-rev") + "/revoke", { method: "POST" }); notify(r.message); loadActiveTab(); }
@@ -1433,6 +2588,9 @@
     selectedTicketId = null;
     workbenchNode = null;
     renderShell();
-    loadActiveTab();
+    stopLiveSync(); // restarted by checkImpersonationOnOpen when not impersonating
+    checkImpersonationOnOpen();
   };
 })();
+
+

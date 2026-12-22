@@ -7,7 +7,6 @@ const MAX_PUBSUB_MSG_BYTES = Math.max(1024, Number(process.env.MAX_PUBSUB_MSG_BY
 
 const scopes = new Map(); // "ownerId:nodeId" -> { channels: Map<ch, Set<ws>>, patterns: Map<pat, Set<ws>> }
 const socketSubs = new WeakMap(); // ws -> { scopeKey, channels: Set<string>, patterns: Set<string> }
-const globRegexCache = new Map();
 
 function makeScopeKey(ownerId, nodeId) {
   return String(ownerId || "") + ":" + String(nodeId || "");
@@ -27,41 +26,29 @@ function pruneScopeIfEmpty(scopeKey) {
   if (sc && sc.channels.size === 0 && sc.patterns.size === 0) scopes.delete(scopeKey);
 }
 
-function compileRedisGlob(pattern) {
-  const key = String(pattern || "");
-  if (globRegexCache.has(key)) return globRegexCache.get(key);
-  let out = "^";
-  for (let i = 0; i < key.length; i++) {
-    const ch = key[i];
-    if (ch === "\\" && i + 1 < key.length) {
-      out += "\\" + key[++i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    } else if (ch === "*") {
-      out += ".*";
-    } else if (ch === "?") {
-      out += ".";
-    } else if (ch === "[") {
-      const closeIdx = key.indexOf("]", i + 1);
-      if (closeIdx !== -1) {
-        let cls = key.slice(i + 1, closeIdx);
-        if (cls.startsWith("^") || cls.startsWith("!")) cls = "^" + cls.slice(1);
-        out += "[" + cls.replace(/\\/g, "\\\\") + "]";
-        i = closeIdx;
-      } else {
-        out += "\\[";
-      }
+// Linear-time glob matcher (greedy two-pointer with single-star backtracking).
+// Only "*" (any run, incl. empty) and "?" (exactly one char) are wildcards;
+// every other character -- including regex metachars like . + ( ) [ ] \\ --
+// is matched literally. No RegExp is built from user input, so adversarial
+// patterns (e.g. "*a" repeated) cannot trigger catastrophic backtracking.
+function matchRedisGlob(pattern, channel) {
+  const pat = String(pattern || "");
+  const str = String(channel || "");
+  let p = 0, s = 0;
+  let starP = -1, starS = 0; // last "*" seen and how much of str it has consumed
+  while (s < str.length) {
+    if (p < pat.length && (pat[p] === "?" || pat[p] === str[s])) {
+      p++; s++;
+    } else if (p < pat.length && pat[p] === "*") {
+      starP = p++; starS = s;
+    } else if (starP !== -1) {
+      p = starP + 1; s = ++starS;
     } else {
-      out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return false;
     }
   }
-  out += "$";
-  const re = new RegExp(out);
-  if (globRegexCache.size > 4000) globRegexCache.clear();
-  globRegexCache.set(key, re);
-  return re;
-}
-
-function matchRedisGlob(pattern, channel) {
-  try { return compileRedisGlob(pattern).test(String(channel || "")); } catch { return false; }
+  while (p < pat.length && pat[p] === "*") p++;
+  return p === pat.length;
 }
 
 function channelMatchesPrefix(principal, channelOrPattern, isPattern) {
@@ -284,7 +271,6 @@ function getPubSubStats(ownerId, nodeId) {
 
 function resetPubSubForTest() {
   scopes.clear();
-  globRegexCache.clear();
 }
 
 module.exports = {
@@ -294,3 +280,5 @@ module.exports = {
   repointNodeSubscriptions, publishToScope, handlePubSubInfoCommand,
   getPubSubStats, resetPubSubForTest
 };
+
+

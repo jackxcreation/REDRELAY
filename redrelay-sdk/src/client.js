@@ -62,7 +62,7 @@ class RedRelayClient {
     this.maxBufferedBytes = Number(o.maxBufferedBytes || 2 * 1024 * 1024);
     this.consistency = o.consistency === "fast" ? "fast" : "strong";
     this.retryReads = o.retryReads !== false; // Safe 1-time retry ONLY for read-only commands
-    this.autoPipeline = o.autoPipeline !== undefined ? Boolean(o.autoPipeline) : false;
+    this.autoPipeline = o.autoPipeline !== undefined ? Boolean(o.autoPipeline) : true; // v9.4: ON by default; opt out with autoPipeline:false (or autoPipeline=false in URI)
     this.pingIntervalMs = Number(o.pingIntervalMs || 10000);
 
     this.ws = null;
@@ -460,7 +460,7 @@ class RedRelayClient {
     }
     if (batch.length === 1) {
       const item = batch[0];
-      try { item.resolve(await this._sendFrame({ cmd: item.cmdArray }, item.opts)); }
+      try { item.resolve(await this._sendWithRetry(item.cmdArray, item.opts)); }
       catch (err) { item.reject(err); }
       return;
     }
@@ -473,7 +473,7 @@ class RedRelayClient {
     await Promise.all(Array.from(groups.values()).map(async (subBatch) => {
       if (subBatch.length === 1) {
         const item = subBatch[0];
-        try { item.resolve(await this._sendFrame({ cmd: item.cmdArray }, item.opts)); }
+        try { item.resolve(await this._sendWithRetry(item.cmdArray, item.opts)); }
         catch (err) { item.reject(err); }
         return;
       }
@@ -511,13 +511,20 @@ class RedRelayClient {
 
   async cmd(cmdArray, timeoutOrOpts) {
     const opts = this._normalizeExecOpts(timeoutOrOpts, this.defaultTimeoutMs);
-    const cmdUpper = Array.isArray(cmdArray) && cmdArray.length ? String(cmdArray[0]).toUpperCase() : "";
 
     // Use auto-pipelining when enabled and not requesting Hub fast-cache or explicit idempotencyKey
     if (this.autoPipeline && opts.consistency !== "fast" && !opts.idempotencyKey && !opts.signal) {
       return this._enqueueAutoPipeline(cmdArray, opts);
     }
 
+    return this._sendWithRetry(cmdArray, opts);
+  }
+
+  // Single-command send with the safe-read / idempotent-write 1-time retry.
+  // Also used for lone auto-pipeline batches so default-on autoPipeline does
+  // not lose read-retry behaviour for unbatched commands.
+  async _sendWithRetry(cmdArray, opts) {
+    const cmdUpper = Array.isArray(cmdArray) && cmdArray.length ? String(cmdArray[0]).toUpperCase() : "";
     try {
       return await this._sendFrame({ cmd: cmdArray }, opts);
     } catch (err) {

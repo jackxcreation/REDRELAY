@@ -30,6 +30,68 @@
     } catch {}
   }
 
+  // View-only impersonation banner. Core already fetches /api/auth/me in
+  // init() but does not expose the result, so this does one extra lightweight
+  // fetch on load (same pattern as checkAnnouncement above).
+  async function checkImpersonation() {
+    try {
+      const res = await fetch("/api/auth/me", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const d = await res.json().catch(() => null);
+      const imp = d && d.impersonation;
+      if (!imp || !imp.active || document.getElementById("rrImpBanner")) return;
+      const expiresMs = imp.expiresAt ? new Date(imp.expiresAt).getTime() : 0;
+      const bar = document.createElement("div");
+      bar.id = "rrImpBanner";
+      bar.className = "alert alert-err";
+      bar.setAttribute("role", "alert");
+      bar.style.position = "fixed";
+      bar.style.top = "0"; bar.style.left = "0"; bar.style.right = "0";
+      bar.style.zIndex = "9900";
+      bar.style.margin = "0";
+      bar.style.borderRadius = "0";
+      bar.style.display = "flex";
+      bar.style.alignItems = "center";
+      bar.style.justifyContent = "space-between";
+      bar.style.gap = "10px";
+      bar.style.flexWrap = "wrap";
+      bar.innerHTML =
+        '<span>Viewing as <strong>@' + esc(imp.targetUsername || "?") + '</strong> (read-only) - founder @' + esc(imp.founderUsername || "?") +
+        ' - expires in <span id="rrImpCount" class="mono">--:--</span>. Changes are disabled.</span>' +
+        '<button type="button" class="btn btn-danger btn-xs" id="rrImpStop">Stop Impersonation</button>';
+      document.body.appendChild(bar);
+      document.body.style.paddingTop = bar.offsetHeight + "px";
+      const countEl = bar.querySelector("#rrImpCount");
+      const tick = () => {
+        const rem = expiresMs ? Math.max(0, Math.floor((expiresMs - Date.now()) / 1000)) : 0;
+        if (countEl) countEl.textContent = Math.floor(rem / 60) + ":" + String(rem % 60).padStart(2, "0");
+        if (expiresMs && rem <= 0) window.location.reload();
+      };
+      tick();
+      const timer = setInterval(tick, 1000);
+      bar.querySelector("#rrImpStop").addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Stopping...";
+        try {
+          const r = await fetch("/api/_sys/v/impersonate/stop", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "X-Requested-With": "RedRelayUI" }
+          });
+          const out = await r.json().catch(() => null);
+          if (!r.ok || !out || !out.ok) throw new Error((out && out.error) || ("HTTP " + r.status));
+          clearInterval(timer);
+          window.location.reload();
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = "Stop Impersonation";
+          if (typeof window.toast === "function") window.toast("Stop failed: " + err.message, { type: "error" });
+        }
+      });
+    } catch {}
+  }
+
   function loadVaultBundleAndOpen(boot) {
     if (bundleLoaded && typeof window.__rrMountVaultPanel === "function") {
       return window.__rrMountVaultPanel(boot);
@@ -63,7 +125,7 @@
           '<div class="field"><label>Account Password</label><input id="rrVgAccPw" type="password" autocomplete="current-password" required /></div>' +
           '<div class="field"><label>' + (meta.setupRequired ? "Create Master Vault Passphrase (12+ chars)" : "Master Vault Passphrase") + '</label><input id="rrVgVltSec" type="password" autocomplete="off" required /></div>' +
           (meta.otpAvailable ? (
-            '<div class="field"><label>6-Digit 2FA OTP ' + (meta.otpRequired ? "(Required)" : "(Optional — Telegram/Email)") + '</label>' +
+            '<div class="field"><label>6-Digit 2FA OTP ' + (meta.otpRequired ? "(Required)" : "(Optional - Telegram/Email)") + '</label>' +
               '<div class="flex gap-8"><input id="rrVgOtp" class="mono" placeholder="6-digit code" maxlength="6" style="flex:1;" /><button type="button" class="btn btn-ghost btn-sm" id="rrVgSendOtp">Send OTP</button></div>' +
             '</div>'
           ) : "") +
@@ -160,8 +222,10 @@
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => { bindStealthTriggers(); checkAnnouncement(); });
+    document.addEventListener("DOMContentLoaded", () => { bindStealthTriggers(); checkAnnouncement(); checkImpersonation(); });
   } else {
-    bindStealthTriggers(); checkAnnouncement();
+    bindStealthTriggers(); checkAnnouncement(); checkImpersonation();
   }
 })();
+
+

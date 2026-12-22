@@ -28,12 +28,12 @@
   let ttlTickTimer = null;
   let ttlInitialMax = 3600;
 
-  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
   const fmtBytes = (b) => (typeof window.fmtBytes === "function" ? window.fmtBytes(b) : String(b || 0) + " B");
 
   function fmtTtlShort(t) {
     const n = Number(t);
-    if (n < 0) return "∞";
+    if (n < 0) return "âˆž";
     if (n < 60) return n + "s";
     if (n < 3600) return Math.floor(n / 60) + "m " + (n % 60) + "s";
     if (n < 86400) return Math.floor(n / 3600) + "h " + Math.floor((n % 3600) / 60) + "m";
@@ -121,10 +121,10 @@
       '<div class="rr-br-search-dock">' +
         '<div class="rr-br-search-row">' +
           '<select id="rrBrDbSel" aria-label="Browser Database"></select>' +
-          '<div class="rr-br-pat-box"><span class="mono muted text-xs">MATCH</span><input id="rrBrPatIn" value="*" placeholder="Pattern e.g. user:* or demo:*" autocomplete="off" /><button type="button" class="btn btn-ghost btn-xs" id="rrBrPatClrBtn">✕</button></div>' +
-          '<select id="rrBrTtlSel" aria-label="Filter TTL"><option value="all">TTL: All</option><option value="expiring">Expiring Only</option><option value="permanent">Permanent (∞)</option><option value="soon">Expiring &lt;5m</option></select>' +
-          '<select id="rrBrSortSel" aria-label="Sort Keys"><option value="name">Sort: A → Z</option><option value="mem_desc">Sort: Largest RAM</option><option value="ttl_asc">Sort: Shortest TTL</option><option value="type">Sort: Data Type</option></select>' +
-          '<button type="button" class="btn btn-cyan btn-sm" id="rrBrScanBtn">🔍 Scan</button>' +
+          '<div class="rr-br-pat-box"><span class="mono muted text-xs">MATCH</span><input id="rrBrPatIn" value="*" placeholder="Pattern e.g. user:* or demo:*" autocomplete="off" /><button type="button" class="btn btn-ghost btn-xs" id="rrBrPatClrBtn">âœ•</button></div>' +
+          '<select id="rrBrTtlSel" aria-label="Filter TTL"><option value="all">TTL: All</option><option value="expiring">Expiring Only</option><option value="permanent">Permanent (âˆž)</option><option value="soon">Expiring &lt;5m</option></select>' +
+          '<select id="rrBrSortSel" aria-label="Sort Keys"><option value="name">Sort: A â†’ Z</option><option value="mem_desc">Sort: Largest RAM</option><option value="ttl_asc">Sort: Shortest TTL</option><option value="type">Sort: Data Type</option></select>' +
+          '<button type="button" class="btn btn-cyan btn-sm" id="rrBrScanBtn">ðŸ” Scan</button>' +
         "</div>" +
         '<div class="rr-br-filter-row">' +
           '<div class="chips" id="rrBrTypeChips">' +
@@ -162,7 +162,7 @@
           '<div class="rr-br-pane-head">' +
             '<span>Deep Key Inspector</span>' +
             '<div class="flex gap-4">' +
-              '<button type="button" class="rr-ttl-chip" id="rrBrDiffBtn">⇄ Diff</button>' +
+              '<button type="button" class="rr-ttl-chip" id="rrBrDiffBtn">â‡„ Diff</button>' +
               '<button type="button" class="rr-ttl-chip" id="rrBrCodeBtn">&lt;/&gt; SDK</button>' +
             "</div>" +
           "</div>" +
@@ -179,11 +179,11 @@
       dock.className = "rr-bulk-dock";
       dock.innerHTML =
         '<span class="badge b-cyan mono" id="rrBrBulkLbl">0 selected</span>' +
-        '<button type="button" class="btn btn-cyan btn-xs" id="rrBrBulkTtlBtn">⏱ Bulk TTL</button>' +
-        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkCopyBtn">📋 Copy to DB</button>' +
-        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkExpBtn">⬇ Export JSON</button>' +
-        '<button type="button" class="btn btn-danger btn-xs" id="rrBrBulkDelBtn">🗑 Delete</button>' +
-        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkClrBtn">✕</button>';
+        '<button type="button" class="btn btn-cyan btn-xs" id="rrBrBulkTtlBtn">â± Bulk TTL</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkCopyBtn">ðŸ“‹ Copy to DB</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkExpBtn">â¬‡ Export JSON</button>' +
+        '<button type="button" class="btn btn-danger btn-xs" id="rrBrBulkDelBtn">ðŸ—‘ Delete</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="rrBrBulkClrBtn">âœ•</button>';
       document.body.appendChild(dock);
       bindBulkDockEvents(dock);
     }
@@ -200,7 +200,7 @@
     const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
     const meta = (n && n.dbMeta) || {};
     sel.innerHTML = Array.from({ length: 32 }, (_, i) => {
-      const lbl = meta[String(i)] ? ("DB " + i + " — " + meta[String(i)].name) : ("DB " + i);
+      const lbl = meta[String(i)] ? ("DB " + i + " â€” " + meta[String(i)].name) : ("DB " + i);
       return '<option value="' + i + '">' + esc(lbl) + "</option>";
     }).join("");
     sel.value = String(db);
@@ -222,7 +222,7 @@
     const b = document.getElementById("rrBrBeacon");
     if (b) b.className = "rr-br-beacon" + (online ? "" : " is-off");
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setTxt("rrBrBeaconTxt", online ? ("LIVE · " + n.nodeName) : (n ? "NODE OFFLINE" : "NO NODE"));
+    setTxt("rrBrBeaconTxt", online ? ("LIVE Â· " + n.nodeName) : (n ? "NODE OFFLINE" : "NO NODE"));
     setTxt("rrBrDbPill", "DB " + db);
 
     setTxt("rrBrHudTotal", Number(dbsize || 0).toLocaleString());
@@ -230,7 +230,7 @@
     setTxt("rrBrHudLoaded", String(allKeys.length));
     setTxt("rrBrHudFolders", (treeData.folders || []).length + " namespace(s)");
     setTxt("rrBrHudMem", fmtBytes(summary.totalMemBytes || 0));
-    setTxt("rrBrHudTtl", (summary.expiringCount || 0) + " exp / " + (summary.permanentCount || 0) + " ∞");
+    setTxt("rrBrHudTtl", (summary.expiringCount || 0) + " exp / " + (summary.permanentCount || 0) + " âˆž");
     setTxt("rrBrHudSoon", (summary.expiringSoonCount || 0) + " expiring <5m");
     setTxt("rrBrHudPins", String(pinnedKeys.length));
 
@@ -265,17 +265,17 @@
     if (tb) {
       const folders = treeData.folders || [];
       let html =
-        '<button type="button" class="rr-tree-item' + (!activePrefix ? " active" : "") + '" data-tree-prefix=""><span class="rr-tree-lbl">🗂 All Keys (*)</span><span class="rr-tree-cnt">' + allKeys.length + "</span></button>";
+        '<button type="button" class="rr-tree-item' + (!activePrefix ? " active" : "") + '" data-tree-prefix=""><span class="rr-tree-lbl">ðŸ—‚ All Keys (*)</span><span class="rr-tree-cnt">' + allKeys.length + "</span></button>";
       if (folders.length) {
         html += '<div class="rr-tree-sep">Namespaces (' + esc(delimiter) + ")</div>" +
           folders.map((f) =>
-            '<button type="button" class="rr-tree-item' + (activePrefix === f.prefix ? " active" : "") + '" data-tree-prefix="' + esc(f.prefix) + '"><span class="rr-tree-lbl">📁 ' + esc(f.prefix) + esc(delimiter) + '*</span><span class="rr-tree-cnt">' + f.count + "</span></button>"
+            '<button type="button" class="rr-tree-item' + (activePrefix === f.prefix ? " active" : "") + '" data-tree-prefix="' + esc(f.prefix) + '"><span class="rr-tree-lbl">ðŸ“ ' + esc(f.prefix) + esc(delimiter) + '*</span><span class="rr-tree-cnt">' + f.count + "</span></button>"
           ).join("");
       }
       if (pinnedKeys.length) {
-        html += '<div class="rr-tree-sep">★ Pinned Keys</div>' +
+        html += '<div class="rr-tree-sep">â˜… Pinned Keys</div>' +
           pinnedKeys.map((p) =>
-            '<button type="button" class="rr-tree-item" data-pin-open-db="' + p.db + '" data-pin-open-key="' + esc(p.key) + '"><span class="rr-tree-lbl">★ ' + esc(p.key) + '</span><span class="rr-tree-cnt">d' + p.db + "</span></button>"
+            '<button type="button" class="rr-tree-item" data-pin-open-db="' + p.db + '" data-pin-open-key="' + esc(p.key) + '"><span class="rr-tree-lbl">â˜… ' + esc(p.key) + '</span><span class="rr-tree-cnt">d' + p.db + "</span></button>"
           ).join("");
       }
       tb.innerHTML = html;
@@ -295,7 +295,7 @@
           '<div class="muted text-sm mb-12">No keys matched <code>' + esc(pattern) + "</code> in DB " + db + ".</div>" +
           '<div class="flex gap-8 wrap" style="justify-content:center;">' +
             '<button type="button" class="btn btn-sm" id="rrBrEmptyAddBtn">+ Add Key</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrBrEmptySeedBtn">✨ Seed Sample Data</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrBrEmptySeedBtn">âœ¨ Seed Sample Data</button>' +
           "</div>" +
         "</div>";
       return;
@@ -309,7 +309,7 @@
       return '<div class="rr-key-row t-' + esc(k.type) + (isAct ? " is-active" : "") + '" style="animation-delay:' + delay + 'ms;" data-br-idx="' + idx + '">' +
         '<input type="checkbox" data-br-chk="' + idx + '"' + (sel ? " checked" : "") + ' aria-label="Select ' + esc(k.key) + '" />' +
         '<div style="min-width:0;">' +
-          '<div class="rr-key-name">' + (isPin ? "★ " : "") + esc(k.key) + "</div>" +
+          '<div class="rr-key-name">' + (isPin ? "â˜… " : "") + esc(k.key) + "</div>" +
           '<div class="rr-key-sub"><span>TTL ' + esc(fmtTtlShort(k.ttl)) + "</span><span>" + fmtBytes(k.memBytes) + "</span></div>" +
         "</div>" +
         '<span class="badge ' + (k.type === "string" ? "b-cyan" : k.type === "hash" ? "b-purple" : k.type === "list" ? "b-green" : k.type === "set" ? "b-amber" : "b-brand") + '">' + esc(k.type) + "</span>" +
@@ -327,7 +327,7 @@
       '<div style="padding:18px 10px;text-align:center;">' +
         '<img src="/assets/browser-explorer.svg" alt="3-Pane Redis Keyspace Explorer" style="width:100%;border-radius:12px;margin-bottom:14px;" />' +
         '<h4 style="font-size:15px;font-weight:820;margin-bottom:6px;">Select Any Key to Dive Inside</h4>' +
-        '<p class="muted text-xs" style="max-width:380px;margin:0 auto;">Click a key on the left (or use <strong>↑ / ↓</strong> arrows) to launch the interactive Hash, List, Set, ZSet, JSON &amp; JWT visual studio.</p>' +
+        '<p class="muted text-xs" style="max-width:380px;margin:0 auto;">Click a key on the left (or use <strong>â†‘ / â†“</strong> arrows) to launch the interactive Hash, List, Set, ZSet, JSON &amp; JWT visual studio.</p>' +
       "</div>";
   }
 
@@ -338,7 +338,7 @@
         : JSON.stringify(obj.value, null, 2);
       return '<div class="field"><div class="flex justify-between items-center mb-6"><label style="margin:0;">Raw / JSON Payload Editor</label><div class="flex gap-4"><button type="button" class="rr-ttl-chip" id="rrBrPrettyBtn">{ } Pretty</button><button type="button" class="rr-ttl-chip" id="rrBrMinBtn">Minify</button></div></div>' +
         '<textarea id="rrBrRawTa" rows="12" class="mono">' + esc(rawTxt) + "</textarea></div>" +
-        '<div class="flex justify-between gap-8"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete Key</button><button type="button" class="btn btn-sm" id="rrBrSaveRawBtn">💾 Save Changes</button></div>';
+        '<div class="flex justify-between gap-8"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete Key</button><button type="button" class="btn btn-sm" id="rrBrSaveRawBtn">ðŸ’¾ Save Changes</button></div>';
     }
 
     if (obj.type === "string") {
@@ -354,7 +354,7 @@
       }
       const isJson = (strVal.trim().startsWith("{") && strVal.trim().endsWith("}")) || (strVal.trim().startsWith("[") && strVal.trim().endsWith("]"));
       html += '<div class="rr-br-json-view mb-12">' + (isJson ? highlightJson(strVal) : esc(strVal)) + "</div>";
-      html += '<div class="flex justify-between gap-8"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete Key</button><button type="button" class="btn btn-cyan btn-sm" data-insp-mode="raw">✎ Edit String Value</button></div>';
+      html += '<div class="flex justify-between gap-8"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete Key</button><button type="button" class="btn btn-cyan btn-sm" data-insp-mode="raw">âœŽ Edit String Value</button></div>';
       return html;
     }
 
@@ -363,9 +363,9 @@
       return '<div class="rr-struct-add-bar"><input id="rrBrHashF" placeholder="Field name" /><input id="rrBrHashV" placeholder="Field value" /><button type="button" class="btn btn-sm" id="rrBrHashAddBtn">+ HSET</button></div>' +
         '<div style="max-height:310px;overflow-y:auto;">' +
         (entries.map(([f, v]) =>
-          '<div class="rr-struct-row"><strong style="color:#7dd3fc;min-width:110px;">' + esc(f) + '</strong><span class="rr-struct-val">' + esc(String(v)) + '</span><button type="button" class="btn btn-danger btn-xs" data-hash-del="' + esc(f) + '">✕</button></div>'
+          '<div class="rr-struct-row"><strong style="color:#7dd3fc;min-width:110px;">' + esc(f) + '</strong><span class="rr-struct-val">' + esc(String(v)) + '</span><button type="button" class="btn btn-danger btn-xs" data-hash-del="' + esc(f) + '">âœ•</button></div>'
         ).join("") || '<div class="muted text-xs">Empty hash</div>') +
-        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete Hash</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
+        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete Hash</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
     }
 
     if (obj.type === "list") {
@@ -373,9 +373,9 @@
       return '<div class="rr-struct-add-bar"><input id="rrBrListV" placeholder="New list item value..." /><button type="button" class="btn btn-ghost btn-xs" data-list-push="left">+ LPUSH</button><button type="button" class="btn btn-sm" data-list-push="right">+ RPUSH</button></div>' +
         '<div style="max-height:310px;overflow-y:auto;">' +
         (arr.map((v, i) =>
-          '<div class="rr-struct-row"><span class="badge b-green">[' + i + ']</span><span class="rr-struct-val">' + esc(String(v)) + '</span><button type="button" class="btn btn-danger btn-xs" data-list-rem="' + esc(String(v)) + '">✕</button></div>'
+          '<div class="rr-struct-row"><span class="badge b-green">[' + i + ']</span><span class="rr-struct-val">' + esc(String(v)) + '</span><button type="button" class="btn btn-danger btn-xs" data-list-rem="' + esc(String(v)) + '">âœ•</button></div>'
         ).join("") || '<div class="muted text-xs">Empty list</div>') +
-        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete List</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
+        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete List</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
     }
 
     if (obj.type === "set") {
@@ -383,9 +383,9 @@
       return '<div class="rr-struct-add-bar"><input id="rrBrSetM" placeholder="Unique set member..." /><button type="button" class="btn btn-sm" id="rrBrSetAddBtn">+ SADD</button></div>' +
         '<div style="max-height:310px;overflow-y:auto;">' +
         (arr.map((m) =>
-          '<div class="rr-struct-row"><span class="rr-struct-val">' + esc(String(m)) + '</span><button type="button" class="btn btn-danger btn-xs" data-set-rem="' + esc(String(m)) + '">✕</button></div>'
+          '<div class="rr-struct-row"><span class="rr-struct-val">' + esc(String(m)) + '</span><button type="button" class="btn btn-danger btn-xs" data-set-rem="' + esc(String(m)) + '">âœ•</button></div>'
         ).join("") || '<div class="muted text-xs">Empty set</div>') +
-        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete Set</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
+        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete Set</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
     }
 
     if (obj.type === "zset") {
@@ -393,9 +393,9 @@
       return '<div class="rr-struct-add-bar"><input id="rrBrZScore" type="number" step="any" placeholder="Score" style="max-width:95px;" /><input id="rrBrZMem" placeholder="Member name" /><button type="button" class="btn btn-sm" id="rrBrZAddBtn">+ ZADD</button></div>' +
         '<div style="max-height:310px;overflow-y:auto;">' +
         (arr.map((it, i) =>
-          '<div class="rr-struct-row"><span class="badge b-brand">#' + (i + 1) + '</span><span class="rr-struct-val">' + esc(String(it.member)) + '</span><strong style="color:#fcd34d;">' + it.score + '</strong><button type="button" class="rr-ttl-chip" data-zset-incr="' + esc(String(it.member)) + '">+1</button><button type="button" class="btn btn-danger btn-xs" data-zset-rem="' + esc(String(it.member)) + '">✕</button></div>'
+          '<div class="rr-struct-row"><span class="badge b-brand">#' + (i + 1) + '</span><span class="rr-struct-val">' + esc(String(it.member)) + '</span><strong style="color:#fcd34d;">' + it.score + '</strong><button type="button" class="rr-ttl-chip" data-zset-incr="' + esc(String(it.member)) + '">+1</button><button type="button" class="btn btn-danger btn-xs" data-zset-rem="' + esc(String(it.member)) + '">âœ•</button></div>'
         ).join("") || '<div class="muted text-xs">Empty sorted set</div>') +
-        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">🗑 Delete ZSet</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
+        '</div><div class="flex justify-between mt-10"><button type="button" class="btn btn-danger btn-sm" id="rrBrDelKeyBtn">ðŸ—‘ Delete ZSet</button><button type="button" class="btn btn-ghost btn-xs" data-insp-mode="raw">Edit as JSON</button></div>';
     }
     return '<div class="rr-br-json-view">' + esc(String(obj.value ?? "")) + "</div>";
   }
@@ -413,7 +413,7 @@
           '<div style="min-width:0;flex:1;">' +
             '<div class="flex items-center gap-6 wrap mb-4">' +
               '<span class="badge b-purple">' + esc(String(o.type).toUpperCase()) + "</span>" +
-              '<span class="badge b-cyan mono">' + fmtBytes(o.memBytes) + " · len " + o.length + "</span>" +
+              '<span class="badge b-cyan mono">' + fmtBytes(o.memBytes) + " Â· len " + o.length + "</span>" +
               '<span class="badge b-green mono">' + esc(o.encoding || "raw") + "</span>" +
             "</div>" +
             '<div class="mono" style="font-size:13.5px;font-weight:820;color:var(--green);word-break:break-all;">' + esc(o.key) + "</div>" +
@@ -428,11 +428,11 @@
             '<button type="button" class="chip' + (inspMode === "raw" ? " active" : "") + '" data-insp-mode="raw">Raw / JSON</button>' +
           "</div>" +
           '<div class="flex gap-4 wrap">' +
-            '<button type="button" class="btn btn-ghost btn-xs" id="rrBrPinBtn">' + (isPin ? "★ Pinned" : "☆ Pin") + "</button>" +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrBrPinBtn">' + (isPin ? "â˜… Pinned" : "â˜† Pin") + "</button>" +
             '<button type="button" class="btn btn-ghost btn-xs" id="rrBrCopyKeyBtn">Copy Val</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" id="rrBrRenBtn">Rename</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" id="rrBrCloneBtn">Clone</button>' +
-            '<button type="button" class="btn btn-ghost btn-xs" id="rrBrDlKeyBtn">⬇</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" id="rrBrDlKeyBtn">â¬‡</button>' +
           "</div>" +
         "</div>" +
 
@@ -443,7 +443,7 @@
           '<button type="button" class="rr-ttl-chip" data-quick-ttl="600">10m</button>' +
           '<button type="button" class="rr-ttl-chip" data-quick-ttl="3600">1h</button>' +
           '<button type="button" class="rr-ttl-chip" data-quick-ttl="86400">24h</button>' +
-          '<button type="button" class="rr-ttl-chip" data-quick-ttl="-1">∞ Persist</button>' +
+          '<button type="button" class="rr-ttl-chip" data-quick-ttl="-1">âˆž Persist</button>' +
           '<input id="rrBrTtlCustomIn" type="number" value="' + o.ttl + '" style="width:76px;min-height:26px;padding:2px 6px;font-size:11.5px;font-family:var(--mono);" />' +
           '<button type="button" class="btn btn-cyan btn-xs" id="rrBrTtlSetBtn">Set</button>' +
         "</div>" +
@@ -558,12 +558,12 @@
     m.setAttribute("aria-modal", "true");
     m.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>Side-by-Side Key Diff Comparator</h3><button type="button" class="btn btn-ghost btn-sm" id="rrDfClose">✕</button></div>' +
+        '<div class="modal-head"><h3>Side-by-Side Key Diff Comparator</h3><button type="button" class="btn btn-ghost btn-sm" id="rrDfClose">âœ•</button></div>' +
         '<div class="grid grid-2 mb-10" style="gap:10px;">' +
           '<div class="field"><label>Source Key (DB ' + activeKeyObj.db + ')</label><input id="rrDfLeft" class="mono" value="' + esc(activeKeyObj.key) + '" readonly /></div>' +
           '<div class="field"><label>Compare Against Key (Same or Cross-DB)</label><div class="flex gap-6"><input id="rrDfRight" class="mono" placeholder="Enter target key name..." style="flex:1;" /><input id="rrDfRightDb" type="number" min="0" max="31" value="' + activeKeyObj.db + '" style="width:68px;" /></div></div>' +
         "</div>" +
-        '<button type="button" class="btn btn-cyan btn-sm mb-12" id="rrDfRun">⇄ Compare Keys</button>' +
+        '<button type="button" class="btn btn-cyan btn-sm mb-12" id="rrDfRun">â‡„ Compare Keys</button>' +
         '<div id="rrDfOut" style="max-height:320px;overflow:auto;border-radius:10px;background:rgba(4,7,13,0.9);border:1px solid rgba(255,255,255,0.1);padding:10px;" class="muted text-xs">Enter a second key and click Compare Keys to inspect side-by-side line differences.</div>' +
       "</div>";
     document.body.appendChild(m);
@@ -628,7 +628,7 @@
       if (old) old.remove();
       const m = document.createElement("div");
       m.id = "rrBrBulkTtlMod"; m.className = "modal-bg";
-      m.innerHTML = '<div class="modal" style="max-width:420px;"><div class="modal-head"><h3>Bulk TTL (' + keys.length + ' Keys)</h3><button type="button" class="btn btn-ghost btn-sm" id="rrBtClose">✕</button></div><div class="field"><label>Seconds (-1 = Persist Forever)</label><input id="rrBtSec" type="number" value="3600" /></div><div class="flex gap-6 wrap mb-12"><button type="button" class="rr-ttl-chip" data-bt="300">5m</button><button type="button" class="rr-ttl-chip" data-bt="3600">1h</button><button type="button" class="rr-ttl-chip" data-bt="86400">24h</button><button type="button" class="rr-ttl-chip" data-bt="-1">∞ Persist</button></div><button type="button" class="btn btn-block" id="rrBtApply">Apply TTL to ' + keys.length + " Keys</button></div>";
+      m.innerHTML = '<div class="modal" style="max-width:420px;"><div class="modal-head"><h3>Bulk TTL (' + keys.length + ' Keys)</h3><button type="button" class="btn btn-ghost btn-sm" id="rrBtClose">âœ•</button></div><div class="field"><label>Seconds (-1 = Persist Forever)</label><input id="rrBtSec" type="number" value="3600" /></div><div class="flex gap-6 wrap mb-12"><button type="button" class="rr-ttl-chip" data-bt="300">5m</button><button type="button" class="rr-ttl-chip" data-bt="3600">1h</button><button type="button" class="rr-ttl-chip" data-bt="86400">24h</button><button type="button" class="rr-ttl-chip" data-bt="-1">âˆž Persist</button></div><button type="button" class="btn btn-block" id="rrBtApply">Apply TTL to ' + keys.length + " Keys</button></div>";
       document.body.appendChild(m);
       m.addEventListener("click", (e) => { if (e.target === m) m.remove(); const bt = e.target.closest("[data-bt]"); if (bt) m.querySelector("#rrBtSec").value = bt.getAttribute("data-bt"); });
       m.querySelector("#rrBtClose").addEventListener("click", () => m.remove());
@@ -650,7 +650,7 @@
       if (old) old.remove();
       const m = document.createElement("div");
       m.id = "rrBrBulkCopyMod"; m.className = "modal-bg";
-      m.innerHTML = '<div class="modal" style="max-width:420px;"><div class="modal-head"><h3>Copy ' + keys.length + ' Keys to DB</h3><button type="button" class="btn btn-ghost btn-sm" id="rrBcClose">✕</button></div><div class="field"><label>Target DB Index (0–31)</label><input id="rrBcDb" type="number" min="0" max="31" value="' + ((db + 1) % 32) + '" /></div><div class="field"><label>Optional Prefix (e.g. backup:)</label><input id="rrBcPfx" placeholder="Optional prefix" /></div><button type="button" class="btn btn-block" id="rrBcRun">Copy Keys Now</button></div>';
+      m.innerHTML = '<div class="modal" style="max-width:420px;"><div class="modal-head"><h3>Copy ' + keys.length + ' Keys to DB</h3><button type="button" class="btn btn-ghost btn-sm" id="rrBcClose">âœ•</button></div><div class="field"><label>Target DB Index (0â€“31)</label><input id="rrBcDb" type="number" min="0" max="31" value="' + ((db + 1) % 32) + '" /></div><div class="field"><label>Optional Prefix (e.g. backup:)</label><input id="rrBcPfx" placeholder="Optional prefix" /></div><button type="button" class="btn btn-block" id="rrBcRun">Copy Keys Now</button></div>';
       document.body.appendChild(m);
       m.addEventListener("click", (e) => { if (e.target === m) m.remove(); });
       m.querySelector("#rrBcClose").addEventListener("click", () => m.remove());
@@ -730,7 +730,7 @@
         const nid = window.state && window.state.activeNodeId;
         try {
           await window.api("/api/nodes/" + encodeURIComponent(nid) + "/admin", { method: "POST", body: { op: "key_ttl", payload: { db: activeKeyObj.db, key: activeKeyObj.key, ttl: sec } } });
-          window.toast(sec < 0 ? "Key is now persistent (∞)!" : ("TTL set to " + sec + "s!"), { type: "success" });
+          window.toast(sec < 0 ? "Key is now persistent (âˆž)!" : ("TTL set to " + sec + "s!"), { type: "success" });
           await inspectKey(activeKeyObj.key, activeKeyObj.db);
           scanKeyspace(false);
         } catch (err) { window.toast(err.message, { type: "error" }); }
@@ -871,7 +871,7 @@
       if (!nid) return window.toast("Link or select an online node first", { type: "warning" });
       try {
         const r = await window.api("/api/nodes/" + encodeURIComponent(nid) + "/browser/seed-demo", { method: "POST", body: { db } });
-        window.toast("Seeded " + r.created + " sample keys (String, Hash, List, Set, ZSet · 10m TTL)!", { type: "success" });
+        window.toast("Seeded " + r.created + " sample keys (String, Hash, List, Set, ZSet Â· 10m TTL)!", { type: "success" });
         scanKeyspace(false);
       } catch (err) { window.toast(err.message, { type: "error" }); }
     });
@@ -938,3 +938,5 @@
     if (window.state && window.state.tab === "browser") window.loadKeys(false);
   }, 80);
 })();
+
+

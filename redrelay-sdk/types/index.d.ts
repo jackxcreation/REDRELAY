@@ -12,6 +12,7 @@ export interface RedRelayClientOptions {
   maxBufferedBytes?: number;
   consistency?: "strong" | "fast";
   retryReads?: boolean;
+  /** Batch same-tick commands into one pipeline frame. Default: true; set false to opt out. */
   autoPipeline?: boolean;
   allowInsecure?: boolean;
   pingIntervalMs?: number;
@@ -126,3 +127,5 @@ export class RedRelayEdgeClient {
   hgetall(key: string, opts?: ExecOptions): Promise<Record<string, string>>;
   publish(channel: string, message: string, opts?: ExecOptions): Promise<number>;
 }
+
+

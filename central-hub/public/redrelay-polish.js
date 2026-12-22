@@ -86,7 +86,7 @@
   function openThreatModal() {
     const old = document.getElementById("rrThreatModal");
     if (old) old.remove();
-    const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+    const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
     const isReady = threatStatus === "ready" && Boolean(threatCache);
     const isErr = threatStatus === "error";
     const level = isReady ? (threatCache.level || "NORMAL") : isErr ? "UNAVAILABLE" : "LOADING";
@@ -96,7 +96,7 @@
 
     const eventsHtml = !isReady
       ? (isErr
-        ? '<div class="alert alert-err" style="margin:0;">Security status unavailable' + (threatErrorMsg ? (": " + esc(threatErrorMsg)) : " — could not fetch /api/security/threats.") + "</div>"
+        ? '<div class="alert alert-err" style="margin:0;">Security status unavailable' + (threatErrorMsg ? (": " + esc(threatErrorMsg)) : " â€” could not fetch /api/security/threats.") + "</div>"
         : '<div class="muted text-xs" style="padding:8px 0;">Loading security status...</div>')
       : ((threatCache.recentThreats && threatCache.recentThreats.length)
         ? threatCache.recentThreats.map((t) => '<div class="rr-tok-check-row"><div><span class="badge b-red">' + esc(t.statusCode) + '</span> <strong class="mono">' + esc(t.code || t.source) + '</strong> <span class="muted text-xs mono">' + esc(t.ip || "") + '</span></div><span class="muted text-xs mono">' + esc(new Date(t.timestamp).toLocaleTimeString()) + "</span></div>").join("")
@@ -109,7 +109,7 @@
     bd.setAttribute("aria-modal", "true");
     bd.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>' + SHIELD_SVG + ' Security Status <span class="badge ' + badgeCls + '">' + esc(level === "SAFE" ? "NORMAL" : level) + '</span></h3><button type="button" class="btn btn-ghost btn-sm" id="rrThClose">✕</button></div>' +
+        '<div class="modal-head"><h3>' + SHIELD_SVG + ' Security Status <span class="badge ' + badgeCls + '">' + esc(level === "SAFE" ? "NORMAL" : level) + '</span></h3><button type="button" class="btn btn-ghost btn-sm" id="rrThClose">âœ•</button></div>' +
         '<div class="rr-threat-drawer-grid">' +
           '<div class="rr-threat-cell"><strong>' + fmtVal(m.blocked24h) + '</strong><span>401/403 Blocked (24h)</span></div>' +
           '<div class="rr-threat-cell"><strong>' + fmtVal(m.rateLimited24h) + '</strong><span>429 Rate Limited</span></div>' +
@@ -202,7 +202,7 @@
     }
     chip.style.background = AVATAR_BG[pm.avatarStyle] || AVATAR_BG.crimson;
     const em = pm.avatarEmblem;
-    chip.textContent = em === "bolt" ? "⚡" : em === "shield" ? "🛡" : em === "terminal" ? ">_" : em === "rocket" ? "🚀" : em === "globe" ? "🌐" : String(u.username || "RR").slice(0, 2).toUpperCase();
+    chip.textContent = em === "bolt" ? "âš¡" : em === "shield" ? "ðŸ›¡" : em === "terminal" ? ">_" : em === "rocket" ? "ðŸš€" : em === "globe" ? "ðŸŒ" : String(u.username || "RR").slice(0, 2).toUpperCase();
   }
   window.syncTopbarProfileBadge = applyTopbarProfileBadge;
 
@@ -235,3 +235,5 @@
     }
   }, 60000);
 })();
+
+

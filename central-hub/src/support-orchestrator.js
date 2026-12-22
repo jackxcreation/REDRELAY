@@ -28,16 +28,21 @@ const MAX_SINGLE_ATT_BYTES = Math.round(2.5 * 1024 * 1024); // 2.5 MB max single
 const MAX_TOTAL_ATT_BYTES = Math.round(3.5 * 1024 * 1024);  // 3.5 MB total per ticket (Atlas 512MB safe)
 const TICKET_TTL_DAYS = Math.max(7, Math.min(365, Number(process.env.SUPPORT_TICKET_TTL_DAYS || 60)));
 
+let _warnedNoSupportAdminAllowlist = false;
 function getAdminAllowlist() {
   const rawUsers = String(
     process.env.SUPPORT_ADMIN_USERNAMES ||
     process.env.ADMIN_USERNAMES ||
     process.env.FOUNDER_USERNAME ||
-    "jack09"
+    ""
   );
   const rawEmails = String(process.env.SUPPORT_ADMIN_EMAILS || process.env.ADMIN_EMAILS || "");
   const usernames = new Set(rawUsers.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
   const emails = new Set(rawEmails.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  if (!usernames.size && !emails.size && !_warnedNoSupportAdminAllowlist) {
+    _warnedNoSupportAdminAllowlist = true;
+    console.warn("[support] No SUPPORT_ADMIN_USERNAMES/ADMIN_USERNAMES/FOUNDER_USERNAME env set; support-admin allowlist is empty (role=admin still works).");
+  }
   return { usernames, emails };
 }
 
@@ -340,7 +345,7 @@ function attachSupportRoutes(app, deps) {
         severity: priority === "urgent" || category === "bug" ? "warn" : "info",
         title: "New " + category.toUpperCase() + " Request (" + ticketCode + ")",
         actor: doc.username,
-        message: subject + " — " + message.slice(0, 260),
+        message: subject + " â€” " + message.slice(0, 260),
         fields: {
           Ticket: ticketCode,
           Category: category.toUpperCase(),
@@ -433,7 +438,7 @@ function attachSupportRoutes(app, deps) {
     } catch (err) { safeError(res, err, "Failed to load ticket details"); }
   });
 
-  // 6. Serve Authenticated Attachment (Same-Origin 'self' — CSP-safe inline <img> & <video>)
+  // 6. Serve Authenticated Attachment (Same-Origin 'self' â€” CSP-safe inline <img> & <video>)
   app.get("/api/support/tickets/:ticketId/attachments/:attId", requireAuth, async (req, res) => {
     try {
       const id = String(req.params.ticketId || "").trim();
@@ -587,7 +592,7 @@ function attachSupportRoutes(app, deps) {
       if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
 
       const customMsg = cleanStr((req.body && req.body.message) || "", 1000) ||
-        ("Hi @" + t.username + ", regarding your RedRelay request (" + t.ticketCode + ": " + t.subject + ") — let's connect directly!");
+        ("Hi @" + t.username + ", regarding your RedRelay request (" + t.ticketCode + ": " + t.subject + ") â€” let's connect directly!");
 
       const tgRes = await sendUserTelegramAlert(t.ownerId, {
         code: "FOUNDER_DIRECT_CONTACT",
@@ -603,7 +608,7 @@ function attachSupportRoutes(app, deps) {
       if (!tgRes || !tgRes.ok) {
         return res.status(400).json({
           ok: false,
-          error: (tgRes && tgRes.error) || "User has not linked their Telegram bot in RedRelay yet — use their @handle link or reply directly in Hub."
+          error: (tgRes && tgRes.error) || "User has not linked their Telegram bot in RedRelay yet â€” use their @handle link or reply directly in Hub."
         });
       }
 
@@ -672,3 +677,5 @@ module.exports = {
   ALLOWED_CATEGORIES,
   ALLOWED_STATUSES
 };
+
+

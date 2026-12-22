@@ -268,7 +268,7 @@ function migrateConfig(cfg) {
   if (cfg.telemetry.gps === undefined) { cfg.telemetry.gps = false; dirty = true; }
   if (cfg.aofEnabled === undefined) { cfg.aofEnabled = true; dirty = true; }
   if (!cfg.maxPipelineSize) { cfg.maxPipelineSize = 100; dirty = true; }
-  if (!cfg.telemetryIntervalMs || cfg.telemetryIntervalMs < 5000) { cfg.telemetryIntervalMs = 15000; dirty = true; }
+  if (!cfg.telemetryIntervalMs || cfg.telemetryIntervalMs < 5000) { cfg.telemetryIntervalMs = 60000; dirty = true; }
   if (!cfg.thermalHardCutoffC) { cfg.thermalHardCutoffC = 46; dirty = true; }
   if (!cfg.backupIntervalMin) { cfg.backupIntervalMin = 60; dirty = true; }
   if (!cfg.backupRetentionCount) { cfg.backupRetentionCount = 10; dirty = true; }
@@ -319,7 +319,7 @@ function loadConfig() {
     redisMaxMemory: smartMaxMem, redisEvictionPolicy: "noeviction", aofEnabled: true,
     maxPipelineSize: 100, powerOverride: "auto",
     thermalEcoOn: 39, thermalEcoOff: 36, thermalThrottleOn: 43, thermalThrottleOff: 39, thermalHardCutoffC: 46,
-    telemetryIntervalMs: 15000, gpsIntervalMs: 60000,
+    telemetryIntervalMs: 60000, gpsIntervalMs: 60000,
     backupIntervalMin: 60, backupRetentionCount: 10, backupEncrypt: true,
     backupKeyId: "bk_v1", backupKey: crypto.randomBytes(32).toString("hex"),
     fencingEpoch: 1, writeFenced: false,
@@ -428,3 +428,5 @@ module.exports = {
   formatIstTimestamp, verifyProcessIdentity, isDaemonRunning,
   acquireDaemonLock, releaseDaemonLock
 };
+
+

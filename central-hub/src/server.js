@@ -3,6 +3,7 @@
 require("dotenv").config();
 const crypto = require("crypto");
 const http = require("http");
+const zlib = require("zlib");
 const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
@@ -37,7 +38,7 @@ const { publishToScope, handlePubSubInfoCommand } = require("./pubsub-broker");
 const { initPlatformGuard, stopPlatformGuard } = require("./platform-guard");
 const { attachUserStorageRoutes } = require("./user-storage");
 const { attachTelegramBotRoutes } = require("./telegram-bot-orchestrator");
-const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest } = require("./admin-vault-orchestrator");
+const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest, effectiveQuotas, effectiveQuotaLimit, IMPERSONATION_COOKIE_NAME, resolveImpersonation, setImpersonationCookie, isMutationAllowedUnderImpersonation, isSensitiveGetUnderImpersonation, impersonationStatusPayload } = require("./admin-vault-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
@@ -71,6 +72,146 @@ app.set("trust proxy", 1);
 const largeJsonBody = express.json({ limit: "6mb" });
 app.use((req, res, next) => (req.path.endsWith("/db-import") || req.path === "/api/support/tickets") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 
+// --- Phase 2B: gzip for static assets + API JSON/text (no new deps) --------
+// Buffered response wrapper with hard exclusions: SSE (text/event-stream)
+// streams pass through untouched the moment their content type is known,
+// Range requests are never intercepted, bodies <=1KB stay identity, already
+// encoded / no-transform / non-compressible types stay identity, and
+// buffering is capped (oversize responses flush raw and stream the rest).
+// When gzipping, Content-Length is dropped, Vary: Accept-Encoding is set and
+// a strong ETag is weakened (the gzipped bytes are not byte-identical).
+const GZIP_MIN_BYTES = 1024;
+const GZIP_BUFFER_CAP_BYTES = 4 * 1024 * 1024;
+const GZIP_COMPRESSIBLE_TYPES = new Set([
+  "application/json", "application/javascript", "application/x-javascript",
+  "application/xml", "image/svg+xml"
+]);
+
+function acceptsGzip(headerValue) {
+  if (!headerValue) return false;
+  return String(headerValue).split(",").some((part) => {
+    const seg = part.trim().toLowerCase().split(";");
+    if (seg[0] !== "gzip" && seg[0] !== "*") return false;
+    const q = seg.slice(1).map((s) => s.trim()).find((s) => s.startsWith("q="));
+    return !q || Number(q.slice(2)) > 0;
+  });
+}
+
+function shouldGzip(opts) {
+  const o = opts || {};
+  if (!acceptsGzip(o.acceptEncoding)) return false;
+  if (o.range) return false;
+  const method = String(o.method || "GET").toUpperCase();
+  if (method === "HEAD") return false;
+  const status = Number(o.statusCode || 200);
+  if (status < 200 || status === 204 || status === 304) return false;
+  if (o.contentEncoding) return false;
+  if (/\bno-transform\b/i.test(String(o.cacheControl || ""))) return false;
+  const type = String(o.contentType || "").split(";")[0].trim().toLowerCase();
+  if (!type || type === "text/event-stream") return false;
+  if (!type.startsWith("text/") && !GZIP_COMPRESSIBLE_TYPES.has(type)) return false;
+  return Number(o.size || 0) > GZIP_MIN_BYTES;
+}
+
+function gzipMiddleware(req, res, next) {
+  if (!acceptsGzip(req.headers["accept-encoding"]) || req.headers.range || req.method === "HEAD") return next();
+  const origWrite = res.write.bind(res);
+  const origEnd = res.end.bind(res);
+  const origWriteHead = res.writeHead.bind(res);
+  const origFlushHeaders = typeof res.flushHeaders === "function" ? res.flushHeaders.bind(res) : null;
+  let chunks = [];
+  let buffered = 0;
+  let passthrough = false;
+  let headDeferred = false;
+
+  function isEventStream() {
+    return String(res.getHeader("Content-Type") || "").toLowerCase().startsWith("text/event-stream");
+  }
+  // Node's implicit-header path calls res.writeHead() internally, which is
+  // our deferred override -- so terminal writes must flush the head through
+  // the ORIGINAL writeHead first, or the body would go out headerless.
+  function ensureHead() {
+    headDeferred = false;
+    if (!res.headersSent) origWriteHead(res.statusCode);
+  }
+  function flushRaw() {
+    ensureHead();
+    for (const c of chunks) origWrite(c);
+    chunks = []; buffered = 0;
+  }
+  function goPassthrough() {
+    if (passthrough) return;
+    passthrough = true;
+    flushRaw();
+  }
+
+  res.writeHead = function (statusCode, headers) {
+    res.statusCode = statusCode;
+    if (headers && typeof headers === "object") {
+      for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
+    }
+    if (isEventStream()) { goPassthrough(); return res; }
+    headDeferred = true;
+    return res;
+  };
+  if (origFlushHeaders) {
+    res.flushHeaders = function () { goPassthrough(); return origFlushHeaders(); };
+  }
+  res.write = function (chunk, encoding, cb) {
+    if (passthrough) return origWrite(chunk, encoding, cb);
+    if (isEventStream()) { goPassthrough(); return origWrite(chunk, encoding, cb); }
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === "string" ? encoding : "utf8");
+    chunks.push(buf); buffered += buf.length;
+    if (buffered > GZIP_BUFFER_CAP_BYTES) goPassthrough();
+    const done = typeof encoding === "function" ? encoding : cb;
+    if (typeof done === "function") process.nextTick(done);
+    return true;
+  };
+  res.end = function (chunk, encoding, cb) {
+    const done = typeof chunk === "function" ? chunk : (typeof encoding === "function" ? encoding : cb);
+    if (passthrough) return origEnd(chunk, encoding, cb);
+    if (chunk && typeof chunk !== "function") {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === "string" ? encoding : "utf8");
+      chunks.push(buf); buffered += buf.length;
+    }
+    const body = Buffer.concat(chunks);
+    chunks = []; buffered = 0;
+    const decide = shouldGzip({
+      acceptEncoding: req.headers["accept-encoding"],
+      range: req.headers.range,
+      method: req.method,
+      statusCode: res.statusCode,
+      contentType: res.getHeader("Content-Type"),
+      contentEncoding: res.getHeader("Content-Encoding"),
+      cacheControl: res.getHeader("Cache-Control"),
+      size: body.length
+    });
+    if (!decide) {
+      ensureHead();
+      return origEnd(body.length ? body : undefined, done);
+    }
+    zlib.gzip(body, { level: 6 }, (err, gz) => {
+      if (err || !gz || gz.length >= body.length) {
+        ensureHead();
+        return origEnd(body, done);
+      }
+      res.removeHeader("Content-Length");
+      res.setHeader("Content-Encoding", "gzip");
+      const vary = String(res.getHeader("Vary") || "");
+      if (!/(^|,)\s*accept-encoding\s*(,|$)/i.test(vary)) {
+        res.setHeader("Vary", vary ? vary + ", Accept-Encoding" : "Accept-Encoding");
+      }
+      const etag = res.getHeader("ETag");
+      if (etag && !String(etag).startsWith("W/")) res.setHeader("ETag", "W/" + etag);
+      ensureHead();
+      return origEnd(gz, done);
+    });
+    return res;
+  };
+  next();
+}
+app.use(gzipMiddleware);
+
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
@@ -95,6 +236,55 @@ app.use((req, res, next) => {
     return;
   }
   next();
+});
+
+// --- Phase 2B: view-only impersonation guard -------------------------------
+// Runs only when the rr_imp cookie is present on an /api/ request. The cookie
+// is honored ONLY alongside the founder's own rr_sid session (record bound to
+// founderId); expired/foreign cookies are cleared and the request proceeds as
+// the founder. While active: mutations are rejected (except stop), sensitive
+// GETs are rejected, and every vault route except stop/status stealth-404s --
+// impersonation can never be used to reach the vault. resolveSessionUser()
+// stays founder-only, so vault auth itself is never impersonated.
+app.use(async (req, res, next) => {
+  try {
+    if (!req.path.startsWith("/api/")) return next();
+    const cookies = parseCookies(req);
+    if (!cookies[IMPERSONATION_COOKIE_NAME]) return next();
+    const base = await resolveSessionUser(req).catch(() => null);
+    if (!base || !base.user) {
+      setImpersonationCookie(req, res, "", 0);
+      return next();
+    }
+    const imp = await resolveImpersonation(req, base.user).catch(() => null);
+    if (!imp || !imp.record) {
+      setImpersonationCookie(req, res, "", 0);
+      return next();
+    }
+    req.impersonation = impersonationStatusPayload(imp.record);
+    req.impersonationRecord = imp.record;
+    req.founderUser = base.user;
+    req.founderSessionId = base.sessionId;
+    req.impersonationTarget = imp.target;
+    if (req.path.startsWith("/api/_sys/v/")) {
+      const allowed = (req.method === "POST" && req.path === "/api/_sys/v/impersonate/stop")
+        || (req.method === "GET" && req.path === "/api/_sys/v/impersonate/status");
+      if (!allowed) {
+        res.setHeader("Cache-Control", "no-store, private");
+        return res.status(404).type("text/plain").send("Not Found");
+      }
+      return next();
+    }
+    if (!isMutationAllowedUnderImpersonation(req.method, req.path)) {
+      return res.status(403).json({ ok: false, code: "IMPERSONATION_READ_ONLY", error: "Read-only impersonation: changes are disabled while viewing as @" + imp.record.targetUsername + ". Stop impersonation to make changes." });
+    }
+    if ((req.method === "GET" || req.method === "HEAD") && isSensitiveGetUnderImpersonation(req.path)) {
+      return res.status(403).json({ ok: false, code: "IMPERSONATION_SENSITIVE_GET", error: "This endpoint is disabled during view-only impersonation." });
+    }
+    return next();
+  } catch {
+    return next();
+  }
 });
 
 const rateBuckets = new Map();
@@ -172,6 +362,16 @@ async function requireAuth(req, res, next) {
     const resolved = await resolveSessionUser(req);
     if (!resolved) return res.status(401).json({ ok: false, error: "Session expired. Please login." });
     if (req.method !== "GET" && req.headers["x-requested-with"] !== "RedRelayUI") return res.status(403).json({ ok: false, error: "CSRF header missing" });
+    // View-only impersonation (guard already rejected mutations/sensitive
+    // GETs): act as the target for reads, rate-limited on the founder so the
+    // target's own bucket is untouched. Session id stays the founder's.
+    if (req.impersonation && req.impersonationTarget && req.founderUser
+      && String(resolved.user._id) === String(req.founderUser._id)) {
+      if (hitRateLimit("api_impersonation:" + String(resolved.user._id), 180, 60000)) return res.status(429).json({ ok: false, error: "Too many dashboard requests. Please slow down." });
+      req.user = req.impersonationTarget;
+      req.sessionId = resolved.sessionId;
+      return next();
+    }
     if (hitRateLimit("api_user:" + String(resolved.user._id), 180, 60000)) return res.status(429).json({ ok: false, error: "Too many dashboard requests. Please slow down." });
     req.user = resolved.user; req.sessionId = resolved.sessionId;
     next();
@@ -189,6 +389,38 @@ async function isHashAlreadyTaken(hash, excludeNodeId) {
   const q = { masterPasswordHash: hash };
   if (excludeNodeId) q.nodeId = { $ne: excludeNodeId };
   return Boolean(await Node.findOne(q).lean());
+}
+
+
+// --- Phase 2A quota enforcement -------------------------------------------
+// Effective limit = per-user override (User.quotas, set in the Vault) else the
+// global platform setting. Only NEW creation is blocked; users already over a
+// lowered limit keep everything they have. Node usage excludes revoked and
+// ephemeral GitHub runner slots; token usage counts non-revoked tokens.
+async function quotaBlock(user, kind) {
+  const field = kind === "nodes" ? "maxNodes" : "maxTokens";
+  const limit = effectiveQuotaLimit(user, getPlatformSettings(), field);
+  const usage = kind === "nodes"
+    ? await Node.countDocuments({ ownerId: user._id, revoked: false, isEphemeralSlot: { $ne: true } })
+    : await ApiToken.countDocuments({ ownerId: user._id, revoked: false });
+  return usage >= limit ? { kind, limit, usage } : null;
+}
+
+function quotaExceeded(res, block) {
+  const label = block.kind === "nodes" ? "Node" : "Token";
+  return res.status(403).json({
+    ok: false,
+    code: block.kind === "nodes" ? "NODE_QUOTA_EXCEEDED" : "TOKEN_QUOTA_EXCEEDED",
+    error: label + " quota reached (" + block.usage + "/" + block.limit + "). Delete an existing " + block.kind.slice(0, -1) + " or ask the admin to raise your quota.",
+    quota: { kind: block.kind, limit: block.limit, usage: block.usage }
+  });
+}
+
+// rateLimitPerMin override is a per-token ceiling applied at creation.
+function clampTokenRateForUser(user, requested) {
+  const wanted = Math.max(10, Math.min(60000, Number(requested || 3000) || 3000));
+  const ceiling = effectiveQuotas(user, getPlatformSettings()).overrides.rateLimitPerMin;
+  return ceiling !== null ? Math.min(wanted, ceiling) : wanted;
 }
 
 // 1. LIVENESS, READINESS & HONEST HEALTH
@@ -230,11 +462,21 @@ app.get("/health", (req, res) => {
   });
 });
 
+let warnedEmptySponsorAdminAllowlist = false;
 function isSponsorAdminUser(userDoc) {
   if (!userDoc) return false;
   if (String(userDoc.role || "").toLowerCase() === "admin") return true;
-  const raw = String(process.env.SUPPORT_ADMIN_USERNAMES || process.env.ADMIN_USERNAMES || process.env.FOUNDER_USERNAME || "jack09");
+  // No hardcoded founder fallback: unset/empty env => empty allowlist.
+  let raw = "";
+  for (const name of ["SUPPORT_ADMIN_USERNAMES", "ADMIN_USERNAMES", "FOUNDER_USERNAME"]) {
+    const v = String(process.env[name] || "").trim();
+    if (v) { raw = v; break; }
+  }
   const allow = new Set(raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  if (!allow.size && !warnedEmptySponsorAdminAllowlist) {
+    warnedEmptySponsorAdminAllowlist = true;
+    console.warn("[Hub] SUPPORT_ADMIN_USERNAMES/ADMIN_USERNAMES/FOUNDER_USERNAME are unset or empty -- sponsor-admin username allowlist is EMPTY (role:admin still applies).");
+  }
   return allow.has(String(userDoc.username || "").trim().toLowerCase());
 }
 
@@ -465,17 +707,23 @@ app.get("/api/auth/me", async (req, res) => {
   try {
     const r = await resolveSessionUser(req);
     if (!r) return res.json({ ok: true, authenticated: false, user: null });
-    const pm = (r.user.profileMeta && typeof r.user.profileMeta === "object") ? r.user.profileMeta : {};
-    const pr = (r.user.preferences && typeof r.user.preferences === "object") ? r.user.preferences : {};
-    const ga = (r.user.githubAuth && typeof r.user.githubAuth === "object") ? r.user.githubAuth : {};
-    res.json({ ok: true, authenticated: true, user: { id: String(r.user._id), username: r.user.username, email: r.user.email, isAdmin: isSupportAdmin(r.user), githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
+    // During view-only impersonation the console renders as the target; the
+    // impersonation block lets the UI show the read-only banner + stop button.
+    const impersonating = Boolean(req.impersonation && req.impersonationTarget && req.founderUser
+      && String(r.user._id) === String(req.founderUser._id));
+    const effectiveUser = impersonating ? req.impersonationTarget : r.user;
+    const pm = (effectiveUser.profileMeta && typeof effectiveUser.profileMeta === "object") ? effectiveUser.profileMeta : {};
+    const pr = (effectiveUser.preferences && typeof effectiveUser.preferences === "object") ? effectiveUser.preferences : {};
+    const ga = (effectiveUser.githubAuth && typeof effectiveUser.githubAuth === "object") ? effectiveUser.githubAuth : {};
+    res.json({ ok: true, authenticated: true, impersonation: impersonating ? req.impersonation : { active: false }, user: { id: String(effectiveUser._id), username: effectiveUser.username, email: effectiveUser.email, isAdmin: impersonating ? false : isSupportAdmin(effectiveUser), githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
   } catch (err) { safeError(res, err); }
 });
 
 const RESERVED_USERNAMES = new Set([
   "admin", "administrator", "root", "system", "support", "help", "redrelay",
   "founder", "staff", "moderator", "mod", "official", "security", "billing",
-  "api", "console", "dashboard", "login", "signup", "logout", "pair", "health", "null", "undefined"
+  "api", "console", "dashboard", "login", "signup", "logout", "pair", "health", "null", "undefined",
+  "jack09"
 ]);
 const usernameCheckCache = new Map(); // username -> { available, expMs }
 
@@ -867,6 +1115,11 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
     const rawNodeSecret = "rrs_" + randomHex(28), nodeSecretHash = sha256(rawNodeSecret);
     let node = await Node.findOne({ ownerId: req.user._id, deviceId: reserved.deviceId }), generatedMasterPass = null, oldMasterHash = node ? node.masterPasswordHash : null;
 
+    if (!node || node.revoked) {
+      const block = await quotaBlock(req.user, "nodes");
+      if (block) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return quotaExceeded(res, block); }
+    }
+
     if (customRedisPass) {
       if (hitRateLimit("secret_set:" + String(req.user._id), 10, 5 * 60 * 1000)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(429).json({ ok: false, error: "Too many secret updates. Wait 5 minutes." }); }
       if (!hasSufficientEntropy(customRedisPass, 24, 8)) { await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }); return res.status(400).json({ ok: false, error: "Custom REDIS_PASSWORD must be >= 24 high-entropy chars (or leave blank to auto-generate)." }); }
@@ -1110,6 +1363,10 @@ app.post("/api/cloud/bootstrap", async (req, res) => {
       }
     } else {
       node = await Node.findOne({ ownerId: user._id, deviceId });
+      if (!node || node.revoked) {
+        const block = await quotaBlock(user, "nodes");
+        if (block) return quotaExceeded(res, block);
+      }
       if (node) {
         disconnectNode(node.nodeId, 1000, "Render container restarted");
         if (!node.nodeName || node.nodeName.startsWith("Render-")) node.nodeName = nodeName;
@@ -1435,6 +1692,7 @@ app.post("/api/nodes/:nodeId/master-password", requireAuth, loadOwnedNode, async
 
 app.post("/api/nodes/:nodeId/dbs", requireAuth, loadOwnedNode, async (req, res) => {
   try {
+    if (req.body.createToken) { const block = await quotaBlock(req.user, "tokens"); if (block) return quotaExceeded(res, block); }
     const db = Number(req.body.db); if (isNaN(db) || db < 0 || db > 31) return res.status(400).json({ ok: false, error: "DB must be 0-31" });
     const name = String(req.body.name || ("Database #" + db)).trim().slice(0, 40), desc = String(req.body.desc || "").trim().slice(0, 140), color = /^#[0-9a-fA-F]{6}$/.test(req.body.color || "") ? req.body.color : "#00e599";
     const nextMeta = Object.assign({}, req.nodeDoc.dbMeta || {}); nextMeta[String(db)] = { name, desc, color, updatedAt: new Date().toISOString() };
@@ -1456,7 +1714,7 @@ app.post("/api/nodes/:nodeId/dbs", requireAuth, loadOwnedNode, async (req, res) 
         tokenHash: hash, tokenPrefix: maskSecretHint(rawToken), uriHint: maskConnectionUri(connectionUri), defaultDb: db,
         ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name: projName, allowedDbs: [db], role,
         keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40),
-        rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000)))
+        rateLimitPerMin: clampTokenRateForUser(req.user, req.body.rateLimitPerMin)
       });
       createdRawToken = rawToken;
       recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_created", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Generated single REDRELAY_URI token for " + projName + " (DB " + db + ")" });
@@ -1555,6 +1813,7 @@ app.post("/api/nodes/:nodeId/tokens", requireAuth, loadOwnedNode, async (req, re
   try {
     const name = String(req.body.name || "").trim().replace(/[^a-zA-Z0-9 _-]/g, "").slice(0, 36);
     if (!name) return res.status(400).json({ ok: false, error: "Token name required" });
+    { const block = await quotaBlock(req.user, "tokens"); if (block) return quotaExceeded(res, block); }
     const dbsRaw = Array.isArray(req.body.dbs) ? req.body.dbs : String(req.body.dbs || "0").split(",");
     const allowedDbs = Array.from(new Set(dbsRaw.map(Number).filter((n) => !isNaN(n) && n >= 0 && n <= 31)));
     const finalDbs = allowedDbs.length ? allowedDbs : [0];
@@ -1571,7 +1830,7 @@ app.post("/api/nodes/:nodeId/tokens", requireAuth, loadOwnedNode, async (req, re
       tokenHash: hash, tokenPrefix: maskSecretHint(rawToken), uriHint, defaultDb,
       ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name, allowedDbs: finalDbs, role,
       keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40),
-      rateLimitPerMin: Math.max(10, Math.min(60000, Number(req.body.rateLimitPerMin || 3000)))
+      rateLimitPerMin: clampTokenRateForUser(req.user, req.body.rateLimitPerMin)
     });
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_created", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Created unified REDRELAY_URI token '" + name + "' for DBs [" + finalDbs.join(",") + "]" });
     res.json({
@@ -2337,6 +2596,29 @@ app.get("/audit", authenticateGateway, async (req, res) => {
   catch (err) { safeError(res, err); }
 });
 
+
+// Phase 2A: quota gate for token-creation routes owned by orchestrators
+// (create-advanced / quick-provision / quick-uri). Server-owned token routes
+// above enforce inline and never reach here.
+const ORCHESTRATOR_TOKEN_CREATE_PATHS = [
+  /^\/api\/nodes\/[^/]+\/tokens\/create-advanced$/,
+  /^\/api\/nodes\/[^/]+\/dbs\/\d+\/quick-provision$/,
+  /^\/api\/overview\/quick-uri$/
+];
+app.use(async (req, res, next) => {
+  try {
+    if (req.method !== "POST" || !ORCHESTRATOR_TOKEN_CREATE_PATHS.some((re) => re.test(req.path))) return next();
+    const resolved = await resolveSessionUser(req).catch(() => null);
+    if (!resolved || !resolved.user) return next();
+    const block = await quotaBlock(resolved.user, "tokens");
+    if (block) return quotaExceeded(res, block);
+    if (req.body && typeof req.body === "object" && req.body.rateLimitPerMin !== undefined) {
+      req.body.rateLimitPerMin = clampTokenRateForUser(resolved.user, req.body.rateLimitPerMin);
+    }
+    return next();
+  } catch (err) { return safeError(res, err, "Quota check failed"); }
+});
+
 attachGithubRoutes(app, { requireAuth, loadOwnedNode, resolveSessionUser, safeError, getBaseUrl, extractClientIp, setSessionCookie, SESSION_TTL_MS, sanitizeNextPath, hitRateLimit });
 attachRenderRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachLogsRoutes(app, { requireAuth, safeError, extractClientIp });
@@ -2507,7 +2789,20 @@ async function resolveSessionUserSafe(req) {
   }
 }
 
-app.use(express.static(PUBLIC_DIR, { index: false }));
+app.use(express.static(PUBLIC_DIR, {
+  index: false,
+  etag: true,
+  setHeaders(res, filePath) {
+    const normalized = String(filePath || "").replace(/\\/g, "/");
+    if (normalized.includes("/assets/") || normalized.endsWith("/favicon.svg")) {
+      res.setHeader("Cache-Control", "public, max-age=604800");
+    } else if (/\.html$/i.test(normalized)) {
+      res.setHeader("Cache-Control", "no-cache");
+    } else if (/\.(?:js|css)$/i.test(normalized)) {
+      res.setHeader("Cache-Control", "public, max-age=300");
+    }
+  }
+}));
 
 app.get("/login", async (req, res) => {
   const { dbReady, session } = await resolveSessionUserSafe(req);
@@ -2694,4 +2989,4 @@ async function start() {
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });
-module.exports = { app, server, start, sanitizeNextPath, sanitizeUserPreferences };
+module.exports = { app, server, start, sanitizeNextPath, sanitizeUserPreferences, shouldGzip, acceptsGzip };

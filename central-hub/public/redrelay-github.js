@@ -11,7 +11,7 @@
   let countdownTimer = null;
   let mounted = false;
 
-  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
 
   function fmtDur(sec) {
     const s = Math.max(0, Math.round(Number(sec || 0)));
@@ -82,12 +82,12 @@
           "</div>" +
           '<div class="rr-gh-actions-row">' +
             '<button type="button" class="btn btn-sm" id="rrGhLaunchModalBtn">+ Launch Custom Run</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhRotateNowBtn">↻ Blue-Green Rotate</button>' +
-            '<button type="button" class="btn btn-amber btn-sm" id="rrGhPauseBtn">⏸ Pause Auto</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhReconcileBtn">⟲ Reconcile API</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhForceAttachBtn" title="Clear stale runner pointer & attach any live GitHub runner">⚡ Reattach Runner</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhSyncYamlBtn">⇅ Sync YAML v4</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrGhRefreshAllBtn" title="Refresh All" aria-label="Refresh GitHub Panel">↻</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhRotateNowBtn">â†» Blue-Green Rotate</button>' +
+            '<button type="button" class="btn btn-amber btn-sm" id="rrGhPauseBtn">â¸ Pause Auto</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhReconcileBtn">âŸ² Reconcile API</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhForceAttachBtn" title="Clear stale runner pointer & attach any live GitHub runner">âš¡ Reattach Runner</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhSyncYamlBtn">â‡… Sync YAML v4</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrGhRefreshAllBtn" title="Refresh All" aria-label="Refresh GitHub Panel">â†»</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -109,7 +109,7 @@
           '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Remaining Budget</div><div class="rr-gh-kpi-val mono" id="rrGhKpiRem">--:--</div><div class="rr-gh-kpi-sub" id="rrGhKpiEnd">Planned End: --</div></div>' +
           '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Live Keys / Mem</div><div class="rr-gh-kpi-val" id="rrGhKpiKeys">0</div><div class="rr-gh-kpi-sub" id="rrGhKpiMem">Mem: --</div></div>' +
           '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Success / Avg Dur</div><div class="rr-gh-kpi-val" id="rrGhKpiRate">--%</div><div class="rr-gh-kpi-sub" id="rrGhKpiAvgDur">Avg: --</div></div>' +
-          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Bridge / DLQ</div><div class="rr-gh-kpi-val" id="rrGhKpiBridge">Idle</div><div class="rr-gh-kpi-sub" id="rrGhKpiDlq">Pending: 0 · DLQ: 0</div></div>' +
+          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Bridge / DLQ</div><div class="rr-gh-kpi-val" id="rrGhKpiBridge">Idle</div><div class="rr-gh-kpi-sub" id="rrGhKpiDlq">Pending: 0 Â· DLQ: 0</div></div>' +
           '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Failover Routing</div><div class="rr-gh-kpi-val" id="rrGhKpiFailover">Direct</div><div class="rr-gh-kpi-sub" id="rrGhKpiCreds">Active Keys: 0</div></div>' +
         "</div>" +
         '<div class="rr-gh-slots-grid" id="rrGhSlotsGrid"></div>' +
@@ -144,7 +144,7 @@
       '<div data-gh-pane="bridge" class="hidden">' +
         '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
-            '<div class="card-title"><span>Durable MongoDB OpLog Bridge State</span><button type="button" class="btn btn-cyan btn-xs" id="rrGhBridgeRefreshBtn">↻ Refresh Ops</button></div>' +
+            '<div class="card-title"><span>Durable MongoDB OpLog Bridge State</span><button type="button" class="btn btn-cyan btn-xs" id="rrGhBridgeRefreshBtn">â†» Refresh Ops</button></div>' +
             '<div id="rrGhBridgeStatesBox" class="muted text-sm">Loading bridge state...</div>' +
           "</div>" +
           '<div class="card">' +
@@ -164,7 +164,7 @@
       '<div data-gh-pane="repo" class="hidden">' +
         '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
-            '<div class="card-title"><span>GitHub Control Plane Diagnostics <span class="badge b-cyan" id="rrGhHealthScoreBadge">--</span></span><button type="button" class="btn btn-sm" id="rrGhRunHealthBtn">🩺 Run Health Check</button></div>' +
+            '<div class="card-title"><span>GitHub Control Plane Diagnostics <span class="badge b-cyan" id="rrGhHealthScoreBadge">--</span></span><button type="button" class="btn btn-sm" id="rrGhRunHealthBtn">ðŸ©º Run Health Check</button></div>' +
             '<div id="rrGhHealthChecksBox" class="muted text-sm">Click <strong>Run Health Check</strong> to verify token access, repo privacy, workflow YAML parity, and live API rate limits.</div>' +
           "</div>" +
           '<div class="card">' +
@@ -261,7 +261,7 @@
       modal.setAttribute("aria-modal", "true");
       modal.innerHTML =
         '<div class="modal">' +
-          '<div class="modal-head"><h3>Launch Custom GitHub Cloud Runner</h3><button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" data-modal="rrGhLaunchModal">✕</button></div>' +
+          '<div class="modal-head"><h3>Launch Custom GitHub Cloud Runner</h3><button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" data-modal="rrGhLaunchModal">âœ•</button></div>' +
           '<div class="grid grid-2" style="gap:10px;">' +
             '<div class="field"><label>Target Slot</label><select id="rrGhModSlot"><option value="">Auto Alternate</option><option value="a">Slot A (REDRELAY_CLOUD_KEY_A)</option><option value="b">Slot B (REDRELAY_CLOUD_KEY_B)</option></select></div>' +
             '<div class="field"><label>Redis Max Memory</label><select id="rrGhModMem"><option value="">Default (Auto 40%)</option><option value="512mb">512 MB</option><option value="1gb">1 GB</option><option value="2gb">2 GB</option><option value="4gb">4 GB</option></select></div>' +
@@ -273,7 +273,7 @@
           "</div>" +
           '<div class="flex justify-between gap-8 mt-14">' +
             '<button type="button" class="btn btn-ghost" data-action="close-modal" data-modal="rrGhLaunchModal">Cancel</button>' +
-            '<button type="button" class="btn" id="rrGhModSubmitBtn">Dispatch Runner Now →</button>' +
+            '<button type="button" class="btn" id="rrGhModSubmitBtn">Dispatch Runner Now â†’</button>' +
           "</div>" +
         "</div>";
       document.body.appendChild(modal);
@@ -298,7 +298,7 @@
           window.toast("Dispatched " + r.workflowRunId + " (Slot " + String(r.slotId || "a").toUpperCase() + ", " + r.runtimeMin + "m)!", { type: "success", duration: 5000 });
           await refreshAllGithubData(true);
         } catch (err) { window.toast(err.message, { type: "error" }); }
-        finally { b.disabled = false; b.textContent = "Dispatch Runner Now →"; }
+        finally { b.disabled = false; b.textContent = "Dispatch Runner Now â†’"; }
       });
     }
 
@@ -351,12 +351,12 @@
         '<div class="rr-gh-slot-body">' +
           ringSvg(pct, color, cd.text, isLive ? "left" : (isRot ? "boot" : "slot " + slot.toUpperCase())) +
           '<div class="rr-gh-slot-meta">' +
-            '<div><span>Workflow ID</span><strong>' + esc((r && r.workflowRunId) || "—") + "</strong></div>" +
-            '<div><span>GitHub Run #</span><strong>' + esc((r && r.githubRunId) ? ("#" + r.githubRunId) : "—") + "</strong></div>" +
-            '<div><span>Profile</span><strong>' + esc((r && r.profile) || "—") + "</strong></div>" +
+            '<div><span>Workflow ID</span><strong>' + esc((r && r.workflowRunId) || "â€”") + "</strong></div>" +
+            '<div><span>GitHub Run #</span><strong>' + esc((r && r.githubRunId) ? ("#" + r.githubRunId) : "â€”") + "</strong></div>" +
+            '<div><span>Profile</span><strong>' + esc((r && r.profile) || "â€”") + "</strong></div>" +
             '<div><span>Keys Count</span><strong>' + Number((r && r.lastKeysCount) || 0).toLocaleString() + "</strong></div>" +
             '<div><span>Secret Key</span><strong>REDRELAY_CLOUD_KEY_' + slot.toUpperCase() + "</strong></div>" +
-            '<div><span>Public IP</span><strong>' + esc((r && r.ip) || "—") + "</strong></div>" +
+            '<div><span>Public IP</span><strong>' + esc((r && r.ip) || "â€”") + "</strong></div>" +
           "</div>" +
         "</div>" +
       "</div>";
@@ -390,7 +390,7 @@
     tb.innerHTML = list.map((r) => {
       const isLive = ["active", "rotating", "dispatching", "dispatched", "queued", "running"].includes(r.status);
       const bCls = r.status === "active" ? "b-green" : isLive ? "b-cyan" : (r.status === "failed" || r.status === "timed_out") ? "b-red" : r.status === "cancelled" ? "b-amber" : "b-purple";
-      const proof = r.terminationConfirmed ? ('<div class="muted text-xs">✓ ' + esc(r.terminationSource || "verified") + "</div>") : "";
+      const proof = r.terminationConfirmed ? ('<div class="muted text-xs">âœ“ ' + esc(r.terminationSource || "verified") + "</div>") : "";
       return "<tr>" +
         '<td class="mono"><strong>' + esc(r.workflowRunId) + "</strong>" + (r.githubRunId ? ('<div class="muted text-xs">#' + esc(r.githubRunId) + "</div>") : "") + "</td>" +
         '<td><span class="badge ' + bCls + '">' + esc(String(r.status || "").toUpperCase()) + "</span>" + proof + "</td>" +
@@ -403,7 +403,7 @@
           '<button type="button" class="btn btn-cyan btn-xs" data-gh-inspect-wf="' + esc(r.workflowRunId) + '">Inspect</button>' +
           (isLive ? ('<button type="button" class="btn btn-danger btn-xs" data-gh-cancel-wf="' + esc(r.workflowRunId) + '">Cancel</button>')
                   : ('<button type="button" class="btn btn-ghost btn-xs" data-gh-del-wf="' + esc(r.workflowRunId) + '">Del</button>')) +
-          (r.runUrl ? ('<a href="' + esc(r.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">GH ↗</a>') : "") +
+          (r.runUrl ? ('<a href="' + esc(r.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">GH â†—</a>') : "") +
         "</div></td>" +
       "</tr>";
     }).join("");
@@ -439,7 +439,7 @@
     }
     const pauseBtn = document.getElementById("rrGhPauseBtn");
     if (pauseBtn) {
-      pauseBtn.textContent = gh.paused ? "▶ Resume Auto" : "⏸ Pause Auto";
+      pauseBtn.textContent = gh.paused ? "â–¶ Resume Auto" : "â¸ Pause Auto";
       pauseBtn.className = "btn " + (gh.paused ? "btn-success" : "btn-amber") + " btn-sm";
     }
     const rateBadge = document.getElementById("rrGhHeroRateBadge");
@@ -466,7 +466,7 @@
 
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setTxt("rrGhKpiWf", (act && act.workflowRunId) || "Standby");
-    setTxt("rrGhKpiWfSub", act ? ("Slot " + String(act.slotId || "a").toUpperCase() + (act.profile ? (" · " + act.profile) : "")) : "Launch a run anytime");
+    setTxt("rrGhKpiWfSub", act ? ("Slot " + String(act.slotId || "a").toUpperCase() + (act.profile ? (" Â· " + act.profile) : "")) : "Launch a run anytime");
     const cdown = act && act.plannedEndsAt ? fmtCountdown(act.plannedEndsAt) : { text: "--:--" };
     setTxt("rrGhKpiRem", cdown.text);
     setTxt("rrGhKpiEnd", act && act.plannedEndsAt ? ("Ends: " + new Date(act.plannedEndsAt).toLocaleTimeString()) : "Planned End: --");
@@ -475,7 +475,7 @@
     setTxt("rrGhKpiRate", Number(st.successRatePct ?? 100) + "%");
     setTxt("rrGhKpiAvgDur", "Avg: " + fmtDur(st.avgDurationSec || 0));
     setTxt("rrGhKpiBridge", (cn && cn.bridge && cn.bridge.active) ? "ACTIVE" : (gh.bridgeEnabled ? "Standby" : "Off"));
-    setTxt("rrGhKpiDlq", "Pend: " + Number(bs.pendingOps || 0) + " · DLQ: " + Number(bs.dlqCount || 0));
+    setTxt("rrGhKpiDlq", "Pend: " + Number(bs.pendingOps || 0) + " Â· DLQ: " + Number(bs.dlqCount || 0));
     const routed = (workflowsCache && workflowsCache.routedNodes) || [];
     setTxt("rrGhKpiFailover", routed.length ? (routed.length + " routed") : "Direct");
     setTxt("rrGhKpiCreds", "Active Keys: " + Number(gh.activeCredsCount || 0));
@@ -487,7 +487,7 @@
       profs.forEach((p) => {
         const opt = document.createElement("option");
         opt.value = p.id;
-        opt.textContent = p.id + " — " + p.label;
+        opt.textContent = p.id + " â€” " + p.label;
         sel.appendChild(opt);
       });
     });
@@ -586,18 +586,18 @@
       if (stBox) {
         stBox.innerHTML = (r.states && r.states.length)
           ? r.states.map((s) =>
-            '<div class="rr-gh-check-row"><div><strong>' + esc(s.logicalNodeId) + '</strong><div class="muted text-xs">policy=' + esc(s.policy) + " · seq=" + s.nextSeq + " · flushed=" + s.flushedSeq + " · served=" + s.opsServed + '</div></div><span class="badge ' + (s.status === "active" ? "b-green" : "b-cyan") + '">' + esc(String(s.status || "").toUpperCase()) + "</span></div>"
+            '<div class="rr-gh-check-row"><div><strong>' + esc(s.logicalNodeId) + '</strong><div class="muted text-xs">policy=' + esc(s.policy) + " Â· seq=" + s.nextSeq + " Â· flushed=" + s.flushedSeq + " Â· served=" + s.opsServed + '</div></div><span class="badge ' + (s.status === "active" ? "b-green" : "b-cyan") + '">' + esc(String(s.status || "").toUpperCase()) + "</span></div>"
           ).join("")
-          : '<div class="muted text-sm">No active Durable Bridge sessions — bridge activates automatically during failovers or Blue-Green rotations.</div>';
+          : '<div class="muted text-sm">No active Durable Bridge sessions â€” bridge activates automatically during failovers or Blue-Green rotations.</div>';
       }
 
       const dlqBox = document.getElementById("rrGhDlqBox");
       if (dlqBox) {
         dlqBox.innerHTML = (r.dlq && r.dlq.length)
           ? r.dlq.map((d) =>
-            '<div class="rr-gh-check-row"><div><strong class="mono">' + esc(d.opId) + '</strong><div class="muted text-xs">DB ' + d.db + " · " + esc(d.key) + " · " + esc(d.reason) + '</div></div><button type="button" class="btn btn-danger btn-xs" data-gh-dlq-del="' + esc(d._id) + '">Dismiss</button></div>'
+            '<div class="rr-gh-check-row"><div><strong class="mono">' + esc(d.opId) + '</strong><div class="muted text-xs">DB ' + d.db + " Â· " + esc(d.key) + " Â· " + esc(d.reason) + '</div></div><button type="button" class="btn btn-danger btn-xs" data-gh-dlq-del="' + esc(d._id) + '">Dismiss</button></div>'
           ).join("")
-          : '<div class="badge b-green">DLQ EMPTY — ZERO FAILED OPS</div>';
+          : '<div class="badge b-green">DLQ EMPTY â€” ZERO FAILED OPS</div>';
       }
 
       const tb = document.getElementById("rrGhBridgeOpsBody");
@@ -626,7 +626,7 @@
       }
       if (box) {
         box.innerHTML = (r.checks || []).map((c) =>
-          '<div class="rr-gh-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono" style="color:' + (c.ok ? "var(--green)" : "var(--amber)") + ';">' + esc(c.detail) + "</strong></div>"
+          '<div class="rr-gh-check-row"><span>' + (c.ok ? "âœ… " : "âš ï¸ ") + esc(c.label) + '</span><strong class="mono" style="color:' + (c.ok ? "var(--green)" : "var(--amber)") + ';">' + esc(c.detail) + "</strong></div>"
         ).join("");
         if (r.rateLimit) {
           const pct = Math.round((r.rateLimit.remaining / Math.max(1, r.rateLimit.limit)) * 100);
@@ -636,7 +636,7 @@
       if (secBox) {
         secBox.innerHTML = (r.secrets && r.secrets.length)
           ? r.secrets.map((s) =>
-            '<div class="rr-gh-secret-row"><div><strong class="mono">' + esc(s.name) + '</strong><div class="muted text-xs">Updated: ' + esc(s.updatedAt ? new Date(s.updatedAt).toLocaleString() : "—") + '</div></div><span class="badge b-green">ENCRYPTED</span></div>'
+            '<div class="rr-gh-secret-row"><div><strong class="mono">' + esc(s.name) + '</strong><div class="muted text-xs">Updated: ' + esc(s.updatedAt ? new Date(s.updatedAt).toLocaleString() : "â€”") + '</div></div><span class="badge b-green">ENCRYPTED</span></div>'
           ).join("")
           : '<div class="muted text-sm">No Actions secrets found yet. Rotate Slot A/B or launch a run.</div>';
       }
@@ -664,7 +664,7 @@
     bd.className = "drawer-backdrop";
     bd.setAttribute("role", "dialog");
     bd.setAttribute("aria-modal", "true");
-    bd.innerHTML = '<div class="drawer-panel"><div class="modal-head"><div><h3>Inspect ' + esc(wfId) + '</h3><div class="mono muted text-xs">Fetching live GitHub Actions jobs &amp; audit trail...</div></div><button type="button" class="btn btn-ghost btn-sm" id="rrGhDrwClose">✕</button></div><div id="rrGhDrwBody" class="muted text-sm">Loading...</div></div>';
+    bd.innerHTML = '<div class="drawer-panel"><div class="modal-head"><div><h3>Inspect ' + esc(wfId) + '</h3><div class="mono muted text-xs">Fetching live GitHub Actions jobs &amp; audit trail...</div></div><button type="button" class="btn btn-ghost btn-sm" id="rrGhDrwClose">âœ•</button></div><div id="rrGhDrwBody" class="muted text-sm">Loading...</div></div>';
     document.body.appendChild(bd);
     bd.addEventListener("click", (e) => { if (e.target === bd) bd.remove(); });
     bd.querySelector("#rrGhDrwClose").addEventListener("click", () => bd.remove());
@@ -693,12 +693,12 @@
         '<div class="flex gap-6 wrap mb-14">' +
           '<span class="badge b-purple">' + esc(String(run.status || "").toUpperCase()) + "</span>" +
           '<span class="badge b-cyan">Slot ' + esc(String(run.slotId || "a").toUpperCase()) + "</span>" +
-          (run.runUrl ? ('<a href="' + esc(run.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Open GitHub Actions ↗</a>') : "") +
+          (run.runUrl ? ('<a href="' + esc(run.runUrl) + '" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Open GitHub Actions â†—</a>') : "") +
         "</div>" +
         '<div class="mb-14">' +
           '<div class="spec-row"><span class="muted">Repo</span><strong class="mono">' + esc(run.repo || "--") + "</strong></div>" +
           '<div class="spec-row"><span class="muted">GitHub Run ID</span><strong class="mono">' + esc(run.githubRunId || "--") + "</strong></div>" +
-          '<div class="spec-row"><span class="muted">Profile / Reason</span><strong class="mono">' + esc((run.profile || "—") + " · " + (run.reason || "manual")) + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Profile / Reason</span><strong class="mono">' + esc((run.profile || "â€”") + " Â· " + (run.reason || "manual")) + "</strong></div>" +
           '<div class="spec-row"><span class="muted">Termination Proof</span><strong class="mono">' + (run.terminationConfirmed ? ("Verified (" + esc(run.terminationSource) + ")") : "Unconfirmed") + "</strong></div>" +
           '<div class="spec-row"><span class="muted">Runner Public IP</span><strong class="mono">' + esc(run.ip || "--") + "</strong></div>" +
         "</div>" +
@@ -826,7 +826,7 @@
     on("rrGhReconcileBtn", "click", async () => {
       try {
         const r = await window.api("/api/github/runs/reconcile-now", { method: "POST" });
-        window.toast("Reconciled " + (r.checked || 0) + " open runs (" + (r.updated || 0) + " updated)" + (r.liveRunnerAttached ? " · Live runner attached!" : "!"), { type: "success" });
+        window.toast("Reconciled " + (r.checked || 0) + " open runs (" + (r.updated || 0) + " updated)" + (r.liveRunnerAttached ? " Â· Live runner attached!" : "!"), { type: "success" });
         refreshAllGithubData(false);
         if (r.liveRunnerAttached && typeof window.loadNodes === "function") window.loadNodes();
       } catch (err) { window.toast(err.message, { type: "error" }); }
@@ -841,9 +841,9 @@
           try {
             const r = await window.api("/api/github/force-reset-runner", { method: "POST" });
             if (r.attachedRunnerId) {
-              window.toast("Attached live GitHub runner " + r.attachedRunnerId + " — ONLINE!", { type: "success" });
+              window.toast("Attached live GitHub runner " + r.attachedRunnerId + " â€” ONLINE!", { type: "success" });
             } else {
-              window.toast("Stale state cleared (no live runner connected yet — click Launch Custom Run).", { type: "info" });
+              window.toast("Stale state cleared (no live runner connected yet â€” click Launch Custom Run).", { type: "info" });
             }
             refreshAllGithubData(true);
             if (typeof window.loadNodes === "function") window.loadNodes();
@@ -1030,8 +1030,8 @@
     bd.innerHTML =
       '<div class="modal" style="max-width:540px;">' +
         '<div class="modal-head">' +
-          '<h3>Important Disclaimer — GitHub Workflow Redis</h3>' +
-          '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscClose">✕</button>' +
+          '<h3>Important Disclaimer â€” GitHub Workflow Redis</h3>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscClose">âœ•</button>' +
         '</div>' +
 
         '<div class="rr-gh-disc-warn mb-12">' +
@@ -1056,9 +1056,9 @@
         '<div id="rrGhDiscMainActions" class="flex justify-between items-center gap-8 wrap">' +
           (hasLoggedInGh
             ? '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscOtherBtn">Connect Another Account</button>' +
-              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue with @' + esc(signedUser) + ' →</button>'
+              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue with @' + esc(signedUser) + ' â†’</button>'
             : '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscCancelBtn">Cancel</button>' +
-              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue to Connect GitHub →</button>') +
+              '<button type="button" class="btn btn-sm" id="rrGhDiscContinueBtn">Continue to Connect GitHub â†’</button>') +
         '</div>' +
 
         '<div id="rrGhDiscSwitchBox" class="hidden mt-12">' +
@@ -1066,13 +1066,13 @@
             '<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">Connect a Secondary GitHub Account</div>' +
             '<div class="muted text-xs" style="line-height:1.55;">Because your browser is likely still signed into <strong>@' + esc(signedUser) + '</strong> on github.com, first sign out of your primary GitHub (or create a secondary account), then click Continue below:</div>' +
             '<div class="flex gap-8 wrap mt-10">' +
-              '<a href="https://github.com/logout" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">1. Sign Out Primary on GitHub ↗</a>' +
-              '<a href="https://github.com/signup" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Or Create Secondary Account ↗</a>' +
+              '<a href="https://github.com/logout" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">1. Sign Out Primary on GitHub â†—</a>' +
+              '<a href="https://github.com/signup" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-xs">Or Create Secondary Account â†—</a>' +
             '</div>' +
           '</div>' +
           '<div class="flex justify-between gap-8 wrap">' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscBackBtn">← Back</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhDiscSwitchGoBtn">Continue to GitHub OAuth →</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhDiscBackBtn">â† Back</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhDiscSwitchGoBtn">Continue to GitHub OAuth â†’</button>' +
           '</div>' +
         '</div>' +
       '</div>';
@@ -1125,3 +1125,5 @@
     }
   }, 80);
 })();
+
+

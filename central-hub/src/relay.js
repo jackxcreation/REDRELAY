@@ -237,8 +237,8 @@ const ALL_ARGS_ARE_KEYS = new Set(["MGET", "DEL", "UNLINK", "EXISTS", "TOUCH", "
 const ALTERNATING_KEY_VALUE_CMDS = new Set(["MSET", "MSETNX"]);
 const TWO_KEY_CMDS = new Set(["RENAME", "RENAMENX", "COPY", "SMOVE", "LMOVE", "RPOPLPUSH"]);
 const SINGLE_KEY_CMDS = new Set([
-  "GET", "GETDEL", "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "SETRANGE", "APPEND", "STRLEN",
-  "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST", "TTL", "PTTL", "TYPE",
+  "GET", "GETDEL", "GETEX", "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "SETRANGE", "SETBIT", "APPEND", "STRLEN",
+  "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST", "TTL", "PTTL", "TYPE",
   "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HEXISTS", "HLEN", "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT", "HSCAN",
   "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE", "LLEN", "LINDEX", "LSET", "LTRIM", "LREM",
   "SADD", "SREM", "SPOP", "SMEMBERS", "SISMEMBER", "SCARD", "SSCAN",
@@ -252,7 +252,9 @@ const MUTATING_CMDS = new Set([
   "DEL", "UNLINK", "RENAME", "RENAMENX", "FLUSHDB", "FLUSHALL",
   "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT",
   "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM", "LREM",
-  "SADD", "SREM", "SPOP", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK"
+  "SADD", "SREM", "SPOP", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK",
+  // v9.4 hot-cache invalidation gaps:
+  "LMOVE", "SMOVE", "RPOPLPUSH", "PEXPIREAT", "BITOP", "SETBIT", "XADD", "PFADD"
 ]);
 
 function areAllArgsPrimitives(cmdArr) {
@@ -284,6 +286,7 @@ function extractCommandKeys(cmdArr) {
   if (ALL_ARGS_ARE_KEYS.has(cu)) return cmdArr.slice(1).map(String);
   if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { const out = []; for (let i = 1; i < cmdArr.length; i += 2) out.push(String(cmdArr[i])); return out; }
   if (TWO_KEY_CMDS.has(cu)) return cmdArr.length >= 3 ? [String(cmdArr[1]), String(cmdArr[2])] : [String(cmdArr[1])];
+  if (cu === "BITOP") return cmdArr.slice(2).map(String);
   if (SINGLE_KEY_CMDS.has(cu)) return [String(cmdArr[1])];
   return [];
 }
@@ -312,7 +315,7 @@ function checkCommandRangeSafety(cmdArr) {
     return { ok: false, error: "All Redis command arguments must be plain strings or finite numbers (nested arrays/objects blocked)" };
   }
   const cu = String(cmdArr[0]).toUpperCase();
-  const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER"]);
+  const GATEWAY_BLOCKED = new Set(["EVAL","EVALSHA","EVAL_RO","EVALSHA_RO","FCALL","FCALL_RO","SCRIPT","FUNCTION","RESTORE","MIGRATE","BLPOP","BRPOP","BRPOPLPUSH","BLMOVE","BZPOPMIN","BZPOPMAX","BLMPOP","BZMPOP","SUBSCRIBE","PSUBSCRIBE","MONITOR","DEBUG","CONFIG","ACL","MODULE","SHUTDOWN","SLAVEOF","REPLICAOF","FLUSHALL","BGSAVE","BGREWRITEAOF","SAVE","KEYS","CLIENT","CLUSTER","SWAPDB","MOVE","AUTH","SELECT","MEMORY","OBJECT","COMMAND","LATENCY","RESET","BITOP","XGROUP","INFO","SLOWLOG"]);
   if (GATEWAY_BLOCKED.has(cu)) {
     return { ok: false, error: "Command '" + cu + "' is blocked on gateway for multi-tenant & stability safety" };
   }
@@ -935,13 +938,6 @@ function isBulkMessage(m) {
 // Execute command with optional consistency="fast" Hub Hot Cache (generation-safe + TTL-clamped!)
 async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) {
   const o = opts || {};
-  if (typeof relayLifecycleHooks.onBridgeCommand === "function") {
-    const hopChain = getFailoverRouteChain(nodeId, ownerId);
-    for (const hopId of hopChain) {
-      const bridged = await relayLifecycleHooks.onBridgeCommand(hopId, ownerId, messageObj);
-      if (bridged) return bridged;
-    }
-  }
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
   const cacheNodeId = resolveEffectiveNodeId(nodeId, ownerId);
@@ -952,9 +948,36 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
       else hotCache.invalidateKeys(sid, db, keys);
     }
   };
+  const invalidateMutating = () => {
+    if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd) && messageObj.cmd.length >= 1) {
+      const cu = String(messageObj.cmd[0]).toUpperCase();
+      if (MUTATING_CMDS.has(cu)) {
+        if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
+        else invalidateScope(extractCommandKeys(messageObj.cmd));
+      }
+    } else if (messageObj.type === "redis_pipeline" && Array.isArray(messageObj.commands)) {
+      for (const c of messageObj.commands) {
+        if (Array.isArray(c) && c.length && MUTATING_CMDS.has(String(c[0]).toUpperCase())) {
+          const cu = String(c[0]).toUpperCase();
+          if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
+          else invalidateScope(extractCommandKeys(c));
+        }
+      }
+    }
+  };
   let readKey = null;
   let readStartGen = null;
 
+  // v9.4 latency: serve consistency="fast" cacheable reads from the hot cache
+  // BEFORE bridge handling, so a runner-changeover bridge (incl. its storage
+  // rehydration / flushing barrier) cannot add latency to a cache hit.
+  // Safety: callers (HTTP gateway + client WS) have already authenticated the
+  // principal and enforced node ownership, allowed DBs and keyPrefix scope
+  // before calling here; the cache is keyed by effective nodeId + db + key.
+  // Only an existing, unexpired entry is served (hot-cache TTL bounds
+  // staleness); non-fast reads never take this path and still go through the
+  // bridge / node. Bridged writes invalidate below, so a completed bridged
+  // mutation does not leave a stale entry behind.
   if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd) && messageObj.cmd.length >= 2) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
     const isSingleKeyFastRead = FAST_CACHEABLE_READS.has(cu) && (cu !== "EXISTS" || messageObj.cmd.length === 2);
@@ -975,17 +998,29 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
           };
         }
       }
-    } else if (MUTATING_CMDS.has(cu)) {
-      if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
-      else invalidateScope(extractCommandKeys(messageObj.cmd));
     }
-  } else if (messageObj.type === "redis_pipeline" && Array.isArray(messageObj.commands)) {
-    for (const c of messageObj.commands) {
-      if (Array.isArray(c) && MUTATING_CMDS.has(String(c[0]).toUpperCase())) {
-        invalidateScope(extractCommandKeys(c));
+  }
+
+  if (typeof relayLifecycleHooks.onBridgeCommand === "function") {
+    const hopChain = getFailoverRouteChain(nodeId, ownerId);
+    for (const hopId of hopChain) {
+      let bridged;
+      try {
+        bridged = await relayLifecycleHooks.onBridgeCommand(hopId, ownerId, messageObj);
+      } catch (bridgeErr) {
+        // A mutating command may have partially applied in the bridge; do not
+        // keep serving the pre-write cached value afterwards.
+        invalidateMutating();
+        throw bridgeErr;
+      }
+      if (bridged) {
+        invalidateMutating();
+        return bridged;
       }
     }
   }
+
+  invalidateMutating();
 
   const out = await sendToNode(nodeId, ownerId, messageObj, o.timeoutMs, o.onReqId);
 
@@ -1721,7 +1756,7 @@ function attachWebSockets(httpServer) {
           }, { consistency, timeoutMs: Math.min(30000, Number(timeoutMs || 8000)), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
@@ -1763,7 +1798,7 @@ function attachWebSockets(httpServer) {
           }, { consistency, timeoutMs: Math.min(15000, Number(timeoutMs || 4000)), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:" + String(idempotencyKey).slice(0, 80), cmd, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), cmd, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();

@@ -7,12 +7,25 @@ function flattenRedisArgs(args) {
   const out = [];
   for (const a of args) {
     if (Array.isArray(a)) {
-      for (const item of a) out.push(String(item));
-    } else if (a !== undefined && a !== null) {
-      out.push(String(a));
+      for (const item of a) out.push(item === undefined || item === null ? "" : String(item));
+    } else {
+      // v9.4: null/undefined become "" (ioredis-ish) instead of being dropped,
+      // which would shift every following argument into the wrong position.
+      out.push(a === undefined || a === null ? "" : String(a));
     }
   }
   return out;
+}
+
+// ioredis hgetall resolves to an object; the wire result is a flat
+// [field, value, field, value, ...] array. Pass objects through unchanged.
+function hgetallToObject(result) {
+  if (!Array.isArray(result)) return result;
+  const obj = {};
+  for (let i = 0; i < result.length; i += 2) {
+    obj[String(result[i])] = i + 1 < result.length ? result[i + 1] : "";
+  }
+  return obj;
 }
 
 class RedRelayBatchBuilder {
@@ -62,14 +75,20 @@ class RedRelayBatchBuilder {
   zcard(k) { return this.call("ZCARD", k); }
 
   async exec() {
+    // v9.4: drain the queue up-front so a second exec() (or a retry after a
+    // failure) never re-sends the same commands.
+    const commands = this.commands;
+    this.commands = [];
+    if (!commands.length) return [];
     await this.adapter._ensureConnected();
     const out = this.atomic
-      ? await this.adapter.client.multi(this.commands)
-      : await this.adapter.client.pipeline(this.commands);
-    return (out.results || []).map((val) => {
+      ? await this.adapter.client.multi(commands)
+      : await this.adapter.client.pipeline(commands);
+    return (out.results || []).map((val, idx) => {
       if (val && typeof val === "object" && val.ok === false && val.error) {
         return [new Error(val.error), null];
       }
+      if (commands[idx] && commands[idx][0] === "HGETALL") return [null, hgetallToObject(val)];
       return [null, val];
     });
   }
@@ -78,6 +97,8 @@ class RedRelayBatchBuilder {
 class RedRelayIORedis extends EventEmitter {
   constructor(opts, extraOpts) {
     super();
+    // autoPipeline defaults ON inside RedRelayClient (v9.4); explicit
+    // autoPipeline:false in opts/extraOpts or the URI is passed through as-is.
     if (opts instanceof RedRelayClient) {
       this.client = opts;
     } else if (typeof opts === "string") {
@@ -149,7 +170,7 @@ class RedRelayIORedis extends EventEmitter {
   }
   hincrby(key, field, n) { return this.call("HINCRBY", key, field, n); }
   hincrbyfloat(key, field, n) { return this.call("HINCRBYFLOAT", key, field, n); }
-  hgetall(key) { return this.call("HGETALL", key); }
+  async hgetall(key) { return hgetallToObject(await this.call("HGETALL", key)); }
   hlen(key) { return this.call("HLEN", key); }
   hdel(key, ...fields) { return this.call("HDEL", key, ...fields); }
   lpush(key, ...vals) { return this.call("LPUSH", key, ...vals); }
@@ -183,4 +204,6 @@ class RedRelayIORedis extends EventEmitter {
   async quit() { this.client.close(); this.emit("close"); return "OK"; }
 }
 
-module.exports = { RedRelayIORedis, flattenRedisArgs };
+module.exports = { RedRelayIORedis, flattenRedisArgs, hgetallToObject };
+
+

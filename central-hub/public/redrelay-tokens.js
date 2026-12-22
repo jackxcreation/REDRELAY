@@ -13,7 +13,7 @@
 
   let uriBuilderState = { db: 0, app: "my_app", consistency: "strong", mode: "auto", lang: "sdk" };
 
-  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
 
   function fmtRel(iso) {
     if (!iso) return "Never";
@@ -67,14 +67,14 @@
           '<div class="flex gap-8 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrTokCreateBtn">+ Create Scoped Token</button>' +
             '<button type="button" class="btn btn-cyan btn-sm" id="rrTokCfgDbBtn">+ Configure DB</button>' +
-            '<button type="button" class="btn btn-danger btn-sm" id="rrTokPanicBtn">🚨 Panic Revoke All</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrTokRefreshBtn" title="Refresh Tokens & DBs" aria-label="Refresh">↻</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" id="rrTokPanicBtn">ðŸš¨ Panic Revoke All</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrTokRefreshBtn" title="Refresh Tokens & DBs" aria-label="Refresh">â†»</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
 
       '<div class="rr-tok-kpi-grid">' +
-        '<div class="rr-tok-kpi"><span>Active API Tokens</span><strong id="rrTokKpiAct">0</strong><small id="rrTokKpiRo">0 ReadOnly · 0 IP-Locked</small></div>' +
+        '<div class="rr-tok-kpi"><span>Active API Tokens</span><strong id="rrTokKpiAct">0</strong><small id="rrTokKpiRo">0 ReadOnly Â· 0 IP-Locked</small></div>' +
         '<div class="rr-tok-kpi"><span>Frozen / Expiring</span><strong id="rrTokKpiWarn">0 / 0</strong><small id="rrTokKpiExp">0 expired</small></div>' +
         '<div class="rr-tok-kpi"><span>Total Token Hits</span><strong id="rrTokKpiHits">0</strong><small>Gateway + WebSocket</small></div>' +
         '<div class="rr-tok-kpi"><span>Live WS Clients</span><strong id="rrTokKpiWs">0</strong><small>Connected apps</small></div>' +
@@ -105,7 +105,7 @@
           '<div class="chips" id="rrDbModeChips">' +
             '<button type="button" class="chip active" data-db-mode="configured">Active / Configured</button>' +
             '<button type="button" class="chip" data-db-mode="has_keys">Has Keys Only</button>' +
-            '<button type="button" class="chip" data-db-mode="all">All 32 DBs (0–31)</button>' +
+            '<button type="button" class="chip" data-db-mode="all">All 32 DBs (0â€“31)</button>' +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
             '<input id="rrDbSearchIn" placeholder="Search DB index or name..." style="width:210px;min-height:34px;font-size:12px;" />' +
@@ -120,7 +120,7 @@
           '<div class="card">' +
             '<div class="card-title"><span>Interactive REDRELAY_URI &amp; Multi-Language SDK Builder</span><span class="badge b-cyan">ZERO-CONFIG .ENV</span></div>' +
             '<div class="grid grid-2" style="gap:10px;">' +
-              '<div class="field"><label>Target Database (0–31)</label><select id="rrUriDbSel"></select></div>' +
+              '<div class="field"><label>Target Database (0â€“31)</label><select id="rrUriDbSel"></select></div>' +
               '<div class="field"><label>Application Tag (<code>?app=</code>)</label><input id="rrUriAppIn" value="my_app" placeholder="ecom_api" /></div>' +
               '<div class="field"><label>Consistency Mode</label><select id="rrUriConsSel"><option value="strong">strong (Authoritative Primary)</option><option value="fast">fast (Hub HotCache Read)</option></select></div>' +
               '<div class="field"><label>Transport Mode</label><select id="rrUriModeSel"><option value="auto">auto (WSS + HTTP fallback)</option><option value="ws">ws (Persistent WebSocket)</option><option value="http">http (Stateless REST)</option></select></div>' +
@@ -135,14 +135,14 @@
               '<button type="button" class="chip" data-uri-lang="ws">WebSocket</button>' +
             "</div>" +
             '<div class="code-box" id="rrUriCodeOut" style="min-height:175px;"></div>' +
-            '<button type="button" class="btn btn-sm mt-10" id="rrUriCopyCodeBtn">📋 Copy Code Snippet</button>' +
+            '<button type="button" class="btn btn-sm mt-10" id="rrUriCopyCodeBtn">ðŸ“‹ Copy Code Snippet</button>' +
           "</div>" +
           '<div class="card">' +
             '<div class="card-title"><span>Live REDRELAY_URI Verifier &amp; E2E PING Tester</span><span class="badge b-green">REAL AUTH CHECK</span></div>' +
             '<p class="muted text-xs mb-10">Paste any <code>REDRELAY_URI=...</code> or <code>redrelay://...</code> link to verify its HMAC token match, DB scope, expiry, freeze state, IP allowlist, and live Redis PING.</p>' +
             '<div class="field"><label>Paste REDRELAY_URI (never logged or saved)</label><input id="rrUriTestIn" type="password" placeholder="redrelay://jrt_xxx@redrelay.onrender.com/0?node=nd_xxx" autocomplete="off" /></div>' +
             '<div class="flex gap-8 wrap mb-12">' +
-              '<button type="button" class="btn btn-sm" id="rrUriVerifyPingBtn">⚡ Verify &amp; Live PING</button>' +
+              '<button type="button" class="btn btn-sm" id="rrUriVerifyPingBtn">âš¡ Verify &amp; Live PING</button>' +
               '<button type="button" class="btn btn-ghost btn-sm" id="rrUriVerifyOnlyBtn">Verify Policy Only</button>' +
             "</div>" +
             '<div id="rrUriVerifyOut" class="muted text-xs">Verification checklist will appear here.</div>' +
@@ -158,7 +158,7 @@
             '<div class="card-title"><span>Live Key-Prefix &amp; Role Policy Simulator</span><span class="badge b-purple">REAL ENGINE</span></div>' +
             '<div class="field"><label>Select Scoped Token to Test</label><select id="rrSimTokSel"></select></div>' +
             '<div class="field"><label>Test Redis Command</label><input id="rrSimCmdIn" class="mono" value="SET ecom:cart:42 ok EX 60" placeholder="e.g. GET admin:secret or SET ecom:item:1 hi" /></div>' +
-            '<button type="button" class="btn btn-cyan btn-sm mb-12" id="rrSimRunBtn">🛡 Simulate Gateway Check</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm mb-12" id="rrSimRunBtn">ðŸ›¡ Simulate Gateway Check</button>' +
             '<div id="rrSimOut" class="muted text-xs">Test whether a command passes or gets blocked by this token\'s keyPrefix and role rules.</div>' +
           "</div>" +
           '<div class="card">' +
@@ -207,13 +207,13 @@
     m.setAttribute("aria-modal", "true");
     m.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>' + (isEdit ? ("Edit Token Policy — " + esc(editTok.name)) : "Create Hardened Scoped API Token (jrt_)") + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrTmClose">✕</button></div>' +
+        '<div class="modal-head"><h3>' + (isEdit ? ("Edit Token Policy â€” " + esc(editTok.name)) : "Create Hardened Scoped API Token (jrt_)") + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrTmClose">âœ•</button></div>' +
         '<div class="grid grid-2" style="gap:10px;">' +
           '<div class="field"><label>Token / App Name</label><input id="rrTmName" value="' + esc(isEdit ? editTok.name : (presetObj ? presetObj.label.toLowerCase().replace(/[^a-z0-9]+/g, "_") : "")) + '" placeholder="e.g. ecom_prod" required /></div>' +
           '<div class="field"><label>Permission Role</label><select id="rrTmRole"><option value="readwrite"' + (seed.role !== "readonly" ? " selected" : "") + '>Read + Write</option><option value="readonly"' + (seed.role === "readonly" ? " selected" : "") + '>Read Only (Strict)</option></select></div>' +
         "</div>" +
         '<div class="field">' +
-          '<label>Allowed Logical Databases (Click to Toggle 0–31)</label>' +
+          '<label>Allowed Logical Databases (Click to Toggle 0â€“31)</label>' +
           '<div class="rr-db-picker-grid" id="rrTmDbGrid">' +
             Array.from({ length: 32 }, (_, i) => '<button type="button" class="rr-db-pick-btn' + (initDbs.has(i) ? " active" : "") + '" data-pick-db="' + i + '">DB ' + i + "</button>").join("") +
           "</div>" +
@@ -231,10 +231,10 @@
           '<div class="field"><label>Tags (comma-separated)</label><input id="rrTmTags" value="' + esc(Array.isArray(seed.tags) ? seed.tags.join(", ") : "") + '" placeholder="prod, ecom, api" /></div>' +
         "</div>" +
         '<div class="field"><label>Description / Purpose Note</label><input id="rrTmDesc" value="' + esc(seed.description || (presetObj ? presetObj.desc : "")) + '" placeholder="Optional note for your team" /></div>' +
-        (!isEdit ? '<div class="field"><label>Import Existing Custom Token (Optional — blank = auto-generate jrt_)</label><input id="rrTmCustom" class="mono" placeholder="Leave blank for CSPRNG jrt_ token" /></div>' : "") +
+        (!isEdit ? '<div class="field"><label>Import Existing Custom Token (Optional â€” blank = auto-generate jrt_)</label><input id="rrTmCustom" class="mono" placeholder="Leave blank for CSPRNG jrt_ token" /></div>' : "") +
         '<div class="flex justify-between gap-8 mt-12">' +
           '<button type="button" class="btn btn-ghost" id="rrTmCancel">Cancel</button>' +
-          '<button type="button" class="btn" id="rrTmSubmit">' + (isEdit ? "Save Policy Changes" : "Generate Scoped Token & REDRELAY_URI →") + "</button>" +
+          '<button type="button" class="btn" id="rrTmSubmit">' + (isEdit ? "Save Policy Changes" : "Generate Scoped Token & REDRELAY_URI â†’") + "</button>" +
         "</div>" +
       "</div>";
 
@@ -312,10 +312,10 @@
         '<div class="rr-tok-empty">' +
           '<span class="badge b-amber">ZERO SCOPED API TOKENS</span>' +
           "<h4>Create Your First Least-Privilege Scoped Token</h4>" +
-          "<p>Generate a <code>jrt_</code> token locked to specific DBs, key prefixes, rate limits &amp; optional IP allowlists — packed into a single <code>REDRELAY_URI</code> for your <code>.env</code>.</p>" +
+          "<p>Generate a <code>jrt_</code> token locked to specific DBs, key prefixes, rate limits &amp; optional IP allowlists â€” packed into a single <code>REDRELAY_URI</code> for your <code>.env</code>.</p>" +
           '<div class="flex gap-8 wrap" style="justify-content:center;">' +
             '<button type="button" class="btn btn-sm" id="rrTokEmptyCreateBtn">+ Create First Scoped Token</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" data-tok-sub="security">Explore Security Presets →</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" data-tok-sub="security">Explore Security Presets â†’</button>' +
           "</div>" +
         "</div>";
       return;
@@ -329,7 +329,7 @@
         '<div class="flex justify-between items-center gap-8 wrap">' +
           '<div class="flex items-center gap-8">' +
             '<input type="checkbox" data-tok-chk="' + esc(t.id) + '"' + (sel ? " checked" : "") + ' aria-label="Select ' + esc(t.name) + '" />' +
-            '<strong style="font-size:15px;">🔑 ' + esc(t.name) + "</strong>" +
+            '<strong style="font-size:15px;">ðŸ”‘ ' + esc(t.name) + "</strong>" +
           "</div>" +
           '<div class="flex gap-6 wrap">' +
             '<span class="badge ' + stCls + '">' + stLabel + "</span>" +
@@ -350,10 +350,10 @@
         '<div class="flex justify-between items-center wrap gap-6 mt-4">' +
           '<span class="muted text-xs mono">Last used: ' + fmtRel(t.lastUsedAt) + "</span>" +
           '<div class="flex gap-4 wrap">' +
-            '<button type="button" class="btn btn-cyan btn-xs" data-tok-edit="' + esc(t.id) + '">✎ Policy</button>' +
-            '<button type="button" class="btn btn-amber btn-xs" data-tok-freeze="' + esc(t.id) + '">' + (t.paused ? "▶ Resume" : "❄ Freeze") + "</button>" +
-            '<button type="button" class="btn btn-ghost btn-xs" data-tok-rotate="' + esc(t.id) + '">↻ Rotate</button>' +
-            '<button type="button" class="btn btn-danger btn-xs" data-tok-rev="' + esc(t.id) + '">✕ Revoke</button>' +
+            '<button type="button" class="btn btn-cyan btn-xs" data-tok-edit="' + esc(t.id) + '">âœŽ Policy</button>' +
+            '<button type="button" class="btn btn-amber btn-xs" data-tok-freeze="' + esc(t.id) + '">' + (t.paused ? "â–¶ Resume" : "â„ Freeze") + "</button>" +
+            '<button type="button" class="btn btn-ghost btn-xs" data-tok-rotate="' + esc(t.id) + '">â†» Rotate</button>' +
+            '<button type="button" class="btn btn-danger btn-xs" data-tok-rev="' + esc(t.id) + '">âœ• Revoke</button>' +
           "</div>" +
         "</div>" +
       "</div>";
@@ -382,7 +382,7 @@
         "</div>" +
         '<div style="font-size:15.5px;font-weight:800;">' + esc(d.name) + "</div>" +
         '<div class="muted text-xs">' + esc(d.desc || "Isolated Redis logical database") + "</div>" +
-        '<div class="mono text-xs muted">Expiring: <strong>' + d.expires + "</strong> · Scoped Tokens: <strong>" + d.tokenCount + "</strong></div>" +
+        '<div class="mono text-xs muted">Expiring: <strong>' + d.expires + "</strong> Â· Scoped Tokens: <strong>" + d.tokenCount + "</strong></div>" +
         (d.tokens && d.tokens.length
           ? ('<div class="flex gap-4 wrap">' + d.tokens.map((t) => '<span class="badge b-purple">' + esc(t.name) + " (" + esc(t.role === "readonly" ? "RO" : "RW") + ")</span>").join("") + "</div>")
           : "") +
@@ -433,7 +433,7 @@
     setTxt("rrTokMasterHintBadge", "MASTER: " + (overviewCache.masterPasswordHint || "Not set"));
 
     setTxt("rrTokKpiAct", String(st.activeTokens || 0));
-    setTxt("rrTokKpiRo", (st.readOnlyTokens || 0) + " RO · " + (st.ipLockedTokens || 0) + " IP-Lock");
+    setTxt("rrTokKpiRo", (st.readOnlyTokens || 0) + " RO Â· " + (st.ipLockedTokens || 0) + " IP-Lock");
     setTxt("rrTokKpiWarn", (st.pausedTokens || 0) + " / " + (st.expiringSoonTokens || 0));
     setTxt("rrTokKpiExp", (st.expiredTokens || 0) + " expired");
     setTxt("rrTokKpiHits", Number(st.totalHits || 0).toLocaleString());
@@ -447,14 +447,14 @@
 
     const uriDbSel = document.getElementById("rrUriDbSel");
     if (uriDbSel) {
-      uriDbSel.innerHTML = (overviewCache.dbs || []).map((d) => '<option value="' + d.db + '">DB ' + d.db + " — " + esc(d.name) + "</option>").join("");
+      uriDbSel.innerHTML = (overviewCache.dbs || []).map((d) => '<option value="' + d.db + '">DB ' + d.db + " â€” " + esc(d.name) + "</option>").join("");
       uriDbSel.value = String(uriBuilderState.db);
     }
     const simSel = document.getElementById("rrSimTokSel");
     if (simSel) {
       const toks = overviewCache.tokens || [];
       simSel.innerHTML = toks.length
-        ? toks.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name) + " (" + t.role + (t.keyPrefix ? (" · " + t.keyPrefix) : "") + ")</option>").join("")
+        ? toks.map((t) => '<option value="' + esc(t.id) + '">' + esc(t.name) + " (" + t.role + (t.keyPrefix ? (" Â· " + t.keyPrefix) : "") + ")</option>").join("")
         : '<option value="">No tokens yet (create one first)</option>';
     }
 
@@ -468,7 +468,7 @@
     const hygBox = document.getElementById("rrHygChecksBox");
     if (hygBox) {
       hygBox.innerHTML = (hyg.checks || []).map((c) =>
-        '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
+        '<div class="rr-tok-check-row"><span>' + (c.ok ? "âœ… " : "âš ï¸ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
       ).join("");
     }
 
@@ -685,8 +685,8 @@
       try {
         const r = await window.api("/api/nodes/" + encodeURIComponent(nid) + "/tokens/verify-uri", { method: "POST", body: { uri, livePing } });
         out.innerHTML =
-          '<div class="mb-8"><span class="badge ' + (r.valid ? "b-green" : "b-red") + '">' + (r.valid ? "✓ URI VERIFIED & READY" : "✕ POLICY CHECK FAILED") + "</span></div>" +
-          (r.checks || []).map((c) => '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "❌ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>").join("");
+          '<div class="mb-8"><span class="badge ' + (r.valid ? "b-green" : "b-red") + '">' + (r.valid ? "âœ“ URI VERIFIED & READY" : "âœ• POLICY CHECK FAILED") + "</span></div>" +
+          (r.checks || []).map((c) => '<div class="rr-tok-check-row"><span>' + (c.ok ? "âœ… " : "âŒ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>").join("");
       } catch (err) {
         out.innerHTML = '<div class="alert alert-err">' + esc(err.message) + "</div>";
       }
@@ -702,7 +702,7 @@
       if (!nid || !command) return;
       try {
         const r = await window.api("/api/nodes/" + encodeURIComponent(nid) + "/tokens/test-prefix", { method: "POST", body: { tokenId, command } });
-        out.innerHTML = '<div class="alert ' + (r.allowed ? "alert-ok" : "alert-err") + '"><strong>' + (r.allowed ? "✅ ALLOWED" : "⛔ BLOCKED") + "</strong><br/>" + esc(r.reason) + "</div>";
+        out.innerHTML = '<div class="alert ' + (r.allowed ? "alert-ok" : "alert-err") + '"><strong>' + (r.allowed ? "âœ… ALLOWED" : "â›” BLOCKED") + "</strong><br/>" + esc(r.reason) + "</div>";
       } catch (err) {
         out.innerHTML = '<div class="alert alert-err">' + esc(err.message) + "</div>";
       }
@@ -727,3 +727,5 @@
     }
   }, 80);
 })();
+
+

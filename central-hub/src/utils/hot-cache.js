@@ -2,6 +2,17 @@
 
 // Bounded per-node & global LRU read cache for opt-in consistency="fast" (<5ms Hub reads).
 // Prevents stale late GETs from overwriting newer writes using per-key monotonic write versions.
+
+// Clone array/object values so caller mutation (on the way in or out) can
+// never corrupt the cached entry. Primitives are returned as-is.
+function cloneCacheValue(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (typeof structuredClone === "function") {
+    try { return structuredClone(value); } catch { /* fall through to JSON */ }
+  }
+  try { return JSON.parse(JSON.stringify(value)); } catch { return value; }
+}
+
 class HubHotCache {
   constructor(opts) {
     const o = opts || {};
@@ -48,6 +59,7 @@ class HubHotCache {
         const oldestKey = m.keys().next().value;
         const oldestVal = m.get(oldestKey);
         m.delete(oldestKey);
+        if (oldestVal && oldestVal.baseKey) this._untrackBaseIndex(nid, oldestVal.db, oldestVal.baseKey, oldestKey);
         this.totalBytes = Math.max(0, this.totalBytes - ((oldestVal && oldestVal.bytes) || 0));
         this.stats.evictions++;
         evicted = true;
@@ -66,6 +78,7 @@ class HubHotCache {
     if (!entry) { this.stats.misses++; return { hit: false }; }
     if (Date.now() > entry.expiresAt) {
       m.delete(k);
+      if (entry.baseKey) this._untrackBaseIndex(nodeId, entry.db, entry.baseKey, k);
       this.totalBytes = Math.max(0, this.totalBytes - (entry.bytes || 0));
       this.stats.misses++;
       return { hit: false };
@@ -73,7 +86,7 @@ class HubHotCache {
     m.delete(k);
     m.set(k, entry);
     this.stats.hits++;
-    return { hit: true, value: entry.value, version: entry.version };
+    return { hit: true, value: cloneCacheValue(entry.value), version: entry.version };
   }
 
   _baseKeyFromCacheKey(key) {
@@ -123,9 +136,12 @@ class HubHotCache {
     }
 
     this._evictGlobalIfNeeded(sz);
+    // Global eviction may have emptied+unregistered this node's map; re-register
+    // it or the entry below would be written into an orphaned map and lost.
+    if (this.nodes.get(nodeId) !== m) this.nodes.set(nodeId, m);
     const effectiveTtl = Math.max(250, Math.min(this.defaultTtlMs, Number(ttlMs || this.defaultTtlMs)));
     const version = (prev ? prev.version : 0) + 1;
-    m.set(k, { value, version, bytes: sz, db, baseKey, expiresAt: Date.now() + effectiveTtl });
+    m.set(k, { value: cloneCacheValue(value), version, bytes: sz, db, baseKey, expiresAt: Date.now() + effectiveTtl });
     this._trackBaseIndex(nodeId, db, baseKey, k);
     this.totalBytes += sz;
     return true;
@@ -158,26 +174,65 @@ class HubHotCache {
 
   invalidateDb(nodeId, db) {
     const m = this.nodes.get(nodeId);
-    if (!m) return;
+    if (!m) {
+      const indexPfx = nodeId + ":" + db + ":";
+      for (const ik of Array.from(this.baseKeyIndex.keys())) {
+        if (ik.startsWith(indexPfx)) this.baseKeyIndex.delete(ik);
+      }
+      return;
+    }
     const pfx = db + ":";
+    const bumpedBaseKeys = new Set();
     for (const [k, entry] of Array.from(m.entries())) {
       if (k.startsWith(pfx)) {
-        const rawKey = k.slice(pfx.length);
-        this.bumpGeneration(nodeId, db, rawKey);
+        // Bump the BASE key generation (strip any \u001f derived suffix) so a
+        // late read that started before invalidation cannot repopulate a
+        // derived entry (set() checks the base-key generation).
+        const baseKey = entry.baseKey || this._baseKeyFromCacheKey(k.slice(pfx.length));
+        if (!bumpedBaseKeys.has(baseKey)) {
+          bumpedBaseKeys.add(baseKey);
+          this.bumpGeneration(nodeId, db, baseKey);
+        }
         m.delete(k);
         this.totalBytes = Math.max(0, this.totalBytes - (entry.bytes || 0));
         this.stats.invalidations++;
       }
     }
+    // Drop baseKeyIndex entries for this node+db so the index cannot leak or
+    // point at deleted cache keys.
+    const indexPfx = nodeId + ":" + db + ":";
+    for (const ik of Array.from(this.baseKeyIndex.keys())) {
+      if (ik.startsWith(indexPfx)) this.baseKeyIndex.delete(ik);
+    }
   }
 
   invalidateNode(nodeId) {
     const m = this.nodes.get(nodeId);
-    if (!m) return;
+    if (!m) {
+      const indexPfx = nodeId + ":";
+      for (const ik of Array.from(this.baseKeyIndex.keys())) {
+        if (ik.startsWith(indexPfx)) this.baseKeyIndex.delete(ik);
+      }
+      return;
+    }
+    const bumped = new Set();
     for (const entry of m.values()) {
       this.totalBytes = Math.max(0, this.totalBytes - (entry.bytes || 0));
+      // Bump every cached base key's generation so in-flight reads started
+      // before invalidation cannot repopulate stale values afterwards.
+      if (entry.baseKey) {
+        const gk = entry.db + ":" + entry.baseKey;
+        if (!bumped.has(gk)) {
+          bumped.add(gk);
+          this.bumpGeneration(nodeId, entry.db, entry.baseKey);
+        }
+      }
     }
     this.nodes.delete(nodeId);
+    const indexPfx = nodeId + ":";
+    for (const ik of Array.from(this.baseKeyIndex.keys())) {
+      if (ik.startsWith(indexPfx)) this.baseKeyIndex.delete(ik);
+    }
     this.stats.invalidations++;
   }
 

@@ -15,7 +15,7 @@
   let adminFilterCat = "";
   let adminSearchQ = "";
 
-  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? ""));
+  const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
   const fmtBytes = (b) => (typeof window.fmtBytes === "function" ? window.fmtBytes(b) : String(b || 0) + " B");
   const MSG_IC = '<svg class="rr-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 
@@ -94,7 +94,7 @@
         continue;
       }
       if (isVid && f.size > 2.5 * 1024 * 1024) {
-        window.toast(f.name + " is over 2.5 MB — paste a Drive/Loom/YouTube link in the Video Link box instead.", { type: "warning" });
+        window.toast(f.name + " is over 2.5 MB â€” paste a Drive/Loom/YouTube link in the Video Link box instead.", { type: "warning" });
         continue;
       }
       try {
@@ -123,7 +123,7 @@
     box.innerHTML = pendingFiles.map((f, idx) =>
       '<span class="rr-sup-file-chip">' +
         '<span>' + esc(f.filename) + " (" + fmtBytes(f.sizeBytes) + ")</span>" +
-        '<button type="button" data-sup-rmfile="' + idx + '" aria-label="Remove file">✕</button>' +
+        '<button type="button" data-sup-rmfile="' + idx + '" aria-label="Remove file">âœ•</button>' +
       "</span>"
     ).join("");
   }
@@ -191,7 +191,7 @@
         "</div>" +
         '<div class="flex gap-6 wrap">' +
           '<button type="button" class="btn btn-cyan btn-sm" id="rrSupQuickNewBtn">+ New Request</button>' +
-          '<button type="button" class="btn btn-ghost btn-sm" id="rrSupRefreshBtn">↻ Refresh</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" id="rrSupRefreshBtn">â†» Refresh</button>' +
         "</div>" +
       "</div>" +
 
@@ -224,10 +224,10 @@
         "</div>" +
 
         '<div class="field">' +
-          '<label>Screenshots, Short Videos (max 2.5 MB each) or Log Files (Optional — Drag &amp; Drop)</label>' +
+          '<label>Screenshots, Short Videos (max 2.5 MB each) or Log Files (Optional â€” Drag &amp; Drop)</label>' +
           '<div class="rr-sup-dropzone" id="rrSupDropzone">' +
             '<div style="font-size:13px;font-weight:700;color:var(--text);">Click or Drop Screenshots, Videos (MP4/WebM), or Logs here</div>' +
-            '<div class="muted text-xs mt-4">Up to 3 files · Images auto-compress cleanly · For long videos paste a Drive/Loom link above</div>' +
+            '<div class="muted text-xs mt-4">Up to 3 files Â· Images auto-compress cleanly Â· For long videos paste a Drive/Loom link above</div>' +
             '<input type="file" id="rrSupFileIn" class="hidden" multiple accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,text/plain,application/json,.log,.txt,.json" />' +
           "</div>" +
           '<div class="rr-sup-file-chips" id="rrSupFileChips"></div>' +
@@ -293,10 +293,10 @@
           '<div class="flex items-center gap-6"><span class="mono text-xs" style="color:var(--cyan);font-weight:700;">' + esc(t.ticketCode) + '</span><span class="badge ' + cm.badge + '">' + esc(cm.label) + "</span></div>" +
           '<span class="badge ' + (STATUS_BADGE[t.status] || "b-cyan") + '">' + esc(String(t.status || "open").toUpperCase()) + "</span>" +
         "</div>" +
-        '<div class="rr-sup-row-subj">' + (unread ? "● " : "") + esc(t.subject) + "</div>" +
-        '<div class="rr-sup-row-prev">' + (isAdminView ? ("@" + esc(t.username) + " · ") : "") + esc(t.preview) + "</div>" +
+        '<div class="rr-sup-row-subj">' + (unread ? "â— " : "") + esc(t.subject) + "</div>" +
+        '<div class="rr-sup-row-prev">' + (isAdminView ? ("@" + esc(t.username) + " Â· ") : "") + esc(t.preview) + "</div>" +
         '<div class="flex justify-between items-center mt-4 mono text-xs muted">' +
-          '<span>' + (t.attachmentCount ? (t.attachmentCount + " file(s)") : "No files") + " · " + t.messageCount + " repl" + (t.messageCount === 1 ? "y" : "ies") + "</span>" +
+          '<span>' + (t.attachmentCount ? (t.attachmentCount + " file(s)") : "No files") + " Â· " + t.messageCount + " repl" + (t.messageCount === 1 ? "y" : "ies") + "</span>" +
           '<span>' + esc(new Date(t.lastActivityAt).toLocaleDateString()) + "</span>" +
         "</div>" +
       "</button>";
@@ -323,11 +323,11 @@
       adminContactHtml =
         '<div class="rr-sup-contact-bar">' +
           '<div>' +
-            '<div style="font-size:12.5px;font-weight:800;">User: @' + esc(t.username) + (emailAddr ? (" · " + esc(emailAddr)) : "") + "</div>" +
+            '<div style="font-size:12.5px;font-weight:800;">User: @' + esc(t.username) + (emailAddr ? (" Â· " + esc(emailAddr)) : "") + "</div>" +
             '<div class="mono muted text-xs mt-2">Pref: ' + esc(String((t.contactHandle && t.contactHandle.preferredChannel) || "hub").toUpperCase()) +
-              (tgHandle ? (" · TG: @" + esc(tgHandle)) : "") +
-              (uc.telegramBotConnected ? " · Bot Linked" : " · Bot Not Linked") +
-              (t.contactHandle && t.contactHandle.meetingSlot ? (" · Slot: " + esc(t.contactHandle.meetingSlot)) : "") +
+              (tgHandle ? (" Â· TG: @" + esc(tgHandle)) : "") +
+              (uc.telegramBotConnected ? " Â· Bot Linked" : " Â· Bot Not Linked") +
+              (t.contactHandle && t.contactHandle.meetingSlot ? (" Â· Slot: " + esc(t.contactHandle.meetingSlot)) : "") +
             "</div>" +
           "</div>" +
           '<div class="flex gap-6 wrap">' +
@@ -355,7 +355,7 @@
       : "";
 
     const ctxHtml = (t.context && (t.context.activeNodeId || t.context.tab))
-      ? ('<div class="muted mono text-xs mb-10">Context: Node ' + esc(t.context.activeNodeId || "none") + " · Tab " + esc(t.context.tab || "unknown") + "</div>")
+      ? ('<div class="muted mono text-xs mb-10">Context: Node ' + esc(t.context.activeNodeId || "none") + " Â· Tab " + esc(t.context.tab || "unknown") + "</div>")
       : "";
 
     const threadHtml = (t.messages && t.messages.length)
@@ -688,7 +688,7 @@
       }
     } else if (type === "support_new" && summaryData.isAdmin) {
       if (typeof window.toast === "function") {
-        window.toast("@" + (data.username || "user") + " — " + (data.subject || "New request"), {
+        window.toast("@" + (data.username || "user") + " â€” " + (data.subject || "New request"), {
           type: "warning",
           title: "New Contact Request (" + (data.ticketCode || "") + ")",
           duration: 6500,
@@ -707,3 +707,5 @@
     if (!document.hidden && window.state && window.state.user) refreshSummary();
   }, 60000);
 })();
+
+

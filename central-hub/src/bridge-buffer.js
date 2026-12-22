@@ -14,7 +14,27 @@ const MAX_BRIDGE_QUEUE_AGE_MS = Number(process.env.MAX_BRIDGE_QUEUE_AGE_MS || 15
 const MAX_REPLAY_ATTEMPTS = 3;
 const BRIDGE_MARKER_TTL_SEC = Number(process.env.BRIDGE_MARKER_TTL_SEC || 7 * 86400);
 const BRIDGE_CONN_IDLE_MS = 10 * 60 * 1000;
-const NON_IDEMPOTENT_BRIDGE_CMDS = new Set(["INCR", "INCRBY", "DECR", "DECRBY"]);
+// Commands whose blind re-replay after the dedup marker expires could apply
+// the mutation twice (or lose/duplicate data). Anything not listed here is
+// assumed replay-safe (absolute writes like SET/HSET, deletes, expiry sets).
+const NON_IDEMPOTENT_BRIDGE_CMDS = new Set([
+  "INCR", "INCRBY", "DECR", "DECRBY", "INCRBYFLOAT",
+  "LPUSH", "RPUSH", "LPOP", "RPOP", "LINSERT", "LMOVE", "RPOPLPUSH",
+  "APPEND", "SETRANGE", "SETBIT", "BITOP",
+  "HINCRBY", "HINCRBYFLOAT", "ZINCRBY",
+  "SETNX", "GETDEL", "GETEX",
+  "SMOVE", "SPOP", "XADD", "PFADD"
+]);
+// Readonly bridge tokens may run ONLY these known read commands (every one
+// has a handler in executeBridgeSingleCmd). Unknown commands and every
+// write command are blocked by default -- fail closed, never a denylist.
+const READONLY_BRIDGE_CMDS = new Set([
+  "PING", "ECHO",
+  "GET", "MGET", "EXISTS", "TTL", "PTTL", "TYPE",
+  "HGET", "HGETALL", "HLEN",
+  "LRANGE", "LLEN", "LINDEX",
+  "SMEMBERS", "SISMEMBER", "SCARD"
+]);
 
 const BridgeKvSchema = new mongoose.Schema({
   ownerId: { type: String, required: true, index: true },
@@ -635,8 +655,7 @@ function assertKeyType(existing, expectedType) {
 async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
   const cu = String(cmdArr[0] || "").toUpperCase();
   const isReadOnly = role === "readonly";
-  const writeCmds = new Set(["SET", "SETEX", "PSETEX", "SETNX", "MSET", "DEL", "UNLINK", "INCR", "INCRBY", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "PERSIST", "HSET", "HMSET", "HDEL"]);
-  if (isReadOnly && writeCmds.has(cu)) {
+  if (isReadOnly && !READONLY_BRIDGE_CMDS.has(cu)) {
     throw Object.assign(new Error("Command '" + cu + "' blocked for readonly token"), { statusCode: 403 });
   }
   const keyArgs = [];
@@ -1281,6 +1300,32 @@ async function _flushBridgeLocked(ctx, logicalNodeId, targetNodeId, ownerId, o) 
   }
 }
 
+// Phase 2A: enumerate in-memory bridges for the Vault bridge board.
+// Safe fields only (no URIs/secrets/journal contents); capped, no DB queries.
+function listBridgeStatuses(limit) {
+  const cap = Math.max(1, Math.min(100, Math.floor(Number(limit) || 100)));
+  const out = [];
+  for (const [logicalNodeId, b] of activeBridges.entries()) {
+    if (!b) continue;
+    out.push({
+      logicalNodeId: String(logicalNodeId),
+      ownerId: b.ownerId ? String(b.ownerId) : null,
+      status: b.status || "active",
+      mode: b.mode || "memory_only",
+      durable: Boolean(b.durable),
+      degraded: Boolean(b.storageDegraded),
+      pendingCount: b.memJournal ? b.memJournal.length : Number(b.pendingCount || 0),
+      pendingBytes: Number(b.pendingBytes || 0),
+      dlqCount: Number(b.dlqCount || 0),
+      opsServed: Number(b.opsServed || 0),
+      startedAt: b.startedAt || null,
+      reason: b.reason || null
+    });
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
 function deactivateBridge(logicalNodeId) {
   const ctx = activeBridges.get(logicalNodeId);
   if (ctx && ctx.flushingBarrier) ctx.flushingBarrier.resolve();
@@ -1300,9 +1345,12 @@ module.exports = {
   assertDbUpdateMatched,
   hasDegradedBridges,
   getBridgeStatus,
+  listBridgeStatuses,
   activateBridge,
   rehydrateBridgesOnStartup,
   handleBridgeCommand,
   flushBridgeToTargetNode,
-  deactivateBridge
+  deactivateBridge,
+  NON_IDEMPOTENT_BRIDGE_CMDS,
+  READONLY_BRIDGE_CMDS
 };

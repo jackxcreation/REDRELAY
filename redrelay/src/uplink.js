@@ -153,7 +153,7 @@ class HubUplink {
       try { this.ws.ping(); } catch {}
     }, 8000);
 
-    const interval = Math.max(5000, Number(this.cfg.telemetryIntervalMs || 15000));
+    const interval = Math.max(5000, Number(this.cfg.telemetryIntervalMs || 60000));
     this.telemetryTimer = setInterval(() => { this.pushTelemetry(false).catch(() => {}); }, interval);
   }
 
@@ -310,7 +310,7 @@ class HubUplink {
       thermalThrottleOn: Number(c.thermalThrottleOn || 43),
       thermalThrottleOff: Number(c.thermalThrottleOff || 39),
       thermalHardCutoffC: Number(c.thermalHardCutoffC || 46),
-      telemetryIntervalMs: Number(c.telemetryIntervalMs || 15000),
+      telemetryIntervalMs: Number(c.telemetryIntervalMs || 60000),
       gpsIntervalMs: Number(c.gpsIntervalMs || 60000),
       backupIntervalMin: Number(c.backupIntervalMin || 60),
       backupRetentionCount: Number(c.backupRetentionCount || 10),
@@ -422,7 +422,7 @@ class HubUplink {
     if (p.telemetryIntervalMs !== undefined) {
       const n = Math.round(Number(p.telemetryIntervalMs));
       if (!Number.isFinite(n) || n < 5000 || n > 300000) throw Object.assign(new Error("telemetryIntervalMs must be 5000..300000ms"), { statusCode: 400 });
-      if (n !== Number(this.cfg.telemetryIntervalMs || 15000)) loopDirty = true;
+      if (n !== Number(this.cfg.telemetryIntervalMs || 60000)) loopDirty = true;
       this.cfg.telemetryIntervalMs = n;
       appliedFields.push("telemetryIntervalMs");
     }

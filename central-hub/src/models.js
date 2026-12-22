@@ -79,7 +79,10 @@ const UserSchema = new Schema({
   },
   profileMeta: { type: Schema.Types.Mixed, default: () => ({}) },
   integrations: { type: Schema.Types.Mixed, default: () => ({}) },
-  preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) }
+  preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) },
+  // Per-user quota overrides set from the Founder Vault (Phase 2A). Absent key = global default.
+  // Shape: { maxNodes?: int, maxTokens?: int, rateLimitPerMin?: int } (validated on write).
+  quotas: { type: Schema.Types.Mixed, default: () => ({}) }
 }, { timestamps: true });
 UserSchema.index({ "githubAuth.githubId": 1 }, { sparse: true });
 UserSchema.index({ "githubIntegration.accountId": 1 }, { sparse: true });
@@ -589,3 +592,5 @@ module.exports = {
   PlatformSetting: mongoose.model("PlatformSetting", PlatformSettingSchema),
   AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema)
 };
+
+

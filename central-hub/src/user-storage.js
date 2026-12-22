@@ -30,7 +30,7 @@ function isFounderOrAdminUser(userDoc) {
   const av = getAdminVaultMod();
   if (av && typeof av.isSuperAdminUser === "function") return av.isSuperAdminUser(userDoc);
   if (String(userDoc.role || "").toLowerCase() === "admin") return true;
-  const raw = String(process.env.SUPER_ADMIN_USERNAMES || process.env.SUPPORT_ADMIN_USERNAMES || process.env.ADMIN_USERNAMES || process.env.FOUNDER_USERNAME || "jack09");
+  const raw = String(process.env.SUPER_ADMIN_USERNAMES || process.env.SUPPORT_ADMIN_USERNAMES || process.env.ADMIN_USERNAMES || process.env.FOUNDER_USERNAME || "");
   return raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean).includes(String(userDoc.username || "").trim().toLowerCase());
 }
 
@@ -249,3 +249,5 @@ module.exports = {
   closeByoConnection,
   attachUserStorageRoutes
 };
+
+

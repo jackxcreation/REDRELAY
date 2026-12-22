@@ -25,8 +25,22 @@ test("v8.0 Stealth Super Admin Vault: assets isolated outside public/, strict CS
     assert.equal(/on(click|change|input)=/i.test(code), false, name + " must not inject inline event handlers");
     assert.equal(/localStorage\.setItem\([^)]*(?:password|secret|token|cookie|nonce)/i.test(code), false, name + " must not store secrets in localStorage");
   }
-  assert.equal(isSuperAdminUser({ username: "jack09", role: "user", suspended: false }), true);
-  assert.equal(isSuperAdminUser({ username: "jack09", role: "admin", suspended: true }), false, "Suspended admin must be denied");
-  assert.equal(isSuperAdminUser({ username: "random_user", role: "user", suspended: false }), false);
+  // Founder allowlist must come from env explicitly -- no hardcoded fallback.
+  const prevSuperAdmins = process.env.SUPER_ADMIN_USERNAMES;
+  const prevFounder = process.env.FOUNDER_USERNAME;
+  delete process.env.SUPER_ADMIN_USERNAMES;
+  delete process.env.FOUNDER_USERNAME;
+  try {
+    assert.equal(isSuperAdminUser({ username: "jack09", role: "user", suspended: false }), false, "No env allowlist => no founder fallback");
+    process.env.SUPER_ADMIN_USERNAMES = "jack09";
+    assert.equal(isSuperAdminUser({ username: "jack09", role: "user", suspended: false }), true);
+    assert.equal(isSuperAdminUser({ username: "jack09", role: "admin", suspended: true }), false, "Suspended admin must be denied");
+    assert.equal(isSuperAdminUser({ username: "random_user", role: "user", suspended: false }), false);
+  } finally {
+    if (prevSuperAdmins === undefined) delete process.env.SUPER_ADMIN_USERNAMES; else process.env.SUPER_ADMIN_USERNAMES = prevSuperAdmins;
+    if (prevFounder === undefined) delete process.env.FOUNDER_USERNAME; else process.env.FOUNDER_USERNAME = prevFounder;
+  }
   assert.equal(isGlobalIpBanned("127.0.0.1"), false, "Loopback IP must never be globally banned");
 });
+
+

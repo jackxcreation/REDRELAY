@@ -8,7 +8,7 @@ const os = require("os");
 const mongoose = require("mongoose");
 const {
   User, Session, Node, ApiToken, DatabaseRecord, SystemConfig, AuditLog, ErrorLog,
-  PairingSession, Alert, NodeSnapshot, BridgeState, BridgeDeadLetter, GithubWorkflowRun,
+  PairingSession, Alert, NodeSnapshot, NodeSnapshotManifest, BridgeState, BridgeDeadLetter, GithubWorkflowRun,
   SponsorTip, SupportTicket, PlatformSetting, AdminVaultSession
 } = require("./models");
 const { recordAuditLog, recordErrorLog } = require("./db-logger");
@@ -20,7 +20,7 @@ const { sendAdminOpsAlert, getBridgeConfig, sendUserTelegramAlert } = require(".
 const { sendAdminEmailAlert, sendUserEmailAlert, getEmailBridgeStatus } = require("./utils/email-bridge");
 const { primaryHubLease } = require("./hub-lease");
 const { runAtlasStorageGuard, sendDailyAdminDigest, getPlatformGuardStatus } = require("./platform-guard");
-const { deactivateBridge } = require("./bridge-buffer");
+const { deactivateBridge, listBridgeStatuses } = require("./bridge-buffer");
 const {
   activeNodes, hotCache, clientSocketsByNodeId,
   disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
@@ -67,11 +67,53 @@ const CHALLENGE_TTL_MS = 120 * 1000;
 const OTP_TTL_MS = 3 * 60 * 1000;
 const ADMIN_ASSETS_DIR = path.join(__dirname, "admin-assets");
 
+// Vault UI assets (vault-ui.js ~114KB, vault-ui.css) are auth-gated and were
+// previously read from disk on every request. Cache them in memory keyed by
+// absolute path; a cheap fs.statSync per request (vs readFileSync of the full
+// file) detects edits via mtime+size so dev iteration / deploys that replace
+// the file are picked up without a restart, while unchanged assets are served
+// from RAM and can answer If-None-Match with 304.
+const vaultAssetCache = new Map();
+
+function computeVaultAssetEtag(content) {
+  return '"' + crypto.createHash("sha256").update(content).digest("hex") + '"';
+}
+
+// Weak comparison per RFC 9110 for If-None-Match: "*" matches any current
+// representation; "W/" prefixes are ignored; the header may list several tags.
+function ifNoneMatchMatches(headerValue, etag) {
+  if (!headerValue || !etag) return false;
+  const stripWeak = (tag) => String(tag).trim().replace(/^W\//i, "");
+  const target = stripWeak(etag);
+  return String(headerValue).split(",").some((candidate) => {
+    const c = stripWeak(candidate);
+    return c === "*" || c === target;
+  });
+}
+
+function loadVaultAsset(filename, assetsDir) {
+  if (path.basename(filename) !== filename) throw new Error("Invalid vault asset name");
+  const fp = path.join(assetsDir || ADMIN_ASSETS_DIR, filename);
+  const stat = fs.statSync(fp);
+  if (!stat.isFile()) {
+    const err = new Error("Vault asset is not a file: " + filename);
+    err.code = "ENOENT";
+    throw err;
+  }
+  const cached = vaultAssetCache.get(fp);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached;
+  const content = fs.readFileSync(fp);
+  const entry = { content, etag: computeVaultAssetEtag(content), mtimeMs: stat.mtimeMs, size: stat.size };
+  vaultAssetCache.set(fp, entry);
+  return entry;
+}
+
 const pendingChallenges = new Map();
 const vaultFailBuckets = new Map();
 
 let cachedPlatformSettings = {
-  announcement: { active: false, level: "info", message: "", link: "", linkText: "", dismissible: true, updatedAt: null },
+  announcement: { active: false, level: "info", message: "", link: "", linkText: "", dismissible: true, updatedAt: null, startsAt: null, expiresAt: null },
+  flagMeta: {},
   maintenanceMode: false,
   maintenanceMessage: "RedRelay Central Hub is undergoing scheduled maintenance. Please check back shortly.",
   signupsDisabled: false,
@@ -92,21 +134,27 @@ setInterval(() => {
 
 // PHASE 2.1: Founder Super Admin eligibility MUST come strictly from explicit server-side env allowlists.
 // A user with role: "admin" (Support Admin) does NOT automatically qualify as Founder Super Admin.
+let warnedEmptySuperAdminAllowlist = false;
 function getSuperAdminAllowlist() {
-  const rawUsers = String(
-    process.env.SUPER_ADMIN_USERNAMES ||
-    process.env.FOUNDER_USERNAME ||
-    "jack09"
-  );
-  const rawEmails = String(
-    process.env.SUPER_ADMIN_EMAILS ||
-    process.env.FOUNDER_EMAIL ||
-    ""
-  );
-  return {
-    usernames: new Set(rawUsers.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)),
-    emails: new Set(rawEmails.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))
+  // No hardcoded founder fallback: if no env allowlist is configured the
+  // allowlist is empty (nobody qualifies) and we warn once instead of
+  // silently trusting a baked-in username.
+  const pickEnv = (...names) => {
+    for (const n of names) {
+      const v = String(process.env[n] || "").trim();
+      if (v) return v;
+    }
+    return "";
   };
+  const rawUsers = pickEnv("SUPER_ADMIN_USERNAMES", "FOUNDER_USERNAME");
+  const rawEmails = pickEnv("SUPER_ADMIN_EMAILS", "FOUNDER_EMAIL");
+  const usernames = new Set(rawUsers.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const emails = new Set(rawEmails.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean));
+  if (!usernames.size && !emails.size && !warnedEmptySuperAdminAllowlist) {
+    warnedEmptySuperAdminAllowlist = true;
+    console.warn("[AdminVault] SUPER_ADMIN_USERNAMES/FOUNDER_USERNAME (and email equivalents) are unset or empty -- founder super-admin allowlist is EMPTY; nobody can access the vault until env is configured.");
+  }
+  return { usernames, emails };
 }
 
 function isSuperAdminUser(userDoc) {
@@ -139,7 +187,11 @@ async function loadPlatformSettingsOnStartup() {
     if (doc && doc.value && typeof doc.value === "object") {
       const v = doc.value;
       cachedPlatformSettings = Object.assign({}, cachedPlatformSettings, {
-        announcement: Object.assign({}, cachedPlatformSettings.announcement, v.announcement || {}),
+        announcement: Object.assign({}, cachedPlatformSettings.announcement, v.announcement || {}, {
+          startsAt: normalizeIsoOrNull(v.announcement && v.announcement.startsAt),
+          expiresAt: normalizeIsoOrNull(v.announcement && v.announcement.expiresAt)
+        }),
+        flagMeta: sanitizeFlagMeta(v.flagMeta),
         maintenanceMode: Boolean(v.maintenanceMode),
         maintenanceMessage: String(v.maintenanceMessage || cachedPlatformSettings.maintenanceMessage).slice(0, 300),
         signupsDisabled: Boolean(v.signupsDisabled),
@@ -166,6 +218,255 @@ async function savePlatformSettings(nextVal, actor) {
     { $set: { value: nextVal, updatedBy: String(actor || "admin") } },
     { upsert: true, returnDocument: "after" }
   );
+}
+
+
+// ---------------------------------------------------------------------------
+// Phase 2A: feature flags, per-user quotas, audit search/export, announcement
+// schedule. Flags are a VIEW+CONTROL layer over the existing platform-setting
+// fields (single source of truth stays those fields, so every existing gate
+// keeps working unchanged); only flagMeta {changedBy, changedAt} is new state.
+// NOTE: requireEmailVerification is deliberately NOT a flag: it is not
+// enforced anywhere today, and wiring it at login would lock out unverified
+// users because the verify-code flow itself requires an authenticated session
+// (and the email bridge may be unconfigured). It stays a stored setting only.
+// ---------------------------------------------------------------------------
+const FLAG_REGISTRY = [
+  { key: "maintenance_mode", label: "Maintenance mode", field: "maintenanceMode", default: false,
+    description: "Blocks /api/* (except public/auth/vault) with 503 for non-founder users." },
+  { key: "signups_disabled", label: "Signups disabled", field: "signupsDisabled", default: false,
+    description: "Blocks new account registration at POST /api/auth/signup." },
+  { key: "require_byo_snapshots", label: "Require BYO Mongo for snapshots", field: "requireByoMongoForSnapshots", default: false,
+    description: "Snapshot writes require the user's own MongoDB storage (user-storage policy)." },
+  { key: "announcement_enabled", label: "Announcement enabled", field: "announcement.active", default: false,
+    description: "Master toggle for the public announcement banner (also needs a message and an open schedule window)." }
+];
+
+function findFlagDef(key) {
+  return FLAG_REGISTRY.find((f) => f.key === String(key || "")) || null;
+}
+
+function getFlagValue(settings, def) {
+  const ps = settings || {};
+  if (def.field === "announcement.active") return Boolean(ps.announcement && ps.announcement.active);
+  return Boolean(ps[def.field]);
+}
+
+// Returns a NEW settings object with the flag applied, or null for unknown keys.
+function applyFlagValue(settings, key, value) {
+  const def = findFlagDef(key);
+  if (!def) return null;
+  const cur = settings || {};
+  const next = Object.assign({}, cur);
+  if (def.field === "announcement.active") {
+    next.announcement = Object.assign({}, cur.announcement || {}, { active: Boolean(value), updatedAt: new Date().toISOString() });
+  } else {
+    next[def.field] = Boolean(value);
+  }
+  return next;
+}
+
+function listFlags(settings) {
+  const ps = settings || {};
+  const meta = (ps.flagMeta && typeof ps.flagMeta === "object") ? ps.flagMeta : {};
+  return FLAG_REGISTRY.map((def) => ({
+    key: def.key,
+    label: def.label,
+    description: def.description,
+    value: getFlagValue(ps, def),
+    default: def.default,
+    changedBy: (meta[def.key] && meta[def.key].changedBy) || null,
+    changedAt: (meta[def.key] && meta[def.key].changedAt) || null
+  }));
+}
+
+function sanitizeFlagMeta(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const def of FLAG_REGISTRY) {
+    const m = raw[def.key];
+    if (m && typeof m === "object") {
+      out[def.key] = {
+        changedBy: m.changedBy ? String(m.changedBy).slice(0, 64) : null,
+        changedAt: normalizeIsoOrNull(m.changedAt)
+      };
+    }
+  }
+  return out;
+}
+
+function normalizeIsoOrNull(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const t = new Date(v).getTime();
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+// Announcement is visible only when active, has a message, and now is inside
+// the optional [startsAt, expiresAt) window. Null bounds = unbounded
+// (preserves pre-schedule behavior exactly).
+function isAnnouncementVisible(ann, nowMs) {
+  if (!ann || !ann.active || !ann.message) return false;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const starts = ann.startsAt ? new Date(ann.startsAt).getTime() : null;
+  const expires = ann.expiresAt ? new Date(ann.expiresAt).getTime() : null;
+  if (starts !== null && Number.isFinite(starts) && now < starts) return false;
+  if (expires !== null && Number.isFinite(expires) && now >= expires) return false;
+  return true;
+}
+
+// Validate startsAt/expiresAt from a platform-save body. Undefined = keep the
+// current value (older UIs that don't send the fields must not wipe a
+// schedule); null/"" clears. Returns { startsAt, expiresAt } or { error }.
+function parseAnnouncementWindow(annIn, curAnn) {
+  const src = annIn || {};
+  const cur = curAnn || {};
+  const pick = (name) => {
+    if (src[name] === undefined) return { value: normalizeIsoOrNull(cur[name]) };
+    if (src[name] === null || src[name] === "") return { value: null };
+    const iso = normalizeIsoOrNull(src[name]);
+    return iso ? { value: iso } : { error: "announcement." + name + " must be a valid ISO date or null" };
+  };
+  const s = pick("startsAt");
+  if (s.error) return s;
+  const e = pick("expiresAt");
+  if (e.error) return e;
+  if (s.value && e.value && new Date(e.value).getTime() <= new Date(s.value).getTime()) {
+    return { error: "announcement.expiresAt must be after announcement.startsAt" };
+  }
+  return { startsAt: s.value, expiresAt: e.value };
+}
+
+// --- Per-user quotas -------------------------------------------------------
+const QUOTA_BOUNDS = {
+  maxNodes: { min: 0, max: 500 },
+  maxTokens: { min: 0, max: 1000 },
+  rateLimitPerMin: { min: 10, max: 100000 }
+};
+const DEFAULT_TOKEN_RATE_PER_MIN = 3000;
+
+function validQuotaOverride(v, field) {
+  const b = QUOTA_BOUNDS[field];
+  return (Number.isInteger(v) && v >= b.min && v <= b.max) ? v : null;
+}
+
+// Pure validator for POST quotas. Each present key must be an integer in
+// bounds, or null to clear the override. Unknown keys / empty body rejected.
+function validateQuotaInput(body) {
+  const b = (body && typeof body === "object" && !Array.isArray(body)) ? body : null;
+  if (!b) return { ok: false, error: "Quota body must be an object" };
+  const keys = Object.keys(b);
+  if (!keys.length) return { ok: false, error: "Provide at least one of: maxNodes, maxTokens, rateLimitPerMin" };
+  const patch = {};
+  for (const k of keys) {
+    if (!QUOTA_BOUNDS[k]) return { ok: false, error: "Unknown quota field: " + k };
+    const v = b[k];
+    if (v === null) { patch[k] = null; continue; }
+    const bounds = QUOTA_BOUNDS[k];
+    if (!Number.isInteger(v) || v < bounds.min || v > bounds.max) {
+      return { ok: false, error: k + " must be an integer " + bounds.min + ".." + bounds.max + " or null to clear" };
+    }
+    patch[k] = v;
+  }
+  return { ok: true, patch };
+}
+
+function effectiveQuotas(user, settings) {
+  const ps = settings || {};
+  const raw = (user && user.quotas && typeof user.quotas === "object") ? user.quotas : {};
+  const overrides = {
+    maxNodes: validQuotaOverride(raw.maxNodes, "maxNodes"),
+    maxTokens: validQuotaOverride(raw.maxTokens, "maxTokens"),
+    rateLimitPerMin: validQuotaOverride(raw.rateLimitPerMin, "rateLimitPerMin")
+  };
+  const globalDefaults = {
+    maxNodes: Math.max(1, Math.min(500, Number(ps.maxNodesPerUser || 20))),
+    maxTokens: Math.max(1, Math.min(1000, Number(ps.maxTokensPerUser || 60))),
+    rateLimitPerMin: DEFAULT_TOKEN_RATE_PER_MIN
+  };
+  return {
+    overrides,
+    globalDefaults,
+    effective: {
+      maxNodes: overrides.maxNodes !== null ? overrides.maxNodes : globalDefaults.maxNodes,
+      maxTokens: overrides.maxTokens !== null ? overrides.maxTokens : globalDefaults.maxTokens,
+      // rateLimitPerMin override is a per-token CEILING (see quota save route).
+      rateLimitPerMin: overrides.rateLimitPerMin !== null ? overrides.rateLimitPerMin : globalDefaults.rateLimitPerMin
+    }
+  };
+}
+
+// Effective creation limit for "maxNodes" | "maxTokens" (used by server.js).
+function effectiveQuotaLimit(user, settings, field) {
+  return effectiveQuotas(user, settings).effective[field];
+}
+
+// --- Audit search / export -------------------------------------------------
+const AUDIT_CATEGORIES = ["AUTH", "SESSION", "PASSWORD", "DB", "TOKEN", "DEVICE", "CONFIG", "CLI", "BACKUP", "SYSTEM"];
+
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildAuditFilter(query) {
+  const q = query || {};
+  const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001F]/g, "").trim().slice(0, max);
+  const filter = {};
+  const actor = clean(q.actor, 80);
+  const action = clean(q.action, 80);
+  const category = clean(q.category, 24).toUpperCase();
+  const text = clean(q.q, 80);
+  if (actor) filter.actor = new RegExp(escapeRegExp(actor), "i");
+  if (action) filter.action = new RegExp(escapeRegExp(action), "i");
+  if (category && category !== "ALL") {
+    if (!AUDIT_CATEGORIES.includes(category)) return { ok: false, error: "Unknown audit category: " + category };
+    filter.category = category;
+  }
+  if (text) {
+    const re = new RegExp(escapeRegExp(text), "i");
+    filter.$or = [{ actor: re }, { action: re }, { message: re }, { ip: re }, { category: re }, { nodeId: re }];
+  }
+  const fromRaw = clean(q.from, 40);
+  const toRaw = clean(q.to, 40);
+  if (fromRaw || toRaw) {
+    const ts = {};
+    if (fromRaw) {
+      const d = new Date(fromRaw);
+      if (!Number.isFinite(d.getTime())) return { ok: false, error: "from must be a valid ISO date" };
+      ts.$gte = d;
+    }
+    if (toRaw) {
+      const d = new Date(toRaw);
+      if (!Number.isFinite(d.getTime())) return { ok: false, error: "to must be a valid ISO date" };
+      ts.$lte = d;
+    }
+    if (ts.$gte && ts.$lte && ts.$lte.getTime() < ts.$gte.getTime()) return { ok: false, error: "to must be on/after from" };
+    filter.timestamp = ts;
+  }
+  const page = Math.max(1, parseInt(String(q.page || "1"), 10) || 1);
+  const limit = Math.max(1, Math.min(200, parseInt(String(q.limit || "40"), 10) || 40));
+  return { ok: true, filter, page, limit, skip: (page - 1) * limit };
+}
+
+// CSV cell: formula-injection guard (leading = + - @ after optional spaces)
+// plus standard quoting. Every cell is emitted as text.
+function auditCsvEscape(value) {
+  let s = value === null || value === undefined ? "" : String(value);
+  if (/^[ \t]*[=+\-@]/.test(s) || /^[\t\r]/.test(s)) s = "'" + s;
+  if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function buildAuditCsv(rows) {
+  const header = ["timestamp", "category", "action", "level", "actor", "ip", "nodeId", "ownerId", "correlationId", "message"];
+  const lines = [header.join(",")];
+  for (const a of rows || []) {
+    lines.push([
+      a.timestamp ? new Date(a.timestamp).toISOString() : "",
+      a.category || "", a.action || "", a.level || "", a.actor || "", a.ip || "",
+      a.nodeId || "", a.ownerId ? String(a.ownerId) : "", a.correlationId || "", a.message || ""
+    ].map(auditCsvEscape).join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
 }
 
 async function getVaultConfig() {
@@ -377,12 +678,245 @@ function recordAdminAudit(req, opts) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2B: view-only impersonation + backup/restore center.
+//
+// Impersonation security model:
+// - The rr_imp cookie is ONLY a lookup key into this in-memory map; the raw
+//   token is never stored (sha256 hash is the map key) and the record is
+//   bound to the founder's own account: server.js requires a valid founder
+//   rr_sid session whose user id matches record.founderId before honoring it,
+//   so a stolen rr_imp alone authenticates nobody and founder logout /
+//   session revocation kills impersonation immediately.
+// - resolveSessionUser() is deliberately NOT impersonation-aware: the vault
+//   (requireAdminVault/knock) always resolves the real founder session, so
+//   impersonation can never unlock or use the vault as the target. On top of
+//   that, server.js's guard stealth-404s every vault route while impersonating
+//   except impersonate/stop + impersonate/status.
+// - Targets: existing, non-suspended, role !== "admin", not on the founder
+//   allowlist, not the founder themself. 15-minute hard expiry, one active
+//   record per founder (starting a new one revokes the old), map capped.
+// - While active, every non-GET/HEAD/OPTIONS request is rejected (except
+//   stop) and sensitive GETs (exports, session list, OAuth linking,
+//   attachment downloads, admin surfaces) are rejected; see
+//   IMPERSONATION_BLOCKED_GET_PATTERNS. Raw secrets are never returned by
+//   the remaining GETs (tokens/cloud keys/BYO mongo are hint-only).
+// ---------------------------------------------------------------------------
+const IMPERSONATION_COOKIE_NAME = "rr_imp";
+const IMPERSONATION_TTL_MS = 15 * 60 * 1000;
+const IMPERSONATION_MAX_RECORDS = 100;
+const impersonationRecords = new Map(); // sha256(rawToken) -> record
+
+const IMPERSONATION_BLOCKED_GET_PATTERNS = [
+  /^\/api\/profile\/export$/,
+  /^\/api\/auth\/sessions$/,
+  /^\/api\/admin\//,
+  /^\/api\/support\/admin\//,
+  /^\/api\/auth\/github\/start$/,
+  /^\/api\/github\/oauth\//,
+  /^\/api\/pair\/details\//,
+  /\/attachments\/[^/]+$/,
+  /\/export(\.csv)?$/
+];
+
+function validateImpersonationTarget(founder, target) {
+  if (!founder || !founder._id) return { ok: false, status: 403, error: "Founder session required." };
+  if (!target || !target._id) return { ok: false, status: 404, error: "Target user not found." };
+  if (String(target._id) === String(founder._id)) return { ok: false, status: 400, error: "Cannot impersonate yourself." };
+  if (target.suspended) return { ok: false, status: 400, error: "Target user is suspended; unsuspend first if you need to inspect their console." };
+  if (String(target.role || "user").toLowerCase() === "admin") return { ok: false, status: 403, error: "Cannot impersonate an admin-role user." };
+  if (isSuperAdminUser(target)) return { ok: false, status: 403, error: "Cannot impersonate a founder-allowlisted user." };
+  return { ok: true };
+}
+
+function createImpersonationRecord(opts) {
+  const o = opts || {};
+  const nowMs = Number.isFinite(o.nowMs) ? o.nowMs : Date.now();
+  const rawToken = o.rawToken || crypto.randomBytes(32).toString("hex");
+  const record = {
+    founderId: String(o.founder && o.founder._id),
+    founderUsername: String((o.founder && o.founder.username) || ""),
+    targetUserId: String(o.target && o.target._id),
+    targetUsername: String((o.target && o.target.username) || ""),
+    ip: String(o.ip || ""),
+    createdAtMs: nowMs,
+    expiresAtMs: nowMs + IMPERSONATION_TTL_MS
+  };
+  return { rawToken, tokenHash: sha256(rawToken), record };
+}
+
+function isImpersonationRecordActive(record, nowMs) {
+  return Boolean(record && Number.isFinite(record.expiresAtMs) && record.expiresAtMs > (Number.isFinite(nowMs) ? nowMs : Date.now()));
+}
+
+function sweepImpersonations(nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  let removed = 0;
+  for (const [k, v] of impersonationRecords.entries()) {
+    if (!isImpersonationRecordActive(v, now)) { impersonationRecords.delete(k); removed++; }
+  }
+  return removed;
+}
+
+function storeImpersonation(created) {
+  sweepImpersonations();
+  // One active impersonation per founder: revoke any previous record.
+  for (const [k, v] of impersonationRecords.entries()) {
+    if (v.founderId === created.record.founderId) impersonationRecords.delete(k);
+  }
+  while (impersonationRecords.size >= IMPERSONATION_MAX_RECORDS) {
+    const oldest = impersonationRecords.keys().next().value;
+    if (oldest === undefined) break;
+    impersonationRecords.delete(oldest);
+  }
+  impersonationRecords.set(created.tokenHash, created.record);
+  return created.record;
+}
+
+function lookupImpersonation(rawToken, nowMs) {
+  if (!rawToken || typeof rawToken !== "string") return null;
+  const key = sha256(rawToken);
+  const record = impersonationRecords.get(key);
+  if (!record) return null;
+  if (!isImpersonationRecordActive(record, nowMs)) { impersonationRecords.delete(key); return null; }
+  return record;
+}
+
+function removeImpersonation(rawToken) {
+  if (!rawToken || typeof rawToken !== "string") return null;
+  const key = sha256(rawToken);
+  const record = impersonationRecords.get(key) || null;
+  if (record) impersonationRecords.delete(key);
+  return record;
+}
+
+function isMutationAllowedUnderImpersonation(method, reqPath) {
+  const m = String(method || "GET").toUpperCase();
+  if (m === "GET" || m === "HEAD" || m === "OPTIONS") return true;
+  return m === "POST" && String(reqPath || "") === "/api/_sys/v/impersonate/stop";
+}
+
+function isSensitiveGetUnderImpersonation(reqPath) {
+  const p = String(reqPath || "");
+  return IMPERSONATION_BLOCKED_GET_PATTERNS.some((re) => re.test(p));
+}
+
+function setImpersonationCookie(req, res, rawToken, maxAgeSec) {
+  const secure = process.env.NODE_ENV === "production" || process.env.COOKIE_SECURE === "true" || req.secure || req.headers["x-forwarded-proto"] === "https";
+  const parts = [
+    IMPERSONATION_COOKIE_NAME + "=" + encodeURIComponent(rawToken || ""),
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Strict",
+    "Max-Age=" + Math.max(0, Math.floor(maxAgeSec))
+  ];
+  if (secure) parts.push("Secure");
+  const existing = res.getHeader("Set-Cookie");
+  if (!existing) res.setHeader("Set-Cookie", parts.join("; "));
+  else if (Array.isArray(existing)) res.setHeader("Set-Cookie", existing.concat([parts.join("; ")]));
+  else res.setHeader("Set-Cookie", [existing, parts.join("; ")]);
+}
+
+// Resolve the rr_imp cookie against an already-authenticated base (founder)
+// session. Returns null (no cookie), { invalid: true } (cookie present but
+// expired/foreign/target gone -- caller clears it and proceeds as founder),
+// or { record, target }.
+async function resolveImpersonation(req, baseUser) {
+  const cookies = parseCookies(req);
+  const raw = cookies[IMPERSONATION_COOKIE_NAME];
+  if (!raw) return null;
+  const record = lookupImpersonation(raw);
+  if (!record || !baseUser || String(baseUser._id) !== record.founderId) return { invalid: true };
+  const target = await User.findById(record.targetUserId).lean().catch(() => null);
+  if (!target || target.suspended || String(target.role || "user").toLowerCase() === "admin" || isSuperAdminUser(target)) {
+    removeImpersonation(raw);
+    return { invalid: true };
+  }
+  return { record, target };
+}
+
+function impersonationStatusPayload(record) {
+  if (!record) return { active: false };
+  return {
+    active: true,
+    founderUsername: record.founderUsername,
+    targetUserId: record.targetUserId,
+    targetUsername: record.targetUsername,
+    expiresAt: new Date(record.expiresAtMs).toISOString()
+  };
+}
+
+setInterval(() => sweepImpersonations(), 60000).unref();
+
+// --- Backup/restore center shaping + guards (pure, unit-tested) ------------
+// Manifest is the source of truth for a generation; the per-DB NodeSnapshot
+// aggregate only enriches key/byte counts. encryptedRecords/chunk data are
+// never included. NOTE retention reality (failover.js capture): only the
+// latest verified generation's data is kept per node; older manifests (max
+// 5) remain as history with dataRetained=false once their chunks are pruned.
+function shapeSnapshotGeneration(manifest, agg, ownerUsername, lastCompleteGenerationId) {
+  const m = manifest || {};
+  const a = agg || null;
+  const coverage = Array.isArray(m.databaseCoverage) && m.databaseCoverage.length
+    ? m.databaseCoverage.slice()
+    : (a && Array.isArray(a.dbIndexes) ? a.dbIndexes.slice() : []);
+  return {
+    generationId: m.generationId || "",
+    logicalNodeId: m.logicalNodeId || "",
+    sourceNodeId: m.sourceNodeId || "",
+    ownerId: m.ownerId ? String(m.ownerId) : "",
+    ownerUsername: ownerUsername || null,
+    state: m.state || "unknown",
+    complete: m.state === "complete_verified_snapshot" || m.state === "verified_empty_snapshot",
+    isLatestComplete: Boolean(lastCompleteGenerationId && m.generationId === lastCompleteGenerationId),
+    dataRetained: Boolean(a && a.dbCount > 0),
+    keyCount: a ? Number(a.keyCount || 0) : Number(m.totalRecordCount || 0),
+    byteSize: a ? Number(a.byteSize || 0) : Number(m.totalBytes || 0),
+    dbCoverage: coverage,
+    dbCount: a ? Number(a.dbCount || 0) : coverage.length,
+    expectedChunkCount: Number(m.expectedChunkCount || 0),
+    storedChunkCount: Number(m.storedChunkCount || 0),
+    skippedRecords: Number(m.skippedRecords || 0),
+    consistencyMode: m.consistencyMode || "",
+    concurrentMutationsDetected: Boolean(m.concurrentMutationsDetected),
+    aggregateSha256: m.aggregateSha256 || "",
+    capturedAt: m.completedAt || m.startedAt || null,
+    startedAt: m.startedAt || null,
+    completedAt: m.completedAt || null
+  };
+}
+
+function validateRestoreRequest(body) {
+  const b = body || {};
+  const logicalNodeId = cleanStr(b.logicalNodeId || "", 80);
+  if (!logicalNodeId) return { ok: false, status: 400, error: "logicalNodeId required" };
+  if (b.confirm !== "RESTORE") return { ok: false, status: 400, error: "Typed confirmation required: body.confirm must be exactly \"RESTORE\"." };
+  return {
+    ok: true,
+    logicalNodeId,
+    targetNodeId: cleanStr(b.targetNodeId || "", 80) || null,
+    generationId: cleanStr(b.generationId || "", 80) || null,
+    force: b.force === true,
+    cleanTargetDb: b.cleanTargetDb !== false,
+    allowConcurrent: b.allowConcurrent === true
+  };
+}
+
 function attachAdminVaultRoutes(app, deps) {
   const { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION } = deps;
 
   // Lazy getter to avoid circular require with github-orchestrator
   function getGithubReconciler() {
     try { return require("./github-orchestrator").reconcileGithubWorkflowRunsForOwner; } catch { return null; }
+  }
+
+  // Lazy getters: failover/user-storage (transitively) reference this module,
+  // so requiring them at load time would create a cycle.
+  function getFailover() {
+    try { return require("./failover"); } catch { return null; }
+  }
+  function getSnapshotStorageResolver() {
+    try { return require("./user-storage").resolveSnapshotStorageForOwner; } catch { return null; }
   }
 
   // 1. STEALTH TRAP: Standard /admin URLs ALWAYS return 404 Not Found (Zero Enumeration)
@@ -432,8 +966,8 @@ function attachAdminVaultRoutes(app, deps) {
   // 2. PUBLIC NON-SENSITIVE ANNOUNCEMENT & MAINTENANCE STATUS
   app.get("/api/public/announcement", (_req, res) => {
     const ps = getPlatformSettings();
-    const ann = ps.announcement && ps.announcement.active && ps.announcement.message
-      ? { active: true, level: ps.announcement.level || "info", message: ps.announcement.message, link: ps.announcement.link || "", linkText: ps.announcement.linkText || "Learn more", dismissible: ps.announcement.dismissible !== false, updatedAt: ps.announcement.updatedAt }
+    const ann = isAnnouncementVisible(ps.announcement)
+      ? { active: true, level: ps.announcement.level || "info", message: ps.announcement.message, link: ps.announcement.link || "", linkText: ps.announcement.linkText || "Learn more", dismissible: ps.announcement.dismissible !== false, updatedAt: ps.announcement.updatedAt, startsAt: ps.announcement.startsAt || null, expiresAt: ps.announcement.expiresAt || null }
       : null;
     res.json({ ok: true, announcement: ann, maintenance: { active: Boolean(ps.maintenanceMode), message: ps.maintenanceMessage || "" } });
   });
@@ -695,20 +1229,34 @@ function attachAdminVaultRoutes(app, deps) {
   });
 
   // 7. AUTHENTICATED DYNAMIC ADMIN UI DELIVERY & LIVE SSE STREAM (Phase 4)
-  app.get("/api/_sys/v/ui.css", requireAdminVault, (_req, res) => {
-    const fp = path.join(ADMIN_ASSETS_DIR, "vault-ui.css");
-    if (!fs.existsSync(fp)) return stealthNotFound(res);
-    res.setHeader("Content-Type", "text/css; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store, private");
-    return res.send(fs.readFileSync(fp, "utf8"));
+  // requireAdminVault runs first (stealth 404 without an elevated session);
+  // only then may the private, revalidate-always cache headers below replace
+  // the middleware's no-store. Assets are never public/shared-cacheable.
+  function serveVaultAsset(req, res, filename, contentType) {
+    let asset;
+    try {
+      asset = loadVaultAsset(filename);
+    } catch {
+      // Missing/unreadable asset: stealth 404, same as the old existsSync
+      // miss (previously a read error after existsSync fell through to the
+      // Express error handler; now it cannot crash or leak a stack page).
+      return stealthNotFound(res);
+    }
+    res.setHeader("ETag", asset.etag);
+    res.setHeader("Cache-Control", "private, max-age=0, must-revalidate");
+    if (ifNoneMatchMatches(req.headers["if-none-match"], asset.etag)) {
+      return res.status(304).end();
+    }
+    res.setHeader("Content-Type", contentType);
+    return res.send(asset.content);
+  }
+
+  app.get("/api/_sys/v/ui.css", requireAdminVault, (req, res) => {
+    return serveVaultAsset(req, res, "vault-ui.css", "text/css; charset=utf-8");
   });
 
-  app.get("/api/_sys/v/ui.js", requireAdminVault, (_req, res) => {
-    const fp = path.join(ADMIN_ASSETS_DIR, "vault-ui.js");
-    if (!fs.existsSync(fp)) return stealthNotFound(res);
-    res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store, private");
-    return res.send(fs.readFileSync(fp, "utf8"));
+  app.get("/api/_sys/v/ui.js", requireAdminVault, (req, res) => {
+    return serveVaultAsset(req, res, "vault-ui.js", "application/javascript; charset=utf-8");
   });
 
   app.get("/api/_sys/v/stream", requireAdminVault, (req, res) => {
@@ -783,6 +1331,8 @@ function attachAdminVaultRoutes(app, deps) {
       const byRuntime = { termux: 0, pc: 0, render: 0, github: 0 };
       let connectedNodesCount = 0;
       let staleNodesCount = 0;
+      let githubOnlineCount = 0;
+      let githubStaleCount = 0;
       let maintNodes = 0;
       for (const n of allNodes) {
         const rt = String(n.runtimeType || "termux").toLowerCase();
@@ -792,8 +1342,13 @@ function attachAdminVaultRoutes(app, deps) {
         else byRuntime.termux++;
         if (n.maintenance) maintNodes++;
         const st = resolveNodeStatus(n, n.ownerId);
-        if (st.runtimeConnectionState.state === "connected") connectedNodesCount++;
-        else if (st.runtimeConnectionState.state === "stale") staleNodesCount++;
+        if (st.runtimeConnectionState.state === "connected") {
+          connectedNodesCount++;
+          if (rt === "github") githubOnlineCount++;
+        } else if (st.runtimeConnectionState.state === "stale") {
+          staleNodesCount++;
+          if (rt === "github") githubStaleCount++;
+        }
       }
 
       let totalWsClients = 0;
@@ -829,6 +1384,18 @@ function attachAdminVaultRoutes(app, deps) {
           sponsor: { pending: pendingTips, verifiedCount: verifiedTipsDocs.length, verifiedInr: totalTipInr },
           health: { errors24h, unresolvedErrors, openAlerts, criticalAlerts },
           ops: { activeBridges, dlqCount, ghRuns24h, snapshotCount }
+        },
+        // Bridge/runner board summary derived ONLY from data already fetched
+        // above (DB counts + allNodes loop + in-memory relay maps): no extra
+        // queries. Per-bridge pendingCount/pendingBytes and per-runner
+        // status breakdown live on GET /api/_sys/v/ops (bridges[]/ghRuns[]).
+        bridgeBoard: {
+          activeBridges,
+          dlqCount,
+          ghRuns24h,
+          githubNodes: { total: byRuntime.github, online: githubOnlineCount, stale: githubStaleCount },
+          live: { rawLiveUplinks: activeNodes.size, wsClientsLive: totalWsClients },
+          liveBridges: listBridgeStatuses(100)
         },
         runtime: {
           version: HUB_VERSION,
@@ -2121,6 +2688,8 @@ function attachAdminVaultRoutes(app, deps) {
       const b = req.body || {};
       const cur = getPlatformSettings();
       const annIn = b.announcement || {};
+      const annWindow = parseAnnouncementWindow(annIn, cur.announcement);
+      if (annWindow.error) return res.status(400).json({ ok: false, error: annWindow.error });
       const next = Object.assign({}, cur, {
         announcement: {
           active: Boolean(annIn.active),
@@ -2129,7 +2698,9 @@ function attachAdminVaultRoutes(app, deps) {
           link: cleanStr(annIn.link || "", 300),
           linkText: cleanStr(annIn.linkText || "Learn more", 40),
           dismissible: annIn.dismissible !== false,
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          startsAt: annWindow.startsAt,
+          expiresAt: annWindow.expiresAt
         },
         maintenanceMode: Boolean(b.maintenanceMode),
         maintenanceMessage: cleanStr(b.maintenanceMessage || cur.maintenanceMessage, 300),
@@ -2150,6 +2721,143 @@ function attachAdminVaultRoutes(app, deps) {
       emitAdminEvent("platform_update", { maintenanceMode: next.maintenanceMode });
       res.json({ ok: true, settings: next, message: "Platform settings saved & applied live!" });
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+
+  // 16B. PHASE 2A: FEATURE FLAGS (view/control over existing settings fields)
+  app.get("/api/_sys/v/flags", requireAdminVault, (_req, res) => {
+    res.json({ ok: true, flags: listFlags(getPlatformSettings()) });
+  });
+
+  app.post("/api/_sys/v/flags/:key", requireAdminVault, async (req, res) => {
+    try {
+      const def = findFlagDef(req.params.key);
+      if (!def) return res.status(404).json({ ok: false, error: "Unknown feature flag: " + String(req.params.key).slice(0, 64) });
+      const value = req.body ? req.body.value : undefined;
+      if (typeof value !== "boolean") return res.status(400).json({ ok: false, error: "value must be a boolean" });
+      const cur = getPlatformSettings();
+      const before = getFlagValue(cur, def);
+      const next = applyFlagValue(cur, def.key, value);
+      next.flagMeta = Object.assign({}, cur.flagMeta || {}, {
+        [def.key]: { changedBy: req.user.username, changedAt: new Date().toISOString() }
+      });
+      await savePlatformSettings(next, req.user.username);
+      recordAdminAudit(req, {
+        category: "CONFIG", action: "admin_flag_toggle", ip: extractClientIp(req),
+        before: { flag: def.key, value: before }, after: { flag: def.key, value },
+        message: "Feature flag " + def.key + ": " + before + " -> " + value
+      });
+      emitAdminEvent("flag_update", { key: def.key, value });
+      res.json({ ok: true, flags: listFlags(next), message: "Flag " + def.key + " -> " + value });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // 16C. PHASE 2A: PER-USER QUOTA EDITOR (enforcement lives in server.js
+  // creation routes; existing over-limit resources are never touched).
+  async function quotaPayload(userDoc) {
+    const [nodes, tokens] = await Promise.all([
+      Node.countDocuments({ ownerId: userDoc._id, revoked: false, isEphemeralSlot: { $ne: true } }),
+      ApiToken.countDocuments({ ownerId: userDoc._id, revoked: false })
+    ]);
+    const q = effectiveQuotas(userDoc, getPlatformSettings());
+    return {
+      userId: String(userDoc._id), username: userDoc.username,
+      overrides: q.overrides, globalDefaults: q.globalDefaults, effective: q.effective,
+      usage: { nodes, tokens },
+      rateLimitSemantics: "rateLimitPerMin override is a per-token ceiling: existing tokens above it are clamped on save, new tokens are capped at creation. Clearing it does not restore prior per-token rates."
+    };
+  }
+
+  app.get("/api/_sys/v/users/:userId/quotas", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
+      const target = await User.findById(req.params.userId).select("username quotas").lean();
+      if (!target) return res.status(404).json({ ok: false, error: "User not found" });
+      res.json(Object.assign({ ok: true }, await quotaPayload(target)));
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/users/:userId/quotas", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.userId)) return res.status(400).json({ ok: false, error: "Invalid user ID" });
+      const v = validateQuotaInput(req.body || {});
+      if (!v.ok) return res.status(400).json({ ok: false, error: v.error });
+      const target = await User.findById(req.params.userId);
+      if (!target) return res.status(404).json({ ok: false, error: "User not found" });
+      const before = effectiveQuotas(target, getPlatformSettings()).overrides;
+      const nextQuotas = Object.assign({}, (target.quotas && typeof target.quotas === "object") ? target.quotas : {});
+      for (const [k, val] of Object.entries(v.patch)) {
+        if (val === null) delete nextQuotas[k];
+        else nextQuotas[k] = val;
+      }
+      target.quotas = nextQuotas;
+      target.markModified("quotas");
+      await target.save();
+      // Rate ceiling: clamp existing tokens above the new ceiling. Relay reads
+      // ApiToken.rateLimitPerMin per auth (cached principal), so invalidate.
+      let clampedTokens = 0;
+      if (typeof v.patch.rateLimitPerMin === "number") {
+        const r = await ApiToken.updateMany(
+          { ownerId: target._id, revoked: false, rateLimitPerMin: { $gt: v.patch.rateLimitPerMin } },
+          { $set: { rateLimitPerMin: v.patch.rateLimitPerMin } }
+        );
+        clampedTokens = r.modifiedCount || 0;
+        if (clampedTokens) invalidateAuthCache();
+      }
+      const after = effectiveQuotas(target, getPlatformSettings()).overrides;
+      recordAdminAudit(req, {
+        ownerId: target._id, targetUserId: target._id, category: "CONFIG", action: "admin_set_user_quotas",
+        ip: extractClientIp(req), before, after: Object.assign({}, after, { clampedTokens }),
+        message: "Updated quotas for @" + target.username + ": " + JSON.stringify(after) + (clampedTokens ? " (clamped " + clampedTokens + " token rate(s))" : "")
+      });
+      emitAdminEvent("quota_update", { userId: String(target._id) });
+      res.json(Object.assign({ ok: true, clampedTokens, message: "Quotas saved for @" + target.username }, await quotaPayload(target)));
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // 16D. PHASE 2A: AUDIT SEARCH + CSV EXPORT (existing /logs route unchanged)
+  app.get("/api/_sys/v/audit", requireAdminVault, async (req, res) => {
+    try {
+      const built = buildAuditFilter(req.query || {});
+      if (!built.ok) return res.status(400).json({ ok: false, error: built.error });
+      const [total, rows] = await Promise.all([
+        AuditLog.countDocuments(built.filter),
+        AuditLog.find(built.filter).sort({ timestamp: -1 }).skip(built.skip).limit(built.limit).lean()
+      ]);
+      res.json({
+        ok: true,
+        pagination: { page: built.page, limit: built.limit, total, pages: Math.max(1, Math.ceil(total / built.limit)) },
+        items: rows.map((a) => ({
+          id: String(a._id), ownerId: a.ownerId ? String(a.ownerId) : null, nodeId: a.nodeId || null,
+          category: a.category, action: a.action, level: a.level, actor: a.actor, ip: a.ip,
+          correlationId: a.correlationId || "", message: a.message, meta: a.meta || null, timestamp: a.timestamp
+        }))
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.get("/api/_sys/v/audit/export.csv", requireAdminVault, async (req, res) => {
+    try {
+      const built = buildAuditFilter(req.query || {});
+      if (!built.ok) return res.status(400).json({ ok: false, error: built.error });
+      const rows = await AuditLog.find(built.filter)
+        .select("timestamp category action level actor ip nodeId ownerId correlationId message")
+        .sort({ timestamp: -1 }).limit(5000).lean();
+      recordAdminAudit(req, {
+        category: "SYSTEM", action: "admin_audit_export", level: "info", ip: extractClientIp(req),
+        after: { rows: rows.length, actor: cleanStr(req.query.actor || "", 80), action: cleanStr(req.query.action || "", 80), category: cleanStr(req.query.category || "", 24), from: cleanStr(req.query.from || "", 40), to: cleanStr(req.query.to || "", 40), q: cleanStr(req.query.q || "", 80) },
+        message: "Exported " + rows.length + " audit log row(s) as CSV"
+      });
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", 'attachment; filename="redrelay-audit-' + Date.now() + '.csv"');
+      res.send(buildAuditCsv(rows));
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // 16E. PHASE 2A: LIVE BRIDGE BOARD (in-memory only, no DB queries)
+  app.get("/api/_sys/v/bridge-board", requireAdminVault, (_req, res) => {
+    const liveBridges = listBridgeStatuses(100);
+    res.json({ ok: true, observedAt: new Date().toISOString(), count: liveBridges.length, liveBridges });
   });
 
   // 17. MODULE 10: VAULT SECURITY, 2FA, DB MAINTENANCE & ATLAS GUARD
@@ -2236,6 +2944,300 @@ function attachAdminVaultRoutes(app, deps) {
     } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
   });
 
+  // 17. MODULE 10: VIEW-ONLY IMPERSONATION (Phase 2B)
+  // Start is vault-gated (elevated session + CSRF nonce via requireAdminVault).
+  // While impersonating, server.js's guard blocks every other vault route, so
+  // a second start (chaining) is impossible until stop.
+  app.post("/api/_sys/v/impersonate", requireAdminVault, async (req, res) => {
+    try {
+      const userId = cleanStr((req.body && req.body.userId) || "", 40);
+      if (!mongoose.Types.ObjectId.isValid(userId)) return res.status(400).json({ ok: false, error: "Valid userId required" });
+      const target = await User.findById(userId).lean();
+      const verdict = validateImpersonationTarget(req.user, target);
+      if (!verdict.ok) return res.status(verdict.status).json({ ok: false, error: verdict.error });
+      const ip = extractClientIp(req);
+      const created = createImpersonationRecord({ founder: req.user, target, ip });
+      storeImpersonation(created);
+      setImpersonationCookie(req, res, created.rawToken, Math.floor(IMPERSONATION_TTL_MS / 1000));
+      recordAdminAudit(req, {
+        ownerId: target._id, targetUserId: target._id, category: "AUTH", action: "admin_impersonation_started", ip,
+        after: { targetUsername: target.username, expiresAt: new Date(created.record.expiresAtMs).toISOString(), readOnly: true },
+        message: "View-only impersonation started for @" + target.username + " (15m, read-only)"
+      });
+      emitAdminEvent("impersonation_started", { targetUserId: String(target._id) });
+      res.json({
+        ok: true,
+        target: { id: String(target._id), username: target.username },
+        expiresAt: new Date(created.record.expiresAtMs).toISOString(),
+        readOnly: true
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // Stop/status accept EITHER the elevated vault session OR a valid
+  // impersonation cookie bound to the founder's base session (so the founder
+  // can always exit even if the vault session expired mid-impersonation).
+  // Anything else gets the stealth 404. The impersonation path still requires
+  // the CSRF header; the cookie itself is SameSite=Strict.
+  async function resolveImpersonationCaller(req) {
+    const base = await resolveSessionUser(req).catch(() => null);
+    if (!base || !base.user) return null;
+    const imp = await resolveImpersonation(req, base.user).catch(() => null);
+    if (imp && imp.record) return { founder: base.user, record: imp.record, via: "impersonation" };
+    return null;
+  }
+
+  app.get("/api/_sys/v/impersonate/status", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, private");
+    const caller = await resolveImpersonationCaller(req);
+    if (caller) return res.json({ ok: true, impersonation: impersonationStatusPayload(caller.record) });
+    // No active impersonation: only reveal that to an elevated vault session.
+    const elevated = await resolveElevatedVault(req, resolveSessionUser).catch(() => null);
+    if (!elevated) return stealthNotFound(res);
+    return res.json({ ok: true, impersonation: { active: false } });
+  });
+
+  app.post("/api/_sys/v/impersonate/stop", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store, private");
+    try {
+      const caller = await resolveImpersonationCaller(req);
+      if (caller) {
+        if (req.headers["x-requested-with"] !== "RedRelayUI") return stealthNotFound(res);
+        const raw = parseCookies(req)[IMPERSONATION_COOKIE_NAME];
+        removeImpersonation(raw);
+        setImpersonationCookie(req, res, "", 0);
+        req.user = caller.founder;
+        recordAdminAudit(req, {
+          ownerId: caller.record.targetUserId, targetUserId: caller.record.targetUserId, category: "AUTH",
+          action: "admin_impersonation_stopped", level: "info", ip: extractClientIp(req),
+          after: { targetUsername: caller.record.targetUsername, via: "impersonation_cookie" },
+          message: "View-only impersonation stopped for @" + caller.record.targetUsername
+        });
+        emitAdminEvent("impersonation_stopped", { targetUserId: caller.record.targetUserId });
+        return res.json({ ok: true, stopped: true, impersonation: { active: false } });
+      }
+      // Fall back to full vault gating (elevated session + nonce + rate limit).
+      return requireAdminVault(req, res, async () => {
+        const raw = parseCookies(req)[IMPERSONATION_COOKIE_NAME];
+        const removed = raw ? removeImpersonation(raw) : null;
+        // Also revoke any record belonging to this founder (cookie may be gone).
+        for (const [k, v] of impersonationRecords.entries()) {
+          if (v.founderId === String(req.user._id)) impersonationRecords.delete(k);
+        }
+        setImpersonationCookie(req, res, "", 0);
+        if (removed) {
+          recordAdminAudit(req, {
+            ownerId: removed.targetUserId, targetUserId: removed.targetUserId, category: "AUTH",
+            action: "admin_impersonation_stopped", level: "info", ip: extractClientIp(req),
+            after: { targetUsername: removed.targetUsername, via: "vault" },
+            message: "View-only impersonation stopped for @" + removed.targetUsername
+          });
+          emitAdminEvent("impersonation_stopped", { targetUserId: removed.targetUserId });
+        }
+        return res.json({ ok: true, stopped: Boolean(removed), impersonation: { active: false } });
+      });
+    } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  // 18. MODULE 11: BACKUP / RESTORE CENTER (Phase 2B)
+  // Metadata only -- decrypted snapshot records are NEVER exported through
+  // the vault. Generation choice is real (restoreSnapshotToTarget accepts
+  // opts.generationId) but retention keeps data only for the latest verified
+  // generation per node, so older generations report dataRetained=false and
+  // restoring one is refused honestly instead of faking success.
+  async function resolveVaultSnapshotModels(ownerId) {
+    const resolver = getSnapshotStorageResolver();
+    if (ownerId && resolver) {
+      const storage = await resolver(ownerId, { writeOp: false });
+      return { SnapModel: storage.SnapModel, ManifestModel: storage.ManifestModel, isByo: Boolean(storage.isByo) };
+    }
+    return { SnapModel: NodeSnapshot, ManifestModel: NodeSnapshotManifest, isByo: false };
+  }
+
+  app.get("/api/_sys/v/snapshots", requireAdminVault, async (req, res) => {
+    try {
+      const ownerId = cleanStr(req.query.ownerId || "", 40);
+      const logicalNodeId = cleanStr(req.query.logicalNodeId || "", 80);
+      if (ownerId && !mongoose.Types.ObjectId.isValid(ownerId)) return res.status(400).json({ ok: false, error: "Invalid ownerId" });
+      const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+      const limit = Math.max(1, Math.min(50, parseInt(String(req.query.limit || "25"), 10) || 25));
+      const { SnapModel, ManifestModel, isByo } = await resolveVaultSnapshotModels(ownerId || null);
+      const filter = {};
+      if (ownerId) filter.ownerId = ownerId;
+      if (logicalNodeId) filter.logicalNodeId = logicalNodeId;
+      const [total, manifests] = await Promise.all([
+        ManifestModel.countDocuments(filter),
+        ManifestModel.find(filter).sort({ startedAt: -1 }).skip((page - 1) * limit).limit(limit).lean()
+      ]);
+      const genIds = manifests.map((m) => m.generationId).filter(Boolean);
+      const aggRows = genIds.length ? await SnapModel.aggregate([
+        { $match: { generationId: { $in: genIds } } },
+        { $group: { _id: "$generationId", keyCount: { $sum: "$keyCount" }, byteSize: { $sum: "$byteSize" }, dbCount: { $sum: 1 }, dbIndexes: { $addToSet: "$dbIndex" } } }
+      ]).catch(() => []) : [];
+      const aggByGen = new Map(aggRows.map((r) => [r._id, r]));
+      const ownerIds = [...new Set(manifests.map((m) => String(m.ownerId)))];
+      const owners = ownerIds.length ? await User.find({ _id: { $in: ownerIds } }).select("username").lean().catch(() => []) : [];
+      const nameById = new Map(owners.map((u) => [String(u._id), u.username]));
+      const nodeIds = [...new Set(manifests.map((m) => m.logicalNodeId))];
+      const nodeDocs = nodeIds.length ? await Node.find({ nodeId: { $in: nodeIds } }).select("nodeId failover.lastCompleteGenerationId").lean().catch(() => []) : [];
+      const lastGenByNode = new Map(nodeDocs.map((n) => [n.nodeId, n.failover && n.failover.lastCompleteGenerationId]));
+      res.json({
+        ok: true,
+        page, limit, total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        storageScope: ownerId ? (isByo ? "owner_byo_mongo" : "hub") : "hub",
+        storageNote: ownerId ? null : "Hub-stored generations only; pass ownerId to include an owner's BYO-Mongo generations.",
+        snapshots: manifests.map((m) => shapeSnapshotGeneration(m, aggByGen.get(m.generationId), nameById.get(String(m.ownerId)), lastGenByNode.get(m.logicalNodeId)))
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.get("/api/_sys/v/snapshots/export", requireAdminVault, async (req, res) => {
+    try {
+      const ownerId = cleanStr(req.query.ownerId || "", 40);
+      const logicalNodeId = cleanStr(req.query.logicalNodeId || "", 80);
+      const generationId = cleanStr(req.query.generationId || "", 80);
+      if (!logicalNodeId || !generationId) return res.status(400).json({ ok: false, error: "logicalNodeId and generationId required" });
+      if (ownerId && !mongoose.Types.ObjectId.isValid(ownerId)) return res.status(400).json({ ok: false, error: "Invalid ownerId" });
+      const nodeDoc = await Node.findOne({ nodeId: logicalNodeId }).select("ownerId failover.lastCompleteGenerationId").lean();
+      const effectiveOwnerId = ownerId || (nodeDoc ? String(nodeDoc.ownerId) : null);
+      if (!effectiveOwnerId) return res.status(404).json({ ok: false, error: "Node not found" });
+      const { SnapModel, ManifestModel } = await resolveVaultSnapshotModels(effectiveOwnerId);
+      const manifest = await ManifestModel.findOne({ generationId, logicalNodeId, ownerId: effectiveOwnerId }).lean();
+      if (!manifest) return res.status(404).json({ ok: false, error: "Snapshot generation not found" });
+      const aggRows = await SnapModel.aggregate([
+        { $match: { generationId, logicalNodeId, ownerId: manifest.ownerId } },
+        { $group: { _id: "$generationId", keyCount: { $sum: "$keyCount" }, byteSize: { $sum: "$byteSize" }, dbCount: { $sum: 1 }, dbIndexes: { $addToSet: "$dbIndex" } } }
+      ]).catch(() => []);
+      const owner = await User.findById(effectiveOwnerId).select("username").lean().catch(() => null);
+      const shaped = shapeSnapshotGeneration(manifest, aggRows[0], owner && owner.username, nodeDoc && nodeDoc.failover && nodeDoc.failover.lastCompleteGenerationId);
+      recordAdminAudit(req, {
+        ownerId: effectiveOwnerId, targetUserId: effectiveOwnerId, nodeId: logicalNodeId, category: "BACKUP",
+        action: "admin_snapshot_metadata_exported", level: "info", ip: extractClientIp(req),
+        after: { generationId }, message: "Exported snapshot metadata (no data) for " + logicalNodeId + " gen " + generationId
+      });
+      res.setHeader("Content-Disposition", "attachment; filename=\"snapshot-metadata-" + generationId + ".json\"");
+      res.json({ ok: true, exportedAt: new Date().toISOString(), metadataOnly: true, snapshot: shaped });
+    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+  });
+
+  app.post("/api/_sys/v/snapshots/capture", requireAdminVault, async (req, res) => {
+    try {
+      const logicalNodeId = cleanStr((req.body && req.body.logicalNodeId) || "", 80);
+      if (!logicalNodeId) return res.status(400).json({ ok: false, error: "logicalNodeId required" });
+      const nodeDoc = await Node.findOne({ nodeId: logicalNodeId, revoked: false }).select("nodeId nodeName ownerId").lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const failover = getFailover();
+      if (!failover || typeof failover.captureNodeSnapshot !== "function") return res.status(503).json({ ok: false, error: "Snapshot engine unavailable" });
+      const ip = extractClientIp(req);
+      const out = await failover.captureNodeSnapshot(logicalNodeId, nodeDoc.ownerId, { actor: req.user.username, ip });
+      if (out && out.skipped) return res.status(409).json({ ok: false, error: "Snapshot already running for this node.", result: out });
+      recordAdminAudit(req, {
+        ownerId: nodeDoc.ownerId, targetUserId: nodeDoc.ownerId, nodeId: logicalNodeId, category: "BACKUP",
+        action: "admin_snapshot_captured", level: out && out.complete ? "info" : "warn", ip,
+        after: { generationId: out && out.generationId, state: out && out.state, totalKeys: out && out.totalKeys, complete: Boolean(out && out.complete) },
+        message: "Vault snapshot capture on " + (nodeDoc.nodeName || logicalNodeId) + ": " + (out && out.state) + " (" + (out && out.totalKeys) + " keys)"
+      });
+      emitAdminEvent("snapshot_captured", { logicalNodeId, generationId: out && out.generationId });
+      res.json({ ok: true, result: out });
+    } catch (err) {
+      recordAdminAudit(req, { category: "BACKUP", action: "admin_snapshot_capture_failed", ip: extractClientIp(req), success: false, errorCategory: err.code || null, message: "Vault snapshot capture failed: " + err.message });
+      res.status(err.statusCode || 502).json({ ok: false, error: err.message, code: err.code || null });
+    }
+  });
+
+  app.post("/api/_sys/v/snapshots/restore", requireAdminVault, async (req, res) => {
+    const ip = extractClientIp(req);
+    try {
+      const v = validateRestoreRequest(req.body);
+      if (!v.ok) return res.status(v.status).json({ ok: false, error: v.error });
+      const nodeDoc = await Node.findOne({ nodeId: v.logicalNodeId, revoked: false }).select("nodeId nodeName ownerId failover.lastCompleteGenerationId").lean();
+      if (!nodeDoc) return res.status(404).json({ ok: false, error: "Node not found" });
+      const ownerId = nodeDoc.ownerId;
+      const targetNodeId = v.targetNodeId || v.logicalNodeId;
+      const targetDoc = targetNodeId === v.logicalNodeId
+        ? nodeDoc
+        : await Node.findOne({ nodeId: targetNodeId, revoked: false }).select("nodeId nodeName ownerId").lean();
+      if (!targetDoc) return res.status(404).json({ ok: false, error: "Target node not found" });
+      if (String(targetDoc.ownerId) !== String(ownerId)) return res.status(403).json({ ok: false, error: "Target node belongs to a different owner; cross-owner restore is refused." });
+      const effTargetId = resolveEffectiveNodeId(targetNodeId, ownerId) || targetNodeId;
+      const liveTarget = activeNodes.get(effTargetId);
+      if (!liveTarget || !liveTarget.ws || liveTarget.ws.readyState !== 1) {
+        return res.status(503).json({ ok: false, error: "Target node is offline; restore needs a live target." });
+      }
+      const generationId = v.generationId || (nodeDoc.failover && nodeDoc.failover.lastCompleteGenerationId) || null;
+      if (!generationId) return res.status(409).json({ ok: false, error: "No complete snapshot generation exists for this node yet." });
+      // Honest retention check: older manifests survive after their data is
+      // pruned; refuse instead of letting restore report missing_snapshot.
+      const { SnapModel } = await resolveVaultSnapshotModels(String(ownerId));
+      const retainedDbs = await SnapModel.countDocuments({ logicalNodeId: v.logicalNodeId, ownerId, generationId }).catch(() => 0);
+      if (!retainedDbs) {
+        return res.status(409).json({ ok: false, error: "Generation " + generationId + " data is no longer retained (only the latest verified generation is kept per node).", generationId });
+      }
+      const failover = getFailover();
+      if (!failover || typeof failover.restoreSnapshotToTarget !== "function") return res.status(503).json({ ok: false, error: "Snapshot engine unavailable" });
+
+      // Pre-restore safety capture of the TARGET's current state. Same-node
+      // rollback is the exception: capturing would replace (and prune) the
+      // very generation being restored, so it requires explicit force.
+      let safetyCapture = null;
+      if (targetNodeId === v.logicalNodeId) {
+        safetyCapture = { skipped: true, reason: "same_node_capture_would_replace_restore_generation" };
+        if (!v.force) {
+          return res.status(409).json({
+            ok: false,
+            error: "Same-node restore has no safety snapshot: capturing current state would overwrite the generation being restored (only one generation's data is retained). Re-send with force:true to acknowledge.",
+            safetyCapture
+          });
+        }
+      } else {
+        try {
+          const cap = await failover.captureNodeSnapshot(targetNodeId, ownerId, { actor: req.user.username, ip });
+          safetyCapture = cap && cap.skipped
+            ? { ok: false, skipped: true, reason: cap.reason || "snapshot_already_running" }
+            : { ok: Boolean(cap && cap.complete), generationId: cap && cap.generationId, state: cap && cap.state, totalKeys: cap && cap.totalKeys };
+        } catch (capErr) {
+          safetyCapture = { ok: false, error: capErr.message };
+        }
+        if (!safetyCapture.ok && !v.force) {
+          return res.status(409).json({
+            ok: false,
+            error: "Pre-restore safety capture of the target did not complete; re-send with force:true to restore without a safety snapshot.",
+            safetyCapture
+          });
+        }
+      }
+
+      recordAdminAudit(req, {
+        ownerId, targetUserId: ownerId, nodeId: v.logicalNodeId, category: "BACKUP",
+        action: "admin_snapshot_restore_started", ip,
+        after: { generationId, targetNodeId, cleanTargetDb: v.cleanTargetDb, force: v.force, allowConcurrent: v.allowConcurrent, safetyCapture },
+        message: "Vault restore started: " + v.logicalNodeId + " gen " + generationId + " -> " + targetNodeId
+      });
+      const out = await failover.restoreSnapshotToTarget(v.logicalNodeId, effTargetId, ownerId, {
+        strict: true,
+        generationId,
+        cleanTargetDb: v.cleanTargetDb,
+        allowConcurrentSnapshot: v.allowConcurrent
+      });
+      if (!out || out.snapshotState === "missing_snapshot" || !out.snapshotCount) {
+        recordAdminAudit(req, { ownerId, targetUserId: ownerId, nodeId: v.logicalNodeId, category: "BACKUP", action: "admin_snapshot_restore_failed", ip, success: false, message: "Vault restore found no snapshot data for gen " + generationId });
+        return res.status(409).json({ ok: false, error: "Snapshot data missing for generation " + generationId + ".", safetyCapture, result: out });
+      }
+      recordAdminAudit(req, {
+        ownerId, targetUserId: ownerId, nodeId: v.logicalNodeId, category: "BACKUP",
+        action: "admin_snapshot_restored", level: "warn", ip,
+        after: { generationId: out.generationId, targetNodeId, keysRestored: out.keysRestored, failedKeys: out.failedKeys, dbsRestored: out.dbsRestored, safetyCapture },
+        message: "Vault restore complete: " + out.keysRestored + " keys into " + targetNodeId + " (failed=" + out.failedKeys + ")"
+      });
+      emitAdminEvent("snapshot_restored", { logicalNodeId: v.logicalNodeId, targetNodeId, generationId: out.generationId });
+      res.json({ ok: true, safetyCapture, result: out });
+    } catch (err) {
+      recordAdminAudit(req, { category: "BACKUP", action: "admin_snapshot_restore_failed", ip, success: false, errorCategory: err.code || err.snapshotState || null, message: "Vault restore failed: " + err.message });
+      res.status(err.statusCode || 502).json({ ok: false, error: err.message, code: err.code || null, snapshotState: err.snapshotState || null });
+    }
+  });
+
   app.get("/api/_sys/v/guard/status", requireAdminVault, (_req, res) => {
     res.json({ ok: true, guard: getPlatformGuardStatus() });
   });
@@ -2263,5 +3265,42 @@ module.exports = {
   loadPlatformSettingsOnStartup,
   revokeVaultCookieForRequest,
   attachAdminVaultRoutes,
-  emitAdminEvent
+  emitAdminEvent,
+  computeVaultAssetEtag,
+  ifNoneMatchMatches,
+  loadVaultAsset,
+  FLAG_REGISTRY,
+  findFlagDef,
+  getFlagValue,
+  applyFlagValue,
+  listFlags,
+  sanitizeFlagMeta,
+  isAnnouncementVisible,
+  parseAnnouncementWindow,
+  QUOTA_BOUNDS,
+  validateQuotaInput,
+  effectiveQuotas,
+  effectiveQuotaLimit,
+  buildAuditFilter,
+  auditCsvEscape,
+  buildAuditCsv,
+  IMPERSONATION_COOKIE_NAME,
+  IMPERSONATION_TTL_MS,
+  IMPERSONATION_BLOCKED_GET_PATTERNS,
+  validateImpersonationTarget,
+  createImpersonationRecord,
+  isImpersonationRecordActive,
+  storeImpersonation,
+  lookupImpersonation,
+  removeImpersonation,
+  sweepImpersonations,
+  isMutationAllowedUnderImpersonation,
+  isSensitiveGetUnderImpersonation,
+  setImpersonationCookie,
+  resolveImpersonation,
+  impersonationStatusPayload,
+  shapeSnapshotGeneration,
+  validateRestoreRequest
 };
+
+
