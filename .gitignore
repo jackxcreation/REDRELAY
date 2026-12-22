@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 .env
 *.env
 *.log
@@ -14,3 +14,5 @@ redrelay-*.txt
 all-code.txt
 gh-fix.txt
 project_full.txt
+project_full*.txt
+.v9*-backup-*
