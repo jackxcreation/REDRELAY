@@ -345,7 +345,7 @@ function attachSupportRoutes(app, deps) {
         severity: priority === "urgent" || category === "bug" ? "warn" : "info",
         title: "New " + category.toUpperCase() + " Request (" + ticketCode + ")",
         actor: doc.username,
-        message: subject + " â€” " + message.slice(0, 260),
+        message: subject + " — " + message.slice(0, 260),
         fields: {
           Ticket: ticketCode,
           Category: category.toUpperCase(),
@@ -438,7 +438,7 @@ function attachSupportRoutes(app, deps) {
     } catch (err) { safeError(res, err, "Failed to load ticket details"); }
   });
 
-  // 6. Serve Authenticated Attachment (Same-Origin 'self' â€” CSP-safe inline <img> & <video>)
+  // 6. Serve Authenticated Attachment (Same-Origin 'self' — CSP-safe inline <img> & <video>)
   app.get("/api/support/tickets/:ticketId/attachments/:attId", requireAuth, async (req, res) => {
     try {
       const id = String(req.params.ticketId || "").trim();
@@ -592,7 +592,7 @@ function attachSupportRoutes(app, deps) {
       if (!t) return res.status(404).json({ ok: false, error: "Ticket not found" });
 
       const customMsg = cleanStr((req.body && req.body.message) || "", 1000) ||
-        ("Hi @" + t.username + ", regarding your RedRelay request (" + t.ticketCode + ": " + t.subject + ") â€” let's connect directly!");
+        ("Hi @" + t.username + ", regarding your RedRelay request (" + t.ticketCode + ": " + t.subject + ") — let's connect directly!");
 
       const tgRes = await sendUserTelegramAlert(t.ownerId, {
         code: "FOUNDER_DIRECT_CONTACT",
@@ -608,7 +608,7 @@ function attachSupportRoutes(app, deps) {
       if (!tgRes || !tgRes.ok) {
         return res.status(400).json({
           ok: false,
-          error: (tgRes && tgRes.error) || "User has not linked their Telegram bot in RedRelay yet â€” use their @handle link or reply directly in Hub."
+          error: (tgRes && tgRes.error) || "User has not linked their Telegram bot in RedRelay yet — use their @handle link or reply directly in Hub."
         });
       }
 

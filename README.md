@@ -333,3 +333,4 @@ npm --prefix redrelay test
 
 Copyright © 2026 **Chandan Tripathy ([RedRelay / `@jackxcreation`](https://github.com/jackxcreation/REDRELAY))** — All Rights Reserved.  
 *Proprietary Use-Only License · Personal/internal use only; modification & resale prohibited. Crafted in Odisha, India 🇮🇳*
+

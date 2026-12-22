@@ -64,3 +64,5 @@ test("v8.3 Pub/Sub Broker: exact, glob psubscribe, owner isolation, keyPrefix, r
   assert.equal(/\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/.test(rcJs), false);
   assert.equal(/on(click|change|input)=/i.test(rcJs), false);
 });
+
+

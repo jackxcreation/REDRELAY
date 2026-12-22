@@ -82,7 +82,7 @@
                 '<span class="badge b-purple mono" id="rrPrfHeroSync">Sync --ms</span>' +
               "</div>" +
               "<h3>Real-Time RTT Percentiles, 4-Stage Waterfalls &amp; Workload Stress Studio</h3>" +
-              "<p>Measure Hub â†” Edge latency distributions, run multi-workload benchmarks with concurrency control, inspect Redis Slowlogs, tune Hub HotCache, and live-sync all 32 DBs.</p>" +
+              "<p>Measure Hub ↔ Edge latency distributions, run multi-workload benchmarks with concurrency control, inspect Redis Slowlogs, tune Hub HotCache, and live-sync all 32 DBs.</p>" +
             "</div>" +
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
@@ -97,12 +97,12 @@
 
       // 2. 6-CELL EXECUTIVE KPI STRIP
       '<div class="rr-prf-kpi-grid">' +
-        '<div class="rr-prf-kpi"><span>Hub â†” Node RTT</span><strong id="rrPrfKpiRtt">Unmeasured</strong><small id="rrPrfKpiRttSub">P95: -- Â· P99: --</small></div>' +
-        '<div class="rr-prf-kpi"><span>GET / SET P50</span><strong id="rrPrfKpiGs">-- / --</strong><small id="rrPrfKpiGsSub">GET P95: -- Â· SET P95: --</small></div>' +
-        '<div class="rr-prf-kpi"><span>Redis / Agent Proc</span><strong id="rrPrfKpiRa">-- / --</strong><small id="rrPrfKpiQ">Queue: 0 Â· Samples: 0</small></div>' +
-        '<div class="rr-prf-kpi"><span>Reliability &amp; Err%</span><strong id="rrPrfKpiRel">100%</strong><small id="rrPrfKpiErrSub">TO: 0% Â· Disc: 0 Â· BP: 0</small></div>' +
+        '<div class="rr-prf-kpi"><span>Hub ↔ Node RTT</span><strong id="rrPrfKpiRtt">Unmeasured</strong><small id="rrPrfKpiRttSub">P95: -- · P99: --</small></div>' +
+        '<div class="rr-prf-kpi"><span>GET / SET P50</span><strong id="rrPrfKpiGs">-- / --</strong><small id="rrPrfKpiGsSub">GET P95: -- · SET P95: --</small></div>' +
+        '<div class="rr-prf-kpi"><span>Redis / Agent Proc</span><strong id="rrPrfKpiRa">-- / --</strong><small id="rrPrfKpiQ">Queue: 0 · Samples: 0</small></div>' +
+        '<div class="rr-prf-kpi"><span>Reliability &amp; Err%</span><strong id="rrPrfKpiRel">100%</strong><small id="rrPrfKpiErrSub">TO: 0% · Disc: 0 · BP: 0</small></div>' +
         '<div class="rr-prf-kpi"><span>Throughput / Hit%</span><strong id="rrPrfKpiOps">0 ops/s</strong><small id="rrPrfKpiHit">Redis Hit: 100%</small></div>' +
-        '<div class="rr-prf-kpi"><span>Hub HotCache</span><strong id="rrPrfKpiHc">100%</strong><small id="rrPrfKpiHcSub">0 keys Â· 0 B</small></div>' +
+        '<div class="rr-prf-kpi"><span>Hub HotCache</span><strong id="rrPrfKpiHc">100%</strong><small id="rrPrfKpiHcSub">0 keys · 0 B</small></div>' +
       "</div>" +
 
       // 3. SUB-TAB NAVIGATION
@@ -138,7 +138,7 @@
 
         '<div class="grid grid-2">' +
           '<div class="card rr-reveal">' +
-            '<div class="card-title"><span>Recent 4-Stage Request Waterfalls</span><span class="badge b-purple">HUB Â· NET Â· AGENT Â· REDIS</span></div>' +
+            '<div class="card-title"><span>Recent 4-Stage Request Waterfalls</span><span class="badge b-purple">HUB · NET · AGENT · REDIS</span></div>' +
             '<div id="rrPrfWaterfallsBox" style="max-height:310px;overflow-y:auto;" class="muted text-xs">Run a probe or send SDK traffic to capture live 4-stage waterfalls.</div>' +
           "</div>" +
           '<div class="card rr-reveal">' +
@@ -154,14 +154,14 @@
           '<div class="card-title"><span>Select Benchmark Workload Profile</span><span class="badge b-cyan">6 REAL REDIS WORKLOADS</span></div>' +
           '<div class="rr-prf-prof-grid" id="rrPrfProfilesGrid"></div>' +
           '<div class="grid grid-4" style="gap:10px;align-items:end;">' +
-            '<div class="field" style="margin:0;"><label>Target DB (0â€“31)</label><select id="rrPrbDbSel"></select></div>' +
+            '<div class="field" style="margin:0;"><label>Target DB (0–31)</label><select id="rrPrbDbSel"></select></div>' +
             '<div class="field" style="margin:0;"><label>Probes: <strong id="rrPrbCntVal">20</strong></label><input type="range" class="rr-range" id="rrPrbCntRng" min="5" max="60" step="5" value="20" /></div>' +
             '<div class="field" style="margin:0;"><label>Concurrency: <strong id="rrPrbConcVal">2</strong>x</label><input type="range" class="rr-range" id="rrPrbConcRng" min="1" max="8" step="1" value="2" /></div>' +
             '<div class="field" style="margin:0;"><label>Payload Bytes</label><select id="rrPrbPaySel"><option value="16">16 B (Tiny)</option><option value="128" selected>128 B (Session)</option><option value="512">512 B (JSON)</option><option value="2048">2 KB (Heavy)</option></select></div>' +
           "</div>" +
           '<div class="rr-prf-prog-bg"><div class="rr-prf-prog-fill" id="rrPrbProgFill"></div></div>' +
           '<div class="flex justify-between items-center wrap gap-8">' +
-            '<span class="muted text-xs mono">Temporary keys auto-expire in 30s â€” zero permanent DB clutter.</span>' +
+            '<span class="muted text-xs mono">Temporary keys auto-expire in 30s — zero permanent DB clutter.</span>' +
             '<button type="button" class="btn btn-sm" id="rrPrbRunBtn">' + IC.bolt + " Run Remote Benchmark Probe</button>" +
           "</div>" +
         "</div>" +
@@ -210,7 +210,7 @@
       '<div data-prf-pane="prom" class="hidden">' +
         '<div class="rr-prf-arch-card"><img src="/assets/perf-waterfall.svg" alt="RedRelay 4-Stage Latency Waterfall & HotCache Architecture" loading="lazy" /></div>' +
         '<div class="card">' +
-          '<div class="card-title"><span>Live Prometheus /metrics Exporter</span><div class="flex gap-6"><button type="button" class="btn btn-cyan btn-xs" id="rrPromRefBtn">â†» Refresh</button><button type="button" class="btn btn-ghost btn-xs" id="rrPromCopyBtn">Copy</button><button type="button" class="btn btn-ghost btn-xs" id="rrPromDlBtn">â¬‡ .prom</button></div></div>' +
+          '<div class="card-title"><span>Live Prometheus /metrics Exporter</span><div class="flex gap-6"><button type="button" class="btn btn-cyan btn-xs" id="rrPromRefBtn">↻ Refresh</button><button type="button" class="btn btn-ghost btn-xs" id="rrPromCopyBtn">Copy</button><button type="button" class="btn btn-ghost btn-xs" id="rrPromDlBtn">⬇ .prom</button></div></div>' +
           '<pre id="rrPromCodeBox" class="rr-ren-code" style="max-height:340px;">Loading Prometheus metrics...</pre>' +
         "</div>" +
       "</div>";
@@ -363,7 +363,7 @@
         '<div>' +
           '<div class="flex items-center gap-6 wrap mb-4"><span class="badge b-cyan mono" style="border-color:' + esc(cur.color) + ';">DB ' + cur.db + '</span><span class="badge b-green">' + cur.keys.toLocaleString() + ' keys</span><span class="badge b-purple">' + cur.expires + ' expiring</span></div>' +
           '<strong style="font-size:16px;">' + esc(cur.name) + '</strong>' +
-          '<div class="muted text-xs mono mt-2">Slot ' + (dbSwipeIdx + 1) + " of " + list.length + " configured DBs Â· Live Synced</div>" +
+          '<div class="muted text-xs mono mt-2">Slot ' + (dbSwipeIdx + 1) + " of " + list.length + " configured DBs · Live Synced</div>" +
         "</div>" +
         '<div class="flex gap-6 wrap">' +
           '<button type="button" class="btn btn-cyan btn-xs" data-db-ping="' + cur.db + '">' + IC.bolt + " Ping DB " + cur.db + "</button>" +
@@ -384,23 +384,23 @@
     const rh = document.getElementById("rrPrfRingHost");
     if (rh) rh.innerHTML = scoreRingSvg(sc.score, sc.grade);
     setTxt("rrPrfHeroState", overviewCache.online ? "WARM PERSISTENT WSS" : "NODE OFFLINE");
-    setTxt("rrPrfHeroSync", "Sync " + overviewCache.syncMs + "ms Â· " + (overviewCache.activeApps || 0) + " apps");
+    setTxt("rrPrfHeroSync", "Sync " + overviewCache.syncMs + "ms · " + (overviewCache.activeApps || 0) + " apps");
 
     const rtt = lat.hub_agent_rtt_ms;
     setTxt("rrPrfKpiRtt", rtt ? (rtt.p50 + "ms P50") : "Unmeasured");
-    setTxt("rrPrfKpiRttSub", rtt ? ("P95: " + rtt.p95 + "ms Â· P99: " + rtt.p99 + "ms") : "Run Probe to measure");
+    setTxt("rrPrfKpiRttSub", rtt ? ("P95: " + rtt.p95 + "ms · P99: " + rtt.p99 + "ms") : "Run Probe to measure");
     const g = lat.byOp && lat.byOp.GET, s = lat.byOp && lat.byOp.SET;
     setTxt("rrPrfKpiGs", (g ? g.p50 + "ms" : "--") + " / " + (s ? s.p50 + "ms" : "--"));
-    setTxt("rrPrfKpiGsSub", "GET P95: " + (g ? g.p95 + "ms" : "--") + " Â· SET P95: " + (s ? s.p95 + "ms" : "--"));
+    setTxt("rrPrfKpiGsSub", "GET P95: " + (g ? g.p95 + "ms" : "--") + " · SET P95: " + (s ? s.p95 + "ms" : "--"));
     setTxt("rrPrfKpiRa", (lat.redis_ms ? lat.redis_ms.p50 + "ms" : "--") + " / " + (lat.agent_processing_ms ? lat.agent_processing_ms.p50 + "ms" : "--"));
-    setTxt("rrPrfKpiQ", "Queue: " + (lat.queueDepth || 0) + " Â· Samples: " + (lat.sampleCount || 0));
+    setTxt("rrPrfKpiQ", "Queue: " + (lat.queueDepth || 0) + " · Samples: " + (lat.sampleCount || 0));
     const relPct = Math.max(0, Number((100 - Number(lat.errorRatePct || 0)).toFixed(1)));
     setTxt("rrPrfKpiRel", relPct + "%");
-    setTxt("rrPrfKpiErrSub", "TO: " + (lat.timeoutRatePct || 0) + "% Â· Disc: " + (lat.disconnectedCount || 0) + " Â· BP: " + (lat.backpressureCount || 0));
+    setTxt("rrPrfKpiErrSub", "TO: " + (lat.timeoutRatePct || 0) + "% · Disc: " + (lat.disconnectedCount || 0) + " · BP: " + (lat.backpressureCount || 0));
     setTxt("rrPrfKpiOps", (red.opsPerSec || 0) + " ops/s");
     setTxt("rrPrfKpiHit", "Redis Hit: " + (red.hitRate ?? 100) + "%");
     setTxt("rrPrfKpiHc", (hc.hitRatePct ?? 100) + "%");
-    setTxt("rrPrfKpiHcSub", (hc.nodeKeys || 0) + " keys Â· " + fmtBytes(hc.nodeBytes || 0));
+    setTxt("rrPrfKpiHcSub", (hc.nodeKeys || 0) + " keys · " + fmtBytes(hc.nodeBytes || 0));
 
     // Waterfalls
     const wfBox = document.getElementById("rrPrfWaterfallsBox");
@@ -418,19 +418,19 @@
           const pA = Math.max(3, Math.round((ag / tot) * 100));
           const pR = Math.max(3, 100 - pH - pN - pA);
           return '<div class="rr-wf-row">' +
-            '<div class="flex justify-between"><strong>' + esc(w.opType || "CMD") + '</strong><span>' + tot.toFixed(1) + "ms Â· " + esc(new Date(w.at).toLocaleTimeString()) + "</span></div>" +
+            '<div class="flex justify-between"><strong>' + esc(w.opType || "CMD") + '</strong><span>' + tot.toFixed(1) + "ms · " + esc(new Date(w.at).toLocaleTimeString()) + "</span></div>" +
             '<div class="rr-wf-track"><i class="w-hub" style="width:' + pH + '%"></i><i class="w-net" style="width:' + pN + '%"></i><i class="w-ag" style="width:' + pA + '%"></i><i class="w-red" style="width:' + pR + '%"></i></div>' +
-            '<div class="muted" style="font-size:10px;">Hub ' + hub.toFixed(1) + "ms Â· Net " + net.toFixed(1) + "ms Â· Agent " + ag.toFixed(1) + "ms Â· Redis " + rMs.toFixed(1) + "ms</div>" +
+            '<div class="muted" style="font-size:10px;">Hub ' + hub.toFixed(1) + "ms · Net " + net.toFixed(1) + "ms · Agent " + ag.toFixed(1) + "ms · Redis " + rMs.toFixed(1) + "ms</div>" +
           "</div>";
         }).join("")
-        : '<div class="muted text-xs">No live request waterfalls captured yet â€” click Quick 20-Probe!</div>';
+        : '<div class="muted text-xs">No live request waterfalls captured yet — click Quick 20-Probe!</div>';
     }
 
     // Advisory Insights
     const insEl = document.getElementById("rrPrfInsightsList");
     if (insEl) {
       insEl.innerHTML = (sc.insights || []).map((i) =>
-        '<div class="rr-tok-check-row"><span>' + (i.level === "ok" ? "âœ… " : i.level === "crit" ? "ðŸ”´ " : "âš ï¸ ") + esc(i.text) + "</span></div>"
+        '<div class="rr-tok-check-row"><span>' + (i.level === "ok" ? "✅ " : i.level === "crit" ? "🔴 " : "⚠️ ") + esc(i.text) + "</span></div>"
       ).join("");
     }
 
@@ -441,7 +441,7 @@
         '<button type="button" class="rr-prf-prof-btn' + (p.id === activeProfile ? " active" : "") + '" data-prb-prof="' + esc(p.id) + '"><strong>' + esc(p.label) + "</strong><span>" + esc(p.desc) + "</span></button>"
       ).join("");
     }
-    const dbOpts = (overviewCache.dbs || []).map((d) => '<option value="' + d.db + '">DB ' + d.db + " â€” " + esc(d.name) + " (" + d.keys + ")</option>").join("");
+    const dbOpts = (overviewCache.dbs || []).map((d) => '<option value="' + d.db + '">DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ")</option>").join("");
     ["rrPrbDbSel", "rrInsDbSel"].forEach((sid) => {
       const el = document.getElementById(sid);
       if (el) { const pv = el.value || "0"; el.innerHTML = dbOpts; el.value = pv; }
@@ -453,7 +453,7 @@
     if (phBox) {
       phBox.innerHTML = hist.length
         ? hist.map((r) =>
-          '<div class="rr-tok-check-row"><div><strong class="mono">' + esc(r.profileLabel) + " (DB " + r.db + ')</strong><div class="muted text-xs mono">P50 ' + (r.rtt ? r.rtt.p50 : "--") + "ms Â· P95 " + (r.rtt ? r.rtt.p95 : "--") + "ms Â· Jitter " + (r.rtt ? r.rtt.jitterMs : "--") + 'ms</div></div><span class="badge b-green mono">' + r.opsPerSec + " ops/s</span></div>"
+          '<div class="rr-tok-check-row"><div><strong class="mono">' + esc(r.profileLabel) + " (DB " + r.db + ')</strong><div class="muted text-xs mono">P50 ' + (r.rtt ? r.rtt.p50 : "--") + "ms · P95 " + (r.rtt ? r.rtt.p95 : "--") + "ms · Jitter " + (r.rtt ? r.rtt.jitterMs : "--") + 'ms</div></div><span class="badge b-green mono">' + r.opsPerSec + " ops/s</span></div>"
         ).join("")
         : '<div class="muted text-xs">No probe runs yet in this Hub session.</div>';
     }
@@ -466,9 +466,9 @@
       tcBox.innerHTML =
         '<div class="rr-tok-check-row"><span>RDB Last BGSAVE</span><strong class="mono">' + esc(red.rdbLastBgsaveStatus || "unknown") + "</strong></div>" +
         '<div class="rr-tok-check-row"><span>AOF Persistence</span><strong class="mono">' + (red.aofEnabled ? ("ON (" + esc(red.aofLastWriteStatus || "ok") + ")") : "OFF") + "</strong></div>" +
-        '<div class="rr-tok-check-row mb-10"><span>Memory / Fragmentation</span><strong class="mono">' + esc(red.usedMemoryHuman || "--") + " / " + esc(red.maxMemoryHuman || "--") + (red.fragmentationRatio ? (" Â· frag " + red.fragmentationRatio + "x") : "") + "</strong></div>" +
+        '<div class="rr-tok-check-row mb-10"><span>Memory / Fragmentation</span><strong class="mono">' + esc(red.usedMemoryHuman || "--") + " / " + esc(red.maxMemoryHuman || "--") + (red.fragmentationRatio ? (" · frag " + red.fragmentationRatio + "x") : "") + "</strong></div>" +
         (cmds.length
-          ? cmds.slice(0, 8).map((c) => '<div class="rr-ins-bar-row"><div class="rr-ins-bar-head"><strong>' + esc(c.cmd) + "</strong><span>" + Number(c.calls).toLocaleString() + " (" + c.usecPerCall + 'Âµs)</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.round((c.calls / maxC) * 100) + '%"></div></div></div>').join("")
+          ? cmds.slice(0, 8).map((c) => '<div class="rr-ins-bar-row"><div class="rr-ins-bar-head"><strong>' + esc(c.cmd) + "</strong><span>" + Number(c.calls).toLocaleString() + " (" + c.usecPerCall + 'µs)</span></div><div class="bar-bg"><div class="bar-fill" style="width:' + Math.round((c.calls / maxC) * 100) + '%"></div></div></div>').join("")
           : '<div class="muted text-xs">Send traffic to populate Redis command stats.</div>');
     }
 
@@ -480,7 +480,7 @@
         '<div class="rr-tok-check-row"><span>Node Cached Keys</span><strong class="mono">' + (hc.nodeKeys || 0) + " / " + (hc.maxKeysPerNode || 1000) + "</strong></div>" +
         '<div class="rr-tok-check-row"><span>Node Cache Memory</span><strong class="mono">' + fmtBytes(hc.nodeBytes || 0) + "</strong></div>" +
         '<div class="rr-tok-check-row"><span>Global Hits / Misses</span><strong class="mono">' + (hc.hits || 0) + " / " + (hc.misses || 0) + " (" + (hc.hitRatePct ?? 100) + "%)</strong></div>" +
-        '<div class="rr-tok-check-row"><span>Invalidations / Stale Skips / Evictions</span><strong class="mono">' + (hc.invalidations || 0) + " Â· " + (hc.staleSkips || 0) + " Â· " + (hc.evictions || 0) + "</strong></div>" +
+        '<div class="rr-tok-check-row"><span>Invalidations / Stale Skips / Evictions</span><strong class="mono">' + (hc.invalidations || 0) + " · " + (hc.staleSkips || 0) + " · " + (hc.evictions || 0) + "</strong></div>" +
         '<div class="muted text-xs mt-8 mb-4">Global Hub LRU Cap (' + fmtBytes(hc.globalBytes || 0) + " / " + fmtBytes(hc.maxGlobalBytes || 0) + ")</div>" +
         '<div class="bar-bg"><div class="bar-fill" style="width:' + usedPct + '%"></div></div>';
     }
@@ -527,8 +527,8 @@
       if (sumEl && lastProbeRun.rtt) {
         const x = lastProbeRun.rtt;
         sumEl.innerHTML =
-          "<strong>" + esc(lastProbeRun.profileLabel) + "</strong> Â· " + lastProbeRun.succeeded + "/" + lastProbeRun.samplesRequested + " OK in " + lastProbeRun.wallMs + "ms<br/>" +
-          "Min: <strong>" + x.min + "ms</strong> Â· P50: <strong>" + x.p50 + "ms</strong> Â· P95: <strong>" + x.p95 + "ms</strong> Â· P99: <strong>" + x.p99 + "ms</strong> Â· Max: <strong>" + x.max + "ms</strong> Â· Jitter: <strong>" + x.jitterMs + "ms</strong>";
+          "<strong>" + esc(lastProbeRun.profileLabel) + "</strong> · " + lastProbeRun.succeeded + "/" + lastProbeRun.samplesRequested + " OK in " + lastProbeRun.wallMs + "ms<br/>" +
+          "Min: <strong>" + x.min + "ms</strong> · P50: <strong>" + x.p50 + "ms</strong> · P95: <strong>" + x.p95 + "ms</strong> · P99: <strong>" + x.p99 + "ms</strong> · Max: <strong>" + x.max + "ms</strong> · Jitter: <strong>" + x.jitterMs + "ms</strong>";
       }
       drawProbeSparkline(lastProbeRun.samples || []);
       window.toast("Probe complete: P50=" + (lastProbeRun.rtt ? lastProbeRun.rtt.p50 : "--") + "ms (" + lastProbeRun.opsPerSec + " ops/s)!", { type: "success" });
@@ -566,10 +566,10 @@
       const bt = d.byType || {};
       const tb = d.ttlBuckets || {};
       box.innerHTML =
-        '<div class="flex gap-6 wrap mb-10"><span class="badge b-cyan">DB ' + d.db + " Â· " + d.dbsize + ' keys</span><span class="badge b-purple">Sampled: ' + fmtBytes(d.sampledBytes) + '</span><span class="badge b-green">Perm âˆž: ' + (tb.permanent || 0) + '</span><span class="badge b-amber">&lt;5m: ' + (tb.lt5m || 0) + "</span></div>" +
-        '<div class="mb-10 mono text-xs">Types: str=' + (bt.string || 0) + " Â· hash=" + (bt.hash || 0) + " Â· list=" + (bt.list || 0) + " Â· set=" + (bt.set || 0) + " Â· zset=" + (bt.zset || 0) + "</div>" +
+        '<div class="flex gap-6 wrap mb-10"><span class="badge b-cyan">DB ' + d.db + " · " + d.dbsize + ' keys</span><span class="badge b-purple">Sampled: ' + fmtBytes(d.sampledBytes) + '</span><span class="badge b-green">Perm ∞: ' + (tb.permanent || 0) + '</span><span class="badge b-amber">&lt;5m: ' + (tb.lt5m || 0) + "</span></div>" +
+        '<div class="mb-10 mono text-xs">Types: str=' + (bt.string || 0) + " · hash=" + (bt.hash || 0) + " · list=" + (bt.list || 0) + " · set=" + (bt.set || 0) + " · zset=" + (bt.zset || 0) + "</div>" +
         '<div class="card-title" style="margin-bottom:6px;">Top Memory Prefixes</div>' +
-        ((d.topPrefixes || []).slice(0, 6).map((p) => '<div class="rr-tok-check-row"><strong class="mono">' + esc(p.prefix) + '</strong><span class="mono">' + p.count + " keys Â· " + fmtBytes(p.bytes) + "</span></div>").join("") || '<div class="muted">No keys in DB ' + d.db + ".</div>");
+        ((d.topPrefixes || []).slice(0, 6).map((p) => '<div class="rr-tok-check-row"><strong class="mono">' + esc(p.prefix) + '</strong><span class="mono">' + p.count + " keys · " + fmtBytes(p.bytes) + "</span></div>").join("") || '<div class="muted">No keys in DB ' + d.db + ".</div>");
     } catch (err) { box.innerHTML = '<div class="alert alert-err">' + esc(err.message) + "</div>"; }
   }
 

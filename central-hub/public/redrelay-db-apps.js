@@ -51,7 +51,7 @@
     m.setAttribute("aria-modal", "true");
     m.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>' + IC.key + " " + esc(title || "Scoped Token Provisioned (Shown Once)") + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrAtClose">âœ•</button></div>' +
+        '<div class="modal-head"><h3>' + IC.key + " " + esc(title || "Scoped Token Provisioned (Shown Once)") + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrAtClose">✕</button></div>' +
         '<div class="alert alert-ok">Cryptographically generated with CSPRNG &amp; HMAC-SHA256 hashed in MongoDB. Copy this single <code>.env</code> line now!</div>' +
         '<div class="field"><label>1-Line .env Connection URI</label><div class="rr-tok-reveal-glow" id="rrAtEnvBox"></div></div>' +
         '<div class="flex gap-8 wrap mt-10"><button type="button" class="btn" style="flex:2;" id="rrAtCopyEnv">' + IC.copy + ' Copy .env Line</button><button type="button" class="btn btn-cyan" style="flex:1;" id="rrAtCopyTok">Copy Raw jrt_</button></div>' +
@@ -92,7 +92,7 @@
         '<div class="flex items-center gap-8 wrap">' +
           '<span class="rr-live-sync-pill"><i></i><span id="rrDbLiveTxt">LIVE SYNC READY</span></span>' +
           '<span class="badge b-cyan mono" id="rrDbSyncRttBadge">Sync: --ms</span>' +
-          '<span class="badge b-purple mono" id="rrDbOpsBadge">-- ops/s Â· --</span>' +
+          '<span class="badge b-purple mono" id="rrDbOpsBadge">-- ops/s · --</span>' +
         "</div>" +
         '<div class="flex items-center gap-6 wrap">' +
           '<div class="chips" id="rrDbViewChips">' +
@@ -108,7 +108,7 @@
       '<div class="rr-db-heatmap-card">' +
         '<div class="flex justify-between items-center wrap gap-6">' +
           '<span class="card-title" style="margin:0;">' + IC.db + ' 32-Database Keyspace Heatmap (Click any slot to swipe)</span>' +
-          '<span class="mono text-xs muted" id="rrDbHmSummary">DB 0â€“31 Â· 0 total keys</span>' +
+          '<span class="mono text-xs muted" id="rrDbHmSummary">DB 0–31 · 0 total keys</span>' +
         "</div>" +
         '<div class="rr-db-heatmap" id="rrDbHeatmapGrid"></div>' +
       "</div>" +
@@ -126,7 +126,7 @@
       '<div class="rr-db-swipe-stage" id="rrDbSwipeStage">' +
         '<div class="rr-db-swipe-nav">' +
           '<button type="button" class="btn btn-ghost btn-xs" id="rrDbSwipePrev">' + IC.left + " Prev DB</button>" +
-          '<span class="mono text-xs muted" id="rrDbSwipePos">DB 0 / 31 â€” Swipe or click heatmap</span>' +
+          '<span class="mono text-xs muted" id="rrDbSwipePos">DB 0 / 31 — Swipe or click heatmap</span>' +
           '<button type="button" class="btn btn-ghost btn-xs" id="rrDbSwipeNext">Next DB ' + IC.right + "</button>" +
         "</div>" +
         '<div id="rrDbSwipeHost"></div>' +
@@ -142,16 +142,16 @@
     if (!dbLiveCache) return;
     const dbs = dbLiveCache.dbs || [];
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setTxt("rrDbLiveTxt", dbLiveCache.online ? ("LIVE SYNC Â· " + new Date(dbLiveCache.serverTs).toLocaleTimeString()) : "NODE OFFLINE (CACHED)");
+    setTxt("rrDbLiveTxt", dbLiveCache.online ? ("LIVE SYNC · " + new Date(dbLiveCache.serverTs).toLocaleTimeString()) : "NODE OFFLINE (CACHED)");
     setTxt("rrDbSyncRttBadge", "Sync: " + (dbLiveCache.probeRttMs != null ? dbLiveCache.probeRttMs : dbLiveCache.syncMs) + "ms");
-    setTxt("rrDbOpsBadge", (dbLiveCache.opsPerSec || 0) + " ops/s Â· " + (dbLiveCache.usedMemoryHuman || "--"));
-    setTxt("rrDbHmSummary", "DB 0â€“31 Â· " + Number(dbLiveCache.totalKeys || 0).toLocaleString() + " keys Â· " + (dbLiveCache.activeAppsTotal || 0) + " live apps");
+    setTxt("rrDbOpsBadge", (dbLiveCache.opsPerSec || 0) + " ops/s · " + (dbLiveCache.usedMemoryHuman || "--"));
+    setTxt("rrDbHmSummary", "DB 0–31 · " + Number(dbLiveCache.totalKeys || 0).toLocaleString() + " keys · " + (dbLiveCache.activeAppsTotal || 0) + " live apps");
 
     const hm = document.getElementById("rrDbHeatmapGrid");
     if (hm) {
       hm.innerHTML = dbs.map((d) => {
         const cls = "rr-hm-cell" + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + (d.db === focusDbIndex ? " is-focus" : "");
-        return '<button type="button" class="' + cls + '" data-hm-db="' + d.db + '" title="DB ' + d.db + " â€” " + esc(d.name) + " (" + d.keys + ' keys)">' +
+        return '<button type="button" class="' + cls + '" data-hm-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)">' +
           "D" + d.db + "<small>" + (d.keys > 999 ? (Math.floor(d.keys / 1000) + "k") : d.keys) + "</small></button>";
       }).join("");
     }
@@ -162,7 +162,7 @@
 
     const cur = dbs.find((x) => x.db === focusDbIndex) || dbs[0];
     if (!cur) return;
-    setTxt("rrDbSwipePos", "DB " + cur.db + " / 31 Â· " + cur.name + " (" + String(cur.env || "prod").toUpperCase() + ")");
+    setTxt("rrDbSwipePos", "DB " + cur.db + " / 31 · " + cur.name + " (" + String(cur.env || "prod").toUpperCase() + ")");
 
     const pingInfo = dbPingMap[cur.db] || null;
     const sharePct = dbLiveCache.totalKeys > 0 ? Math.round((cur.keys / dbLiveCache.totalKeys) * 100) : 0;
@@ -182,7 +182,7 @@
             '<p class="muted text-xs">' + esc(cur.desc || "Isolated logical Redis database with zero-port TLS routing.") + "</p>" +
             '<div class="rr-db-metrics-mini">' +
               '<div class="rr-db-metric-tile"><span>Total Keys</span><strong>' + cur.keys.toLocaleString() + "</strong></div>" +
-              '<div class="rr-db-metric-tile"><span>Expiring / Share</span><strong>' + expPct + "% Â· " + sharePct + "%</strong></div>" +
+              '<div class="rr-db-metric-tile"><span>Expiring / Share</span><strong>' + expPct + "% · " + sharePct + "%</strong></div>" +
               '<div class="rr-db-metric-tile"><span>Connected Apps</span><strong>' + (cur.apps || 0) + " live</strong></div>" +
             "</div>" +
             '<div class="flex gap-6 wrap">' +
@@ -202,7 +202,7 @@
             '<div class="flex gap-6 wrap">' +
               '<button type="button" class="btn btn-cyan btn-xs" data-s-act="uri" data-db="' + cur.db + '">' + IC.key + " Build REDRELAY_URI</button>" +
               '<button type="button" class="btn btn-ghost btn-xs" data-s-act="apps" data-db="' + cur.db + '">' + IC.plug + " View Connected Apps</button>" +
-              '<button type="button" class="btn btn-ghost btn-xs" data-s-act="export" data-db="' + cur.db + '">â¬‡ Export JSON</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-s-act="export" data-db="' + cur.db + '">⬇ Export JSON</button>' +
             "</div>" +
           "</div>" +
         "</div>";
@@ -242,8 +242,8 @@
     m.className = "modal-bg";
     m.innerHTML =
       '<div class="modal" style="max-width:440px;">' +
-        '<div class="modal-head"><h3>' + IC.copy + " Clone / Migrate DB " + fromDb + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrDcClose">âœ•</button></div>' +
-        '<div class="field"><label>Destination DB (0â€“31)</label><input id="rrDcToDb" type="number" min="0" max="31" value="' + ((fromDb + 1) % 32) + '" /></div>' +
+        '<div class="modal-head"><h3>' + IC.copy + " Clone / Migrate DB " + fromDb + '</h3><button type="button" class="btn btn-ghost btn-sm" id="rrDcClose">✕</button></div>' +
+        '<div class="field"><label>Destination DB (0–31)</label><input id="rrDcToDb" type="number" min="0" max="31" value="' + ((fromDb + 1) % 32) + '" /></div>' +
         '<div class="field"><label>Key Pattern Filter</label><input id="rrDcPat" class="mono" value="*" /></div>' +
         '<div class="field"><label>Optional Prefix Added on Destination</label><input id="rrDcPfx" class="mono" placeholder="e.g. stage:" /></div>' +
         '<button type="button" class="btn btn-block" id="rrDcRun">Clone Keys to Target DB</button>' +
@@ -411,7 +411,7 @@
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrAppsPingAllBtn">' + IC.bolt + " Ping All Apps</button>" +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrAppsNoticeBtn">ðŸ“¢ Broadcast Notice</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrAppsNoticeBtn">📢 Broadcast Notice</button>' +
             '<select id="rrAppsAutoSel" style="width:118px;min-height:34px;font-size:12px;" aria-label="Apps Auto Refresh"><option value="0">Sync: Off</option><option value="3">Live: 3s</option><option value="5" selected>Live: 5s</option><option value="10">Live: 10s</option></select>' +
             '<button type="button" class="btn btn-danger btn-sm" id="rrAppsKickAllBtn">' + IC.ban + " Kick All</button>" +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrAppsRefBtn" title="Refresh" aria-label="Refresh">' + IC.sync + "</button>" +
@@ -569,8 +569,8 @@
           '<div class="rr-tok-empty">' +
             '<span class="badge b-cyan">0 ACTIVE SDK CONNECTIONS</span>' +
             "<h4>Waiting for Connected Applications</h4>" +
-            "<p>Connect any Node.js, Python, or WebSocket app using your <code>REDRELAY_URI</code> â€” it will appear here instantaneously with exact received WS ping, IP trust status, GET/SET traffic, and 1-click firewall controls.</p>" +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrAppsJumpUriBtn">' + IC.key + " Open REDRELAY_URI Studio â†’</button>" +
+            "<p>Connect any Node.js, Python, or WebSocket app using your <code>REDRELAY_URI</code> — it will appear here instantaneously with exact received WS ping, IP trust status, GET/SET traffic, and 1-click firewall controls.</p>" +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrAppsJumpUriBtn">' + IC.key + " Open REDRELAY_URI Studio →</button>" +
           "</div>";
       } else {
         mount.innerHTML = '<div class="rr-apps-grid">' + conns.map((c) => {
@@ -595,12 +595,12 @@
             '<div class="rr-tok-meta-pills">' +
               '<span class="badge b-purple">' + esc(c.tokenName) + " (" + esc(c.role) + ")</span>" +
               '<span class="badge b-cyan">Reqs: ' + c.reqCount + " (G:" + c.getCount + "/S:" + c.setCount + ")</span>" +
-              '<span class="badge ' + (c.errorRatePct > 5 ? "b-red" : "b-green") + '">P95: ' + (c.p95Ms != null ? c.p95Ms + "ms" : "--") + " Â· Err " + c.errorRatePct + "%</span>" +
+              '<span class="badge ' + (c.errorRatePct > 5 ? "b-red" : "b-green") + '">P95: ' + (c.p95Ms != null ? c.p95Ms + "ms" : "--") + " · Err " + c.errorRatePct + "%</span>" +
               '<span class="badge b-amber">I/O: ' + fmtBytes((c.bytesIn || 0) + (c.bytesOut || 0)) + "</span>" +
               (c.lastCmd ? ('<span class="badge b-cyan">Last: ' + esc(c.lastCmd) + "</span>") : "") +
             "</div>" +
             '<div class="flex justify-between items-center wrap gap-6 mt-4">' +
-              '<span class="muted text-xs mono">Pings: ' + (c.pingCount || 0) + " Â· Avg: " + (c.avgWsPingMs != null ? c.avgWsPingMs + "ms" : "--") + "</span>" +
+              '<span class="muted text-xs mono">Pings: ' + (c.pingCount || 0) + " · Avg: " + (c.avgWsPingMs != null ? c.avgWsPingMs + "ms" : "--") + "</span>" +
               '<div class="flex gap-4 wrap">' +
                 '<button type="button" class="btn btn-cyan btn-xs" data-ap-ping="' + esc(c.connId) + '">' + IC.bolt + " Ping</button>" +
                 (cleanIp ? ('<button type="button" class="btn btn-amber btn-xs" data-ap-block-ip="' + esc(cleanIp) + '">' + IC.ban + " Block IP</button>") : "") +
@@ -782,7 +782,7 @@
       if (old) old.remove();
       const m = document.createElement("div");
       m.id = "rrApNoticeModal"; m.className = "modal-bg";
-      m.innerHTML = '<div class="modal" style="max-width:440px;"><div class="modal-head"><h3>Broadcast Notice to Connected Apps</h3><button type="button" class="btn btn-ghost btn-sm" id="rrAnClose">âœ•</button></div><div class="field"><label>Advisory Message</label><input id="rrAnMsg" value="Scheduled maintenance in 5 minutes â€” auto-reconnect ready." /></div><button type="button" class="btn btn-block" id="rrAnSend">Send Live Frame</button></div>';
+      m.innerHTML = '<div class="modal" style="max-width:440px;"><div class="modal-head"><h3>Broadcast Notice to Connected Apps</h3><button type="button" class="btn btn-ghost btn-sm" id="rrAnClose">✕</button></div><div class="field"><label>Advisory Message</label><input id="rrAnMsg" value="Scheduled maintenance in 5 minutes — auto-reconnect ready." /></div><button type="button" class="btn btn-block" id="rrAnSend">Send Live Frame</button></div>';
       document.body.appendChild(m);
       m.addEventListener("click", (e) => { if (e.target === m) m.remove(); });
       m.querySelector("#rrAnClose").addEventListener("click", () => m.remove());

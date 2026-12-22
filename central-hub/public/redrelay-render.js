@@ -26,7 +26,7 @@
     const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
     const color = isOom ? "#ef4444" : clamped >= 70 ? "#f59e0b" : "#38bdf8";
     return '<div class="rr-ren-ring rr-hud-meter" style="--hud-col:' + color + ';">' +
-      '<div class="rr-hud-meter-sub">RAM Â· ' + usedMb + "/" + maxMb + " MB</div>" +
+      '<div class="rr-hud-meter-sub">RAM · ' + usedMb + "/" + maxMb + " MB</div>" +
       '<div class="rr-hud-meter-main">' + clamped + "%</div>" +
       '<div class="rr-hud-meter-track"><i style="width:' + clamped + '%"></i></div>' +
     "</div>";
@@ -64,13 +64,13 @@
               '<span class="badge b-purple" id="rrRenHeroRttBadge">AVG RTT --</span>' +
             "</div>" +
             "<h3>24x7 Render Redis Fleet, Anti-Sleep Keep-Alive &amp; Blueprint Engine</h3>" +
-            "<p>Monitor cgroup container memory, control 2mâ€“14m keep-alive pings, rotate service-scoped <code>rrc_</code> credentials, pair HA failover standbys, trigger encrypted deploy hooks, and generate ready-to-deploy blueprints.</p>" +
+            "<p>Monitor cgroup container memory, control 2m–14m keep-alive pings, rotate service-scoped <code>rrc_</code> credentials, pair HA failover standbys, trigger encrypted deploy hooks, and generate ready-to-deploy blueprints.</p>" +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrRenJumpBlueprintBtn">+ Deploy New Service</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrRenPingAllBtn">âš¡ Ping All Now</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrRenJumpCredsBtn">ðŸ”‘ Scoped Keys</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrRenRefreshBtn" title="Refresh Render Fleet" aria-label="Refresh Render Fleet">â†»</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrRenPingAllBtn">⚡ Ping All Now</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrRenJumpCredsBtn">🔑 Scoped Keys</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrRenRefreshBtn" title="Refresh Render Fleet" aria-label="Refresh Render Fleet">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -125,7 +125,7 @@
             "</div>" +
             '<div class="flex gap-8 wrap">' +
               '<button type="button" class="btn btn-sm" id="rrRenKaSaveBtn">Save Keep-Alive Config</button>' +
-              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenKaPingNowBtn">âš¡ Ping /_redrelay/ping Now</button>' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenKaPingNowBtn">⚡ Ping /_redrelay/ping Now</button>' +
             "</div>" +
           "</div>" +
           '<div class="card">' +
@@ -148,7 +148,7 @@
               '<div class="field"><label>Lock to RENDER_SERVICE_ID (Optional)</label><input id="rrRenCredSvcIdIn" placeholder="srv-xxxxxxxx (optional)" /></div>' +
               '<div class="field"><label>Expiry TTL Days (0 = Never)</label><input id="rrRenCredTtlIn" type="number" min="0" max="365" value="0" /></div>' +
             "</div>" +
-            '<button type="button" class="btn btn-sm" id="rrRenCredGenBtn">ðŸ”‘ Create Scoped rrc_ Key</button>' +
+            '<button type="button" class="btn btn-sm" id="rrRenCredGenBtn">🔑 Create Scoped rrc_ Key</button>' +
             '<div id="rrRenCredRevealBox" class="code-box hidden mt-12" style="color:#10b981;font-weight:700;"></div>' +
           "</div>" +
           '<div class="card">' +
@@ -176,7 +176,7 @@
             "</div>" +
             '<div class="flex gap-6 wrap">' +
               '<button type="button" class="btn btn-cyan btn-xs" id="rrRenBpCopyBtn">Copy File</button>' +
-              '<button type="button" class="btn btn-sm" id="rrRenBpDownloadBtn">â¬‡ Download File</button>' +
+              '<button type="button" class="btn btn-sm" id="rrRenBpDownloadBtn">⬇ Download File</button>' +
             "</div>" +
           "</div>" +
           '<div id="rrRenBpCodeBox" class="rr-ren-code mt-12">Generating blueprint...</div>' +
@@ -191,7 +191,7 @@
             '<div class="field"><label>Render Standby Container</label><select id="rrRenHaStandbySel"></select></div>' +
             '<div class="field"><label>Primary Edge Node to Protect (Phone / PC)</label><select id="rrRenHaPrimarySel"></select></div>' +
             '<div class="flex gap-8 wrap mt-8">' +
-              '<button type="button" class="btn btn-sm" id="rrRenHaAttachBtn">ðŸ›¡ Pair as HA Standby + Sync</button>' +
+              '<button type="button" class="btn btn-sm" id="rrRenHaAttachBtn">🛡 Pair as HA Standby + Sync</button>' +
               '<button type="button" class="btn btn-ghost btn-sm" id="rrRenHaDetachBtn">Detach Standby</button>' +
             "</div>" +
           "</div>" +
@@ -201,7 +201,7 @@
           "</div>" +
         "</div>" +
         '<div class="card">' +
-          '<div class="card-title"><span>Quick Render Live Data Inspector</span><div class="flex gap-6 wrap"><select id="rrRenDataNodeSel" style="width:190px;"></select><select id="rrRenDataDbSel" style="width:110px;"></select><button type="button" class="btn btn-cyan btn-xs" id="rrRenDataScanBtn">ðŸ” Scan Keys</button></div></div>' +
+          '<div class="card-title"><span>Quick Render Live Data Inspector</span><div class="flex gap-6 wrap"><select id="rrRenDataNodeSel" style="width:190px;"></select><select id="rrRenDataDbSel" style="width:110px;"></select><button type="button" class="btn btn-cyan btn-xs" id="rrRenDataScanBtn">🔍 Scan Keys</button></div></div>' +
           '<div class="flex gap-8 mb-10"><input id="rrRenDataPatIn" value="*" placeholder="Pattern (e.g. session:* or *)" style="flex:1;" /></div>' +
           '<div class="browser-split">' +
             '<div class="table-scroll" style="max-height:280px;overflow-y:auto;"><table><thead><tr><th>Key</th><th>Type</th><th>TTL</th><th>Mem</th></tr></thead><tbody id="rrRenDataBody"><tr><td colspan="4" class="muted">Select an online Render service and click Scan Keys.</td></tr></tbody></table></div>' +
@@ -221,15 +221,15 @@
               '<input type="range" class="rr-range" id="rrRenTuneMemRange" min="64" max="360" step="8" value="220" />' +
             "</div>" +
             '<div class="field"><label>Eviction Policy</label><select id="rrRenTunePolSel"><option value="allkeys-lru">allkeys-lru (Recommended for Ephemeral Cache)</option><option value="noeviction">noeviction (Strict Durable)</option><option value="volatile-ttl">volatile-ttl (Expiring Keys First)</option><option value="allkeys-lfu">allkeys-lfu (Hot-Key Cache)</option><option value="volatile-lru">volatile-lru</option></select></div>' +
-            '<button type="button" class="btn btn-sm" id="rrRenTuneSaveBtn">âš¡ Apply Live to Render Redis</button>' +
+            '<button type="button" class="btn btn-sm" id="rrRenTuneSaveBtn">⚡ Apply Live to Render Redis</button>' +
           "</div>" +
           '<div class="card">' +
             '<div class="card-title"><span>Encrypted Render Deploy Hook &amp; Redeploy</span><span class="badge b-purple" id="rrRenHookStatusBadge">NOT SET</span></div>' +
             '<div class="field"><label>Render Deploy Hook URL (<code>https://api.render.com/deploy/srv-...</code>)</label><input id="rrRenHookUrlIn" type="password" placeholder="https://api.render.com/deploy/srv-xxx?key=yyy" autocomplete="new-password" /></div>' +
-            '<div class="muted text-xs mb-12" id="rrRenHookHintTxt">Encrypted with AES-256-GCM in MongoDB. Find it in Render Dashboard â†’ Service â†’ Settings â†’ Deploy Hook.</div>' +
+            '<div class="muted text-xs mb-12" id="rrRenHookHintTxt">Encrypted with AES-256-GCM in MongoDB. Find it in Render Dashboard → Service → Settings → Deploy Hook.</div>' +
             '<div class="flex gap-8 wrap">' +
               '<button type="button" class="btn btn-cyan btn-sm" id="rrRenHookSaveBtn">Save Encrypted Hook</button>' +
-              '<button type="button" class="btn btn-amber btn-sm" id="rrRenRedeployBtn">ðŸš€ Trigger Redeploy Now</button>' +
+              '<button type="button" class="btn btn-amber btn-sm" id="rrRenRedeployBtn">🚀 Trigger Redeploy Now</button>' +
               '<button type="button" class="btn btn-danger btn-xs" id="rrRenHookClearBtn">Clear</button>' +
             "</div>" +
           "</div>" +
@@ -264,7 +264,7 @@
     const c = document.getElementById("rrRenSparkCanvas");
     const n = getSelectedRenderNode();
     const lbl = document.getElementById("rrRenSparkNodeLbl");
-    if (lbl) lbl.textContent = n ? (n.nodeName + " Â· " + String(n.region || "cloud").toUpperCase()) : "NO NODE";
+    if (lbl) lbl.textContent = n ? (n.nodeName + " · " + String(n.region || "cloud").toUpperCase()) : "NO NODE";
     if (!c || c.clientWidth === 0) return;
 
     const ctx = c.getContext("2d");
@@ -343,7 +343,7 @@
         '<div class="rr-ren-empty">' +
           '<span class="badge b-cyan mb-10">ZERO RENDER CONTAINERS LINKED</span>' +
           "<h4>Deploy Your First 24x7 Render Redis Cloud Node</h4>" +
-          "<p>Create a service-scoped <code>rrc_</code> key, copy the generated <code>render.yaml</code> or <code>Dockerfile</code>, and deploy on Render â€” it auto-pairs without Chrome and stays awake via 5-minute keep-alive pings.</p>" +
+          "<p>Create a service-scoped <code>rrc_</code> key, copy the generated <code>render.yaml</code> or <code>Dockerfile</code>, and deploy on Render — it auto-pairs without Chrome and stays awake via 5-minute keep-alive pings.</p>" +
           '<div class="flex gap-8 wrap" style="justify-content:center;">' +
             '<button type="button" class="btn btn-sm" data-ren-sub="creds">1. Generate Scoped rrc_ Key</button>' +
             '<button type="button" class="btn btn-cyan btn-sm" data-ren-sub="blueprint">2. Open Deploy Blueprint</button>' +
@@ -361,7 +361,7 @@
       return '<div class="' + cls + '" data-ren-pick="' + esc(n.nodeId) + '">' +
         '<div class="flex justify-between items-center gap-8 wrap">' +
           '<div class="flex items-center gap-6 wrap">' +
-            '<strong style="font-size:15.5px;">â˜ï¸ ' + esc(n.nodeName) + "</strong>" +
+            '<strong style="font-size:15.5px;">☁️ ' + esc(n.nodeName) + "</strong>" +
             '<span class="badge ' + (n.online ? "b-green" : "b-amber") + '">' + (n.online ? "ONLINE" : "SLEEPING") + "</span>" +
             '<span class="badge b-cyan">' + esc(String(n.region || "cloud").toUpperCase()) + "</span>" +
             (n.memory.oomRisk ? '<span class="badge b-red">OOM RISK</span>' : "") +
@@ -376,10 +376,10 @@
           ramRingSvg(n.memory.usedPct, n.memory.usedMb, n.memory.totalMb, n.memory.oomRisk) +
           '<div class="rr-ren-meta-grid">' +
             '<div><span>Service ID</span><strong>' + esc(n.serviceId) + "</strong></div>" +
-            '<div><span>Last Ping / Next</span><strong>' + (p.lastPingMs != null ? (p.lastPingMs + "ms") : "--") + " Â· " + esc(nextCd) + "</strong></div>" +
-            '<div><span>Redis Keys / Mem</span><strong>' + Number(n.redis.totalKeys || 0).toLocaleString() + " Â· " + esc(n.redis.usedMemoryHuman) + "</strong></div>" +
-            '<div><span>Public IP / Up</span><strong>' + esc(n.ip || "â€”") + " Â· " + fmtUptime(n.uptimeSec) + "</strong></div>" +
-            '<div><span>Keep-Alive</span><strong>' + (p.paused ? "PAUSED" : (Math.round((p.intervalMs || 300000) / 60000) + "m Â· " + Number(p.uptimePct ?? 100) + "%")) + "</strong></div>" +
+            '<div><span>Last Ping / Next</span><strong>' + (p.lastPingMs != null ? (p.lastPingMs + "ms") : "--") + " · " + esc(nextCd) + "</strong></div>" +
+            '<div><span>Redis Keys / Mem</span><strong>' + Number(n.redis.totalKeys || 0).toLocaleString() + " · " + esc(n.redis.usedMemoryHuman) + "</strong></div>" +
+            '<div><span>Public IP / Up</span><strong>' + esc(n.ip || "—") + " · " + fmtUptime(n.uptimeSec) + "</strong></div>" +
+            '<div><span>Keep-Alive</span><strong>' + (p.paused ? "PAUSED" : (Math.round((p.intervalMs || 300000) / 60000) + "m · " + Number(p.uptimePct ?? 100) + "%")) + "</strong></div>" +
             '<div><span>HA Standby</span><strong>' + (n.standbyFor && n.standbyFor.length ? (n.standbyFor.length + " primary") : "Direct") + "</strong></div>" +
           "</div>" +
         "</div>" +
@@ -401,11 +401,11 @@
       if (selVal && list.some((x) => valFn(x) === selVal)) el.value = selVal;
     };
 
-    fillSel("rrRenKaNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "â— " : "â—‹ ") + x.nodeName + " (" + x.region + ")", n && n.nodeId);
-    fillSel("rrRenHaStandbySel", nodes, (x) => x.nodeId, (x) => (x.online ? "â— " : "â—‹ ") + x.nodeName, n && n.nodeId);
-    fillSel("rrRenDataNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "â— " : "â—‹ ") + x.nodeName, n && n.nodeId);
-    fillSel("rrRenTuneNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "â— " : "â—‹ ") + x.nodeName + " (" + x.memory.totalMb + "MB)", n && n.nodeId);
-    fillSel("rrRenHaPrimarySel", primaries, (x) => x.nodeId, (x) => (x.online ? "â— " : "â—‹ ") + x.nodeName + " [" + x.runtimeType + "]", null);
+    fillSel("rrRenKaNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "● " : "○ ") + x.nodeName + " (" + x.region + ")", n && n.nodeId);
+    fillSel("rrRenHaStandbySel", nodes, (x) => x.nodeId, (x) => (x.online ? "● " : "○ ") + x.nodeName, n && n.nodeId);
+    fillSel("rrRenDataNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "● " : "○ ") + x.nodeName, n && n.nodeId);
+    fillSel("rrRenTuneNodeSel", nodes, (x) => x.nodeId, (x) => (x.online ? "● " : "○ ") + x.nodeName + " (" + x.memory.totalMb + "MB)", n && n.nodeId);
+    fillSel("rrRenHaPrimarySel", primaries, (x) => x.nodeId, (x) => (x.online ? "● " : "○ ") + x.nodeName + " [" + x.runtimeType + "]", null);
 
     // Keep-Alive panel fields
     if (n) {
@@ -449,7 +449,7 @@
       const hSt = document.getElementById("rrRenHookStatusBadge");
       if (hSt) { hSt.textContent = n.hasDeployHook ? "ENCRYPTED" : "NOT SET"; hSt.className = "badge " + (n.hasDeployHook ? "b-green" : "b-purple"); }
       const hHint = document.getElementById("rrRenHookHintTxt");
-      if (hHint) hHint.textContent = n.hasDeployHook ? ("Saved: " + n.deployHookHint) : "Encrypted with AES-256-GCM in MongoDB. Find it in Render Dashboard â†’ Service â†’ Settings â†’ Deploy Hook.";
+      if (hHint) hHint.textContent = n.hasDeployHook ? ("Saved: " + n.deployHookHint) : "Encrypted with AES-256-GCM in MongoDB. Find it in Render Dashboard → Service → Settings → Deploy Hook.";
     }
 
     // HA Failover mappings list
@@ -459,7 +459,7 @@
       nodes.forEach((rn) => (rn.standbyFor || []).forEach((s) => pairs.push({ renderName: rn.nodeName, renderId: rn.nodeId, ...s })));
       haBox.innerHTML = pairs.length
         ? pairs.map((x) =>
-          '<div class="rr-ren-row"><div><strong>' + esc(x.nodeName) + " â†’ â˜ï¸ " + esc(x.renderName) + '</strong><div class="muted text-xs">' + (x.activeTargetNodeId === x.renderId ? "CURRENTLY SERVING TRAFFIC" : "Warm HA Standby") + '</div></div><span class="badge ' + (x.enabled ? "b-green" : "b-amber") + '">' + (x.enabled ? "ACTIVE" : "OFF") + "</span></div>"
+          '<div class="rr-ren-row"><div><strong>' + esc(x.nodeName) + " → ☁️ " + esc(x.renderName) + '</strong><div class="muted text-xs">' + (x.activeTargetNodeId === x.renderId ? "CURRENTLY SERVING TRAFFIC" : "Warm HA Standby") + '</div></div><span class="badge ' + (x.enabled ? "b-green" : "b-amber") + '">' + (x.enabled ? "ACTIVE" : "OFF") + "</span></div>"
         ).join("")
         : '<div class="muted text-sm">No primary Phone/PC nodes attached to a Render standby yet.</div>';
     }
@@ -470,9 +470,9 @@
     if (credBox) {
       credBox.innerHTML = creds.length
         ? creds.map((c) =>
-          '<div class="rr-ren-row"><div><strong class="mono">' + esc(c.serviceName) + '</strong> <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + esc(String(c.status).toUpperCase()) + '</span><div class="muted text-xs mono">' + esc(c.secretHint) + " Â· gen " + (c.generation || 1) + (c.allowedServiceId ? (" Â· locked " + esc(c.allowedServiceId)) : "") + '</div></div><div class="flex gap-6"><button type="button" class="btn btn-cyan btn-xs" data-ren-cred-rot="' + esc(c.credId) + '">Rotate</button><button type="button" class="btn btn-danger btn-xs" data-ren-cred-rev="' + esc(c.credId) + '">Revoke</button></div></div>'
+          '<div class="rr-ren-row"><div><strong class="mono">' + esc(c.serviceName) + '</strong> <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + esc(String(c.status).toUpperCase()) + '</span><div class="muted text-xs mono">' + esc(c.secretHint) + " · gen " + (c.generation || 1) + (c.allowedServiceId ? (" · locked " + esc(c.allowedServiceId)) : "") + '</div></div><div class="flex gap-6"><button type="button" class="btn btn-cyan btn-xs" data-ren-cred-rot="' + esc(c.credId) + '">Rotate</button><button type="button" class="btn btn-danger btn-xs" data-ren-cred-rev="' + esc(c.credId) + '">Revoke</button></div></div>'
         ).join("")
-        : '<div class="muted text-sm">No Render credentials yet â€” create a scoped <code>rrc_</code> key on the left.</div>';
+        : '<div class="muted text-sm">No Render credentials yet — create a scoped <code>rrc_</code> key on the left.</div>';
     }
 
     if (typeof window.syncAllCustomSelects === "function") window.syncAllCustomSelects();
@@ -482,7 +482,7 @@
     const st = (overviewCache && overviewCache.stats) || {};
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
 
-    setTxt("rrRenHeroLiveTxt", (st.onlineNodes || 0) + " ONLINE Â· " + (st.totalNodes || 0) + " RENDER SERVICES");
+    setTxt("rrRenHeroLiveTxt", (st.onlineNodes || 0) + " ONLINE · " + (st.totalNodes || 0) + " RENDER SERVICES");
     setTxt("rrRenHeroRttBadge", st.avgPingMs != null ? ("AVG PING " + st.avgPingMs + "ms") : "PING READY");
     setTxt("rrRenCntNodes", String(st.totalNodes || 0));
     setTxt("rrRenCntCreds", String(st.activeCredentials || 0));
@@ -598,7 +598,7 @@
       dataKeysCache = items;
       tb.innerHTML = items.length
         ? items.map((k, idx) =>
-          '<tr><td class="mono" style="color:var(--cyan);cursor:pointer;word-break:break-all;" data-ren-kidx="' + idx + '">' + esc(k.key) + '</td><td><span class="badge b-purple">' + esc(k.type) + '</span></td><td class="mono">' + (k.ttl < 0 ? "âˆž" : k.ttl + "s") + '</td><td class="mono muted">' + fmtBytes(k.memBytes) + "</td></tr>"
+          '<tr><td class="mono" style="color:var(--cyan);cursor:pointer;word-break:break-all;" data-ren-kidx="' + idx + '">' + esc(k.key) + '</td><td><span class="badge b-purple">' + esc(k.type) + '</span></td><td class="mono">' + (k.ttl < 0 ? "∞" : k.ttl + "s") + '</td><td class="mono muted">' + fmtBytes(k.memBytes) + "</td></tr>"
         ).join("")
         : '<tr><td colspan="4" class="muted">No keys found in DB ' + db + ".</td></tr>";
     } catch (err) {
@@ -705,7 +705,7 @@
         const nid = document.getElementById("rrRenDataNodeSel").value;
         const db = Number(document.getElementById("rrRenDataDbSel").value || 0);
         if (!item || !nid) return;
-        document.getElementById("rrRenDataKeyLbl").textContent = "DB " + db + " Â· " + item.key + " (" + item.type + ")";
+        document.getElementById("rrRenDataKeyLbl").textContent = "DB " + db + " · " + item.key + " (" + item.type + ")";
         document.getElementById("rrRenDataValBox").textContent = "Loading value...";
         try {
           const r = await window.api("/api/nodes/" + encodeURIComponent(nid) + "/admin", {

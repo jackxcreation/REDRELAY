@@ -50,11 +50,11 @@
   }
 
   function avatarGlyph(username, emblem) {
-    if (emblem === "bolt") return "âš¡";
-    if (emblem === "shield") return "ðŸ›¡";
+    if (emblem === "bolt") return "⚡";
+    if (emblem === "shield") return "🛡";
     if (emblem === "terminal") return ">_";
-    if (emblem === "rocket") return "ðŸš€";
-    if (emblem === "globe") return "ðŸŒ";
+    if (emblem === "rocket") return "🚀";
+    if (emblem === "globe") return "🌐";
     return String(username || "RR").slice(0, 2).toUpperCase();
   }
 
@@ -115,7 +115,7 @@
                 '<span class="badge b-cyan mono" id="rrPfCompBadge">0% COMPLETE</span>' +
               "</div>" +
               '<h3 id="rrPfHeroName">Loading profile...</h3>' +
-              '<p id="rrPfHeroMeta">@username Â· email Â· Member since --</p>' +
+              '<p id="rrPfHeroMeta">@username · email · Member since --</p>' +
             "</div>" +
           "</div>" +
           '<div class="flex items-center gap-8 wrap">' +
@@ -128,7 +128,7 @@
 
       // 2. FOCUSED 3-CELL ACCOUNT SUMMARY STRIP
       '<div class="rr-pf-kpi-grid" data-pf-reveal="up">' +
-        '<div class="rr-pf-kpi"><span>Connected Accounts</span><strong id="rrPfKpiConn">0 / 4</strong><small id="rrPfKpiConnSub">GitHub Â· Render Â· Telegram Â· Webhook</small></div>' +
+        '<div class="rr-pf-kpi"><span>Connected Accounts</span><strong id="rrPfKpiConn">0 / 4</strong><small id="rrPfKpiConnSub">GitHub · Render · Telegram · Webhook</small></div>' +
         '<div class="rr-pf-kpi"><span>Active Sessions</span><strong id="rrPfKpiSess">1</strong><small id="rrPfKpiLogins">0 total logins</small></div>' +
         '<div class="rr-pf-kpi"><span>Linked Nodes</span><strong id="rrPfKpiNodes">0</strong><small id="rrPfKpiOn">0 online now</small></div>' +
       "</div>" +
@@ -182,7 +182,7 @@
             '<div class="flex justify-between items-center gap-8"><strong style="font-size:16px;">' + IC.github + ' GitHub Account</strong><span class="badge b-amber" id="rrPfGhBadge">DISCONNECTED</span></div>' +
             '<div id="rrPfGhBody" class="muted text-xs">Connect GitHub OAuth or PAT to orchestrate Blue-Green cloud Redis runners &amp; workflow history.</div>' +
             '<div class="flex gap-6 wrap mt-4">' +
-              '<button type="button" class="btn btn-cyan btn-xs" data-pf-nav="github">Open GitHub Studio â†’</button>' +
+              '<button type="button" class="btn btn-cyan btn-xs" data-pf-nav="github">Open GitHub Studio →</button>' +
               '<button type="button" class="btn btn-danger btn-xs hidden" id="rrPfGhDiscBtn">Disconnect GitHub</button>' +
             "</div>" +
           "</div>" +
@@ -192,8 +192,8 @@
             '<div class="flex justify-between items-center gap-8"><strong style="font-size:16px;">' + IC.cloud + ' Render Cloud Account</strong><span class="badge b-amber" id="rrPfRenBadge">NOT LINKED</span></div>' +
             '<div id="rrPfRenBody" class="muted text-xs">Link 24x7 Render Redis containers with scoped rrc_ credentials and 5-min anti-sleep keep-alive.</div>' +
             '<div class="flex gap-6 wrap mt-4">' +
-              '<button type="button" class="btn btn-cyan btn-xs" data-pf-nav="render">Open Render Studio â†’</button>' +
-              '<button type="button" class="btn btn-ghost btn-xs" data-pf-nav="devices">HA Failover â†’</button>' +
+              '<button type="button" class="btn btn-cyan btn-xs" data-pf-nav="render">Open Render Studio →</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-pf-nav="devices">HA Failover →</button>' +
             "</div>" +
           "</div>" +
 
@@ -250,7 +250,7 @@
               '<strong style="font-size:16px;">' + IC.mail + ' Email Alerts &amp; Verification</strong>' +
               '<div class="flex items-center gap-6"><span class="badge b-amber" id="rrPfEmStageBadge">IN PRODUCTION</span><span class="badge b-purple" id="rrPfEmVerifyBadge">UNVERIFIED</span></div>' +
             "</div>" +
-            '<div class="muted text-xs" id="rrPfEmHint">Dedicated Email Server bridge is currently <strong>In Production</strong>. Configure your alert email &amp; verification preferences now â€” delivery activates automatically once the Email Server goes live.</div>' +
+            '<div class="muted text-xs" id="rrPfEmHint">Dedicated Email Server bridge is currently <strong>In Production</strong>. Configure your alert email &amp; verification preferences now — delivery activates automatically once the Email Server goes live.</div>' +
             '<div class="rr-pf-em-form-grid" id="rrPfEmFormGrid">' +
               '<div class="field" style="margin:0;"><label>Alert &amp; Verification Email</label><input id="rrPfEmAddrIn" type="email" class="mono" placeholder="you@domain.com" autocomplete="email" /><div id="rrPfEmVerifiedBar" class="rr-pf-em-status-row hidden"><span class="rr-pf-em-status-ok" id="rrPfEmVerifiedTxt">Email verified and active.</span><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmChangeBtn">Change Email</button></div><div id="rrPfEmCancelBar" class="rr-pf-em-status-row hidden"><span id="rrPfEmPendingNote">Enter your new email, click Send Code, then Verify.</span><button type="button" class="btn btn-ghost btn-xs" id="rrPfEmCancelChangeBtn">Cancel</button></div></div>' +
               '<div class="field" id="rrPfEmCodeWrap" style="margin:0;"><label>6-Digit Verification Code</label><div class="rr-pf-em-otp-row"><input id="rrPfEmCodeIn" type="text" class="mono" maxlength="6" placeholder="123456" autocomplete="one-time-code" /><button type="button" class="btn btn-ghost btn-sm" id="rrPfEmSendCodeBtn">Send Code</button><button type="button" class="btn btn-cyan btn-sm" id="rrPfEmVerifyBtn">Verify</button></div></div>' +
@@ -272,7 +272,7 @@
 
         // Upcoming Connectors Roadmap + Early-Access Waitlist Votes
         '<div class="card">' +
-          '<div class="card-title"><span>ðŸš€ Upcoming Connectors Roadmap (Vote for Early Access)</span><span class="badge b-purple">COMING SOON</span></div>' +
+          '<div class="card-title"><span>🚀 Upcoming Connectors Roadmap (Vote for Early Access)</span><span class="badge b-purple">COMING SOON</span></div>' +
           '<div class="rr-pf-road-grid" id="rrPfRoadGrid"></div>' +
         "</div>" +
       "</div>" +
@@ -283,9 +283,9 @@
           '<div class="flex justify-between items-center wrap gap-10">' +
             '<div>' +
               '<div class="card-title" style="margin-bottom:4px;"><span>' + IC.lock + ' Password &amp; Active Sessions</span><span class="badge b-cyan" id="rrPfPwAgeB">--</span></div>' +
-              '<div class="muted text-xs">Password rotation and active browser session management live in one canonical place under Settings â†’ Account &amp; Security.</div>' +
+              '<div class="muted text-xs">Password rotation and active browser session management live in one canonical place under Settings → Account &amp; Security.</div>' +
             '</div>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrPfGoSettingsSecBtn">Manage in Settings â†’</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrPfGoSettingsSecBtn">Manage in Settings →</button>' +
           '</div>' +
         '</div>' +
         '<div class="grid grid-2 mb-14">' +
@@ -307,8 +307,8 @@
             '<div class="card-title"><span>' + IC.sparkles + ' Theme &amp; Accent Color Studio</span><span class="badge b-cyan">INSTANT APPLY</span></div>' +
             '<div class="muted text-xs mb-6">Console Theme:</div>' +
             '<div class="grid grid-2 mb-14" style="gap:8px;" id="rrPfThemeRow">' +
-              '<button type="button" class="rr-pf-swatch" data-pf-theme="dark"><strong>ðŸŒ™ Obsidian Dark</strong><div class="muted text-xs">Liquid Glass Night</div></button>' +
-              '<button type="button" class="rr-pf-swatch" data-pf-theme="light"><strong>â˜€ï¸ Frosted Pearl</strong><div class="muted text-xs">Clean Daylight Glass</div></button>' +
+              '<button type="button" class="rr-pf-swatch" data-pf-theme="dark"><strong>🌙 Obsidian Dark</strong><div class="muted text-xs">Liquid Glass Night</div></button>' +
+              '<button type="button" class="rr-pf-swatch" data-pf-theme="light"><strong>☀️ Frosted Pearl</strong><div class="muted text-xs">Clean Daylight Glass</div></button>' +
             "</div>" +
             '<div class="muted text-xs mb-6">Accent Color Aura:</div>' +
             '<div class="grid grid-4" style="gap:8px;" id="rrPfAccentRow">' +
@@ -340,13 +340,13 @@
           "</div>" +
           '<div class="card">' +
             '<div class="card-title"><span>Data Portability &amp; Emergency Controls</span><span class="badge b-red">SECURITY</span></div>' +
-            '<p class="muted text-xs mb-12">Export your sanitized account profile, linked fleet inventory, scoped token metadata, and audit trail as JSON â€” zero secrets included.</p>' +
+            '<p class="muted text-xs mb-12">Export your sanitized account profile, linked fleet inventory, scoped token metadata, and audit trail as JSON — zero secrets included.</p>' +
             '<div class="flex gap-8 wrap mb-14">' +
               '<button type="button" class="btn btn-cyan btn-sm" id="rrPfExportBtn2">' + IC.dl + " Download Full Account JSON</button>" +
             "</div>" +
             '<div class="card-title" style="color:var(--red);">Danger Zone</div>' +
             '<div class="flex gap-8 wrap">' +
-              '<button type="button" class="btn btn-danger btn-sm" id="rrPfPanicAllBtn">ðŸš¨ Panic Revoke ALL API Tokens</button>' +
+              '<button type="button" class="btn btn-danger btn-sm" id="rrPfPanicAllBtn">🚨 Panic Revoke ALL API Tokens</button>' +
               '<button type="button" class="btn btn-ghost btn-sm" id="rrPfSignOutBtn">Sign Out This Session</button>' +
             "</div>" +
           "</div>" +
@@ -371,7 +371,7 @@
         connected: it.github && it.github.connected,
         badge: it.github && it.github.connected ? ("@" + it.github.username) : "NOT CONNECTED",
         desc: it.github && it.github.connected
-          ? ("Repo: " + (it.github.repo || "redrelay-cloud-runner") + " Â· Slot " + String(it.github.activeSlot || "a").toUpperCase() + " Â· " + (it.github.rotationCount || 0) + " rotations")
+          ? ("Repo: " + (it.github.repo || "redrelay-cloud-runner") + " · Slot " + String(it.github.activeSlot || "a").toUpperCase() + " · " + (it.github.rotationCount || 0) + " rotations")
           : "Link GitHub OAuth or PAT to run automated Blue-Green Redis runners in GitHub Actions.",
         cta: "Open GitHub Studio",
         nav: "github"
@@ -381,7 +381,7 @@
         icon: IC.cloud,
         title: "Render Cloud 24x7 Containers",
         connected: it.render && it.render.connected,
-        badge: it.render && it.render.connected ? (it.render.servicesCount + " Service(s) Â· " + it.render.credentialsCount + " Key(s)") : "NOT LINKED",
+        badge: it.render && it.render.connected ? (it.render.servicesCount + " Service(s) · " + it.render.credentialsCount + " Key(s)") : "NOT LINKED",
         desc: it.render && it.render.connected
           ? (it.render.onlineCount + " / " + it.render.servicesCount + " Render nodes online with 5-minute anti-sleep ping-pong keep-alive.")
           : "Deploy a free Render Redis standby container with zero-downtime auto-failover.",
@@ -425,11 +425,11 @@
       host.innerHTML =
         '<div class="rr-pf-swipe-card slide-' + swipeDir + ' flex justify-between items-center wrap gap-12">' +
           '<div style="flex:1;min-width:240px;">' +
-            '<div class="flex items-center gap-8 wrap mb-6"><span class="badge ' + (cur.connected ? "b-green" : "b-amber") + '">' + (cur.connected ? "â— CONNECTED" : "â—‹ AVAILABLE") + '</span><span class="badge b-cyan mono">' + esc(cur.badge) + "</span></div>" +
+            '<div class="flex items-center gap-8 wrap mb-6"><span class="badge ' + (cur.connected ? "b-green" : "b-amber") + '">' + (cur.connected ? "● CONNECTED" : "○ AVAILABLE") + '</span><span class="badge b-cyan mono">' + esc(cur.badge) + "</span></div>" +
             '<h4 style="font-size:18px;font-weight:850;margin-bottom:4px;">' + cur.icon + " " + esc(cur.title) + "</h4>" +
             '<p class="muted text-xs">' + esc(cur.desc) + "</p>" +
           "</div>" +
-          '<button type="button" class="btn btn-cyan btn-sm" ' + (cur.nav ? ('data-pf-nav="' + esc(cur.nav) + '"') : ('data-pf-sub="' + esc(cur.sub) + '"')) + ">" + esc(cur.cta) + " â†’</button>" +
+          '<button type="button" class="btn btn-cyan btn-sm" ' + (cur.nav ? ('data-pf-nav="' + esc(cur.nav) + '"') : ('data-pf-sub="' + esc(cur.sub) + '"')) + ">" + esc(cur.cta) + " →</button>" +
         "</div>";
     }
   }
@@ -487,7 +487,7 @@
     setTxt("rrPfRoleBadge", String(u.role || "user").toUpperCase());
     setTxt("rrPfCompBadge", (u.completionPct || 0) + "% PROFILE");
     setTxt("rrPfHeroName", m.displayName || ("@" + (u.username || "operator")));
-    setTxt("rrPfHeroMeta", "@" + (u.username || "") + " Â· " + (u.email || "") + " Â· Joined " + (u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "--"));
+    setTxt("rrPfHeroMeta", "@" + (u.username || "") + " · " + (u.email || "") + " · Joined " + (u.createdAt ? new Date(u.createdAt).toLocaleDateString() : "--"));
 
     const ring = document.getElementById("rrPfSecRingHost");
     if (ring) ring.innerHTML = scoreRingSvg(sec.score, sec.grade);
@@ -527,11 +527,11 @@
     if (emGrid) {
       const ems = [
         { id: "initials", lbl: "Initials", g: String(u.username || "RR").slice(0, 2).toUpperCase() },
-        { id: "bolt", lbl: "Bolt", g: "âš¡" },
-        { id: "shield", lbl: "Shield", g: "ðŸ›¡" },
+        { id: "bolt", lbl: "Bolt", g: "⚡" },
+        { id: "shield", lbl: "Shield", g: "🛡" },
         { id: "terminal", lbl: "CLI", g: ">_" },
-        { id: "rocket", lbl: "Rocket", g: "ðŸš€" },
-        { id: "globe", lbl: "Edge", g: "ðŸŒ" }
+        { id: "rocket", lbl: "Rocket", g: "🚀" },
+        { id: "globe", lbl: "Edge", g: "🌐" }
       ];
       emGrid.innerHTML = ems.map((e) =>
         '<button type="button" class="rr-pf-swatch' + (e.id === selectedEmblem ? " selected" : "") + '" data-av-emblem="' + esc(e.id) + '"><div style="font-size:17px;margin-bottom:4px;">' + esc(e.g) + "</div>" + esc(e.lbl) + "</button>"
@@ -542,7 +542,7 @@
     if (acctBox) {
       acctBox.innerHTML =
         '<div class="rr-tok-check-row"><span>Username</span><strong class="mono">@' + esc(u.username) + "</strong></div>" +
-        '<div class="rr-tok-check-row"><span>Last Login</span><strong class="mono">' + (u.lastLoginAt ? esc(new Date(u.lastLoginAt).toLocaleString()) : "Current") + (u.lastLoginIp ? (" Â· " + esc(u.lastLoginIp)) : "") + "</strong></div>" +
+        '<div class="rr-tok-check-row"><span>Last Login</span><strong class="mono">' + (u.lastLoginAt ? esc(new Date(u.lastLoginAt).toLocaleString()) : "Current") + (u.lastLoginIp ? (" · " + esc(u.lastLoginIp)) : "") + "</strong></div>" +
         '<div class="rr-tok-check-row"><span>Cloud Bootstrap Key</span><strong class="mono">' + esc(u.cloudBootstrapKeyHint || "Not generated") + "</strong></div>";
     }
 
@@ -550,10 +550,10 @@
     const gh = it.github || {};
     document.getElementById("rrPfCardGh").classList.toggle("is-live", Boolean(gh.connected));
     const ghB = document.getElementById("rrPfGhBadge");
-    if (ghB) { ghB.textContent = gh.connected ? ("@" + gh.username + (gh.online ? " Â· LIVE" : "")) : "DISCONNECTED"; ghB.className = "badge " + (gh.connected ? "b-green" : "b-amber"); }
+    if (ghB) { ghB.textContent = gh.connected ? ("@" + gh.username + (gh.online ? " · LIVE" : "")) : "DISCONNECTED"; ghB.className = "badge " + (gh.connected ? "b-green" : "b-amber"); }
     document.getElementById("rrPfGhDiscBtn").classList.toggle("hidden", !gh.connected);
     document.getElementById("rrPfGhBody").innerHTML = gh.connected
-      ? ('<div class="rr-tok-check-row"><span>Repository</span><strong class="mono">' + esc(gh.repo) + '</strong></div><div class="rr-tok-check-row"><span>Auth / Slot / Rotations</span><strong class="mono">' + esc(String(gh.authMethod || "token").toUpperCase()) + " Â· Slot " + esc(String(gh.activeSlot || "a").toUpperCase()) + " Â· " + (gh.rotationCount || 0) + "x</strong></div>")
+      ? ('<div class="rr-tok-check-row"><span>Repository</span><strong class="mono">' + esc(gh.repo) + '</strong></div><div class="rr-tok-check-row"><span>Auth / Slot / Rotations</span><strong class="mono">' + esc(String(gh.authMethod || "token").toUpperCase()) + " · Slot " + esc(String(gh.activeSlot || "a").toUpperCase()) + " · " + (gh.rotationCount || 0) + "x</strong></div>")
       : "Connect your GitHub account via OAuth or PAT to manage Blue-Green cloud Redis workflows.";
 
     const ren = it.render || {};
@@ -569,7 +569,7 @@
     const tgB = document.getElementById("rrPfTgBadge");
     if (tgB) {
       const lbl = tg.connected
-        ? (tg.mode === "official" ? ("OFFICIAL BOT Â· " + (tg.telegramUsername ? ("@" + tg.telegramUsername) : tg.chatId)) : ("CUSTOM Â· " + tg.chatId))
+        ? (tg.mode === "official" ? ("OFFICIAL BOT · " + (tg.telegramUsername ? ("@" + tg.telegramUsername) : tg.chatId)) : ("CUSTOM · " + tg.chatId))
         : "READY TO CONNECT";
       tgB.textContent = lbl;
       tgB.className = "badge " + (tg.connected ? "b-green" : "b-cyan");
@@ -580,7 +580,7 @@
     setVal("rrPfTgChatIn", tg.chatId || "");
     if (tg.connected) {
       const modeTxt = tg.mode === "official" ? ("Connected via Official Bot @" + (tg.botUsername || "RedRelayBot")) : ("Encrypted Bot Token: " + tg.tokenHint);
-      setTxt("rrPfTgHint", modeTxt + (tg.lastTestAt ? (" Â· Last test: " + (tg.lastTestOk ? "OK" : "FAILED")) : ""));
+      setTxt("rrPfTgHint", modeTxt + (tg.lastTestAt ? (" · Last test: " + (tg.lastTestOk ? "OK" : "FAILED")) : ""));
     }
 
     const wh = it.webhook || {};
@@ -588,7 +588,7 @@
     const whB = document.getElementById("rrPfWhBadge");
     if (whB) { whB.textContent = wh.connected ? (String(wh.provider || "HOOK").toUpperCase() + " LIVE") : "NOT SET"; whB.className = "badge " + (wh.connected ? "b-green" : "b-amber"); }
     document.getElementById("rrPfWhDiscBtn").classList.toggle("hidden", !wh.connected);
-    if (wh.connected) setTxt("rrPfWhHint", "Encrypted Endpoint: " + wh.urlHint + (wh.lastTestAt ? (" Â· Last test: " + (wh.lastTestOk ? "OK" : "FAILED")) : ""));
+    if (wh.connected) setTxt("rrPfWhHint", "Encrypted Endpoint: " + wh.urlHint + (wh.lastTestAt ? (" · Last test: " + (wh.lastTestOk ? "OK" : "FAILED")) : ""));
 
     const em = it.email || {};
     const emCard = document.getElementById("rrPfCardEmail");
@@ -649,14 +649,14 @@
     const chkEl = document.getElementById("rrPfSecChecksBox");
     if (chkEl) {
       chkEl.innerHTML = (sec.checks || []).map((c) =>
-        '<div class="rr-tok-check-row"><span>' + (c.ok ? "âœ… " : "âš ï¸ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
+        '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
       ).join("");
     }
 
     const sessEl = document.getElementById("rrPfSessList");
     if (sessEl) {
       sessEl.innerHTML = (profileCache.sessions || []).map((s) =>
-        '<div class="rr-tok-check-row"><div><strong>' + esc(s.parsed && s.parsed.label || "Browser") + (s.current ? ' <span class="badge b-green">THIS DEVICE</span>' : "") + '</strong><div class="muted text-xs mono">' + esc(s.ip) + " Â· " + esc(new Date(s.createdAt).toLocaleString()) + '</div></div>' + (!s.current ? ('<button type="button" class="btn btn-danger btn-xs" data-pf-rev-sess="' + esc(s.id) + '">Revoke</button>') : "") + "</div>"
+        '<div class="rr-tok-check-row"><div><strong>' + esc(s.parsed && s.parsed.label || "Browser") + (s.current ? ' <span class="badge b-green">THIS DEVICE</span>' : "") + '</strong><div class="muted text-xs mono">' + esc(s.ip) + " · " + esc(new Date(s.createdAt).toLocaleString()) + '</div></div>' + (!s.current ? ('<button type="button" class="btn btn-danger btn-xs" data-pf-rev-sess="' + esc(s.id) + '">Revoke</button>') : "") + "</div>"
       ).join("") || '<div class="muted">No active sessions.</div>';
     }
 

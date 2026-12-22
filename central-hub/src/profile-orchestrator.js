@@ -573,7 +573,7 @@ function attachProfileRoutes(app, deps) {
         await assertSafeWebhookUrl(rawUrl);
         urlEnc = encryptSecret(rawUrl);
         const u = new URL(rawUrl);
-        urlHint = u.protocol + "//" + u.host + "/â€¢â€¢â€¢" + rawUrl.slice(-6);
+        urlHint = u.protocol + "//" + u.host + "/•••" + rawUrl.slice(-6);
         provider = /discord\.com|discordapp\.com/i.test(u.host) ? "discord" : /hooks\.slack\.com/i.test(u.host) ? "slack" : "custom";
       }
       if (!urlEnc) return res.status(400).json({ ok: false, error: "Enter a valid HTTPS webhook URL" });
@@ -609,7 +609,7 @@ function attachProfileRoutes(app, deps) {
       if (!rawUrl) return res.status(400).json({ ok: false, error: "Could not decrypt webhook URL" });
       await assertSafeWebhookUrl(rawUrl);
 
-      const textMsg = "âš¡ RedRelay Hub Webhook Verified for @" + userDoc.username + " (" + new Date().toISOString() + ")";
+      const textMsg = "⚡ RedRelay Hub Webhook Verified for @" + userDoc.username + " (" + new Date().toISOString() + ")";
       const payload = wh.provider === "discord"
         ? { content: textMsg }
         : wh.provider === "slack"

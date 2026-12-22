@@ -120,7 +120,7 @@
     m.setAttribute("aria-modal", "true");
     m.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>' + IC.key + ' Instant Scoped REDRELAY_URI Generated</h3><button type="button" class="btn btn-ghost btn-sm" id="rrOuClose">âœ•</button></div>' +
+        '<div class="modal-head"><h3>' + IC.key + ' Instant Scoped REDRELAY_URI Generated</h3><button type="button" class="btn btn-ghost btn-sm" id="rrOuClose">✕</button></div>' +
         '<div class="alert alert-ok">Shown once &amp; HMAC-SHA256 hashed in MongoDB. Paste this single line into your backend <code>.env</code>!</div>' +
         '<div class="rr-tok-reveal-glow mb-12" id="rrOuEnv"></div>' +
         '<div class="flex gap-8 wrap"><button type="button" class="btn" style="flex:2;" id="rrOuCopyEnv">Copy .env Line</button><button type="button" class="btn btn-cyan" style="flex:1;" id="rrOuCopyTok">Copy Raw jrt_</button></div>' +
@@ -163,7 +163,7 @@
             '<button type="button" class="rr-ov-mode-btn active" data-ov-mode="hybrid">Hybrid</button>' +
             '<button type="button" class="rr-ov-mode-btn" data-ov-mode="pro">Pro Ops</button>' +
           "</div>" +
-          '<button type="button" class="btn btn-ghost btn-xs" id="rrOvSoundBtn" title="Toggle Alert Chime">ðŸ”• Sound: OFF</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" id="rrOvSoundBtn" title="Toggle Alert Chime">🔕 Sound: OFF</button>' +
         "</div>" +
       "</div>" +
 
@@ -203,8 +203,8 @@
           "</div>" +
           '<div class="flex gap-6 wrap">' +
             '<button type="button" class="btn btn-ghost btn-xs" id="rrOvTestAlertBtn">Test Alert</button>' +
-            '<button type="button" class="btn btn-cyan btn-xs hidden" id="rrOvResAllAlBtn">âœ“ Resolve All</button>' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="alerts">Open Alert Center â†’</button>' +
+            '<button type="button" class="btn btn-cyan btn-xs hidden" id="rrOvResAllAlBtn">✓ Resolve All</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="alerts">Open Alert Center →</button>' +
           "</div>" +
         "</div>" +
         '<div id="rrOvAlItemsMount"></div>' +
@@ -228,11 +228,11 @@
 
       // 5. 8-CELL EXECUTIVE KPI MATRIX
       '<div id="ovSecKpis" class="rr-ov-kpi-grid" data-ov-reveal="up" data-ov-delay="80">' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Redis Memory</span><span class="badge b-green" id="rrOvMemPctB">0%</span></div><div class="rr-ov-kpi-val" id="rrOvKpiMem">--</div><div class="rr-ov-kpi-sub" id="rrOvKpiMemSub">Max: -- Â· Peak: --</div><div class="bar-bg mt-6"><div class="bar-fill" id="rrOvMemBar" style="width:0%"></div></div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Throughput &amp; RTT</span><span class="badge b-cyan" id="rrOvRttB">--</span></div><div class="rr-ov-kpi-val" id="rrOvKpiOps">0 ops/s</div><div class="rr-ov-kpi-sub" id="rrOvKpiOpsSub">P50: -- Â· P95: --</div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Cache &amp; HotCache</span><span class="badge b-purple" id="rrOvHcB">HC --</span></div><div class="rr-ov-kpi-val" id="rrOvKpiHit">100%</div><div class="rr-ov-kpi-sub" id="rrOvKpiHitSub">Hits: 0 Â· Miss: 0</div><div class="bar-bg mt-6"><div class="bar-fill" id="rrOvHitBar" style="width:100%"></div></div></div>' +
-        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Keys &amp; Active DBs</span><span class="badge b-cyan" id="rrOvDbsB">0/32</span></div><div class="rr-ov-kpi-val" id="rrOvKpiKeys">0</div><div class="rr-ov-kpi-sub" id="rrOvKpiEvSub">Exp: 0 Â· Evict: 0</div></div>' +
-        '<!-- v5.7 6-cell KPI --><div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Fleet &amp; Active Apps</span><span class="badge b-green" id="rrOvFltB">0/0</span></div><div class="rr-ov-kpi-val" id="rrOvKpiFlt">0 Online</div><div class="rr-ov-kpi-sub" id="rrOvKpiFltSub">Ph Â· PC Â· Render Â· GH</div></div>' +
+        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Redis Memory</span><span class="badge b-green" id="rrOvMemPctB">0%</span></div><div class="rr-ov-kpi-val" id="rrOvKpiMem">--</div><div class="rr-ov-kpi-sub" id="rrOvKpiMemSub">Max: -- · Peak: --</div><div class="bar-bg mt-6"><div class="bar-fill" id="rrOvMemBar" style="width:0%"></div></div></div>' +
+        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Throughput &amp; RTT</span><span class="badge b-cyan" id="rrOvRttB">--</span></div><div class="rr-ov-kpi-val" id="rrOvKpiOps">0 ops/s</div><div class="rr-ov-kpi-sub" id="rrOvKpiOpsSub">P50: -- · P95: --</div></div>' +
+        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Cache &amp; HotCache</span><span class="badge b-purple" id="rrOvHcB">HC --</span></div><div class="rr-ov-kpi-val" id="rrOvKpiHit">100%</div><div class="rr-ov-kpi-sub" id="rrOvKpiHitSub">Hits: 0 · Miss: 0</div><div class="bar-bg mt-6"><div class="bar-fill" id="rrOvHitBar" style="width:100%"></div></div></div>' +
+        '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Keys &amp; Active DBs</span><span class="badge b-cyan" id="rrOvDbsB">0/32</span></div><div class="rr-ov-kpi-val" id="rrOvKpiKeys">0</div><div class="rr-ov-kpi-sub" id="rrOvKpiEvSub">Exp: 0 · Evict: 0</div></div>' +
+        '<!-- v5.7 6-cell KPI --><div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Fleet &amp; Active Apps</span><span class="badge b-green" id="rrOvFltB">0/0</span></div><div class="rr-ov-kpi-val" id="rrOvKpiFlt">0 Online</div><div class="rr-ov-kpi-sub" id="rrOvKpiFltSub">Ph · PC · Render · GH</div></div>' +
         '<div class="rr-ov-kpi"><div class="rr-ov-kpi-head"><span>Incidents &amp; Hub</span><span class="badge b-green" id="rrOvHubB">READY</span></div><div class="rr-ov-kpi-val" id="rrOvKpiAl">0 open</div><div class="rr-ov-kpi-sub" id="rrOvKpiErr24">24h Errors: 0</div></div>' +
       "</div>" +
 
@@ -255,9 +255,9 @@
         '<div class="card" data-ov-reveal="left">' +
           '<div class="card-title"><span>' + IC.term + ' Live Mini Redis Sandbox (Test in 2 Seconds!)</span><span class="badge b-green">REAL REDIS</span></div>' +
           '<div class="grid grid-3" style="gap:8px;">' +
-            '<div class="field"><label>DB (0â€“31)</label><input id="rrSbDb" type="number" min="0" max="31" value="0" /></div>' +
+            '<div class="field"><label>DB (0–31)</label><input id="rrSbDb" type="number" min="0" max="31" value="0" /></div>' +
             '<div class="field"><label>Key Name</label><input id="rrSbKey" class="mono" value="hello:redrelay" /></div>' +
-            '<div class="field"><label>TTL (sec, 0=âˆž)</label><input id="rrSbTtl" type="number" min="0" max="86400" value="300" /></div>' +
+            '<div class="field"><label>TTL (sec, 0=∞)</label><input id="rrSbTtl" type="number" min="0" max="86400" value="300" /></div>' +
           "</div>" +
           '<div class="field"><label>Value (for SET)</label><input id="rrSbVal" class="mono" value="{\\"status\\":\\"live\\",\\"engine\\":\\"RedRelay\\"}" /></div>' +
           '<div class="flex gap-6 wrap mb-10">' +
@@ -265,12 +265,12 @@
             '<button type="button" class="btn btn-cyan btn-sm" data-sb-op="GET">GET Key</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-sb-op="INCR">INCR +1</button>' +
             '<button type="button" class="btn btn-danger btn-xs" data-sb-op="DEL">DEL</button>' +
-            '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="browser">Open Data Browser â†’</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="browser">Open Data Browser →</button>' +
           "</div>" +
           '<div id="rrSbOut" class="code-box" style="min-height:84px;">Click SET Key or GET Key to verify real end-to-end execution on your active node.</div>' +
         "</div>" +
         '<div class="card" data-ov-reveal="right">' +
-          '<div class="card-title"><span>' + IC.key + ' Permanent Endpoints &amp; 1-Line SDK Quickstart</span><button type="button" class="btn btn-cyan btn-xs" id="rrOvGenUriBtn2">âš¡ Generate Scoped URI</button></div>' +
+          '<div class="card-title"><span>' + IC.key + ' Permanent Endpoints &amp; 1-Line SDK Quickstart</span><button type="button" class="btn btn-cyan btn-xs" id="rrOvGenUriBtn2">⚡ Generate Scoped URI</button></div>' +
           '<div class="rr-tok-uri-strip mb-8"><code id="rrOvEpUri">redrelay://...</code><button type="button" class="btn btn-cyan btn-xs" data-ov-copy="rrOvEpUri">Copy</button></div>' +
           '<div class="rr-tok-uri-strip mb-8"><code id="rrOvEpHttps">https://...</code><button type="button" class="btn btn-ghost btn-xs" data-ov-copy="rrOvEpHttps">Copy</button></div>' +
           '<div class="chips mb-8" id="rrOvLangChips">' +
@@ -290,7 +290,7 @@
           '<div id="rrOvDocBox" class="muted text-xs">Loading connection health checks...</div>' +
         "</div>" +
         '<div class="card" data-ov-reveal="right">' +
-          '<div class="card-title"><span>Request Stages &amp; Hardware Summary</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="perf">Performance Center â†’</button></div>' +
+          '<div class="card-title"><span>Request Stages &amp; Hardware Summary</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="perf">Performance Center →</button></div>' +
           '<div class="rr-flt-mgrid mb-10" id="rrOvHwGrid"></div>' +
           '<div id="rrOvWfBox" style="max-height:190px;overflow-y:auto;" class="muted text-xs">Run Live Ping or SDK traffic to inspect Hub / Net / Agent / Redis ms stages.</div>' +
         "</div>" +
@@ -300,7 +300,7 @@
       '<div id="ovSecDbs" class="card mb-14" data-ov-reveal="up">' +
         '<div class="flex justify-between items-center wrap gap-8 mb-8">' +
           '<span class="card-title" style="margin:0;">' + IC.db + ' 32-Database Live Keyspace Strip (Click any DB to browse)</span>' +
-          '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="dbs">Open 32-DB Studio â†’</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="dbs">Open 32-DB Studio →</button>' +
         "</div>" +
         '<div class="rr-db-heatmap" id="rrOvDbStrip"></div>' +
       "</div>" +
@@ -323,7 +323,7 @@
 
       '<div class="grid grid-2 mb-14">' +
         '<div class="card" data-ov-reveal="left">' +
-          '<div class="card-title"><span>Unified Activity &amp; Error Timeline</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="logs">Full Logs â†’</button></div>' +
+          '<div class="card-title"><span>Unified Activity &amp; Error Timeline</span><button type="button" class="btn btn-ghost btn-xs" data-ov-nav="logs">Full Logs →</button></div>' +
           '<div id="rrOvFeedBox" style="max-height:240px;overflow-y:auto;" class="muted text-xs">Loading activity timeline...</div>' +
         "</div>" +
         '<div class="card" data-ov-reveal="right">' +
@@ -425,9 +425,9 @@
     // Hero
     const rh = document.getElementById("rrOvRingHost");
     if (rh) rh.innerHTML = scoreRingSvg(h.score, h.grade);
-    setTxt("rrOvHeroBeacon", an ? (an.online ? ("ONLINE Â· " + an.nodeName) : ("OFFLINE Â· " + an.nodeName)) : "NO DEVICE LINKED");
-    setTxt("rrOvHeroSyncBadge", "Sync " + overviewCache.syncMs + "ms Â· Atlas " + (hub.dbConnected ? "OK" : "ERR"));
-    setTxt("rrOvHeroTitle", "Workspace Overview Â· @" + (overviewCache.user && overviewCache.user.username || "operator"));
+    setTxt("rrOvHeroBeacon", an ? (an.online ? ("ONLINE · " + an.nodeName) : ("OFFLINE · " + an.nodeName)) : "NO DEVICE LINKED");
+    setTxt("rrOvHeroSyncBadge", "Sync " + overviewCache.syncMs + "ms · Atlas " + (hub.dbConnected ? "OK" : "ERR"));
+    setTxt("rrOvHeroTitle", "Workspace Overview · @" + (overviewCache.user && overviewCache.user.username || "operator"));
 
     // Live Animated Alert Strip
     const strip = document.getElementById("ovSecAlerts");
@@ -443,7 +443,7 @@
       alB.className = "badge " + (als.criticalCount > 0 ? "b-red" : als.openCount > 0 ? "b-amber" : "b-green");
       alB.innerHTML = IC.bell + " " + (als.criticalCount > 0 ? (als.criticalCount + " CRITICAL") : als.openCount > 0 ? (als.openCount + " ACTIVE ALERTS") : "ALL SENSORS NOMINAL");
     }
-    if (alH) alH.textContent = als.openCount > 0 ? (als.openCount + " open incident(s) detected â€” triage or resolve inline below.") : "Zero open incidents across your connected edge & cloud fleet.";
+    if (alH) alH.textContent = als.openCount > 0 ? (als.openCount + " open incident(s) detected — triage or resolve inline below.") : "Zero open incidents across your connected edge & cloud fleet.";
     if (resAllBtn) resAllBtn.classList.toggle("hidden", als.openCount === 0);
     if (alMount) {
       alMount.innerHTML = (als.items || []).slice(0, 4).map((a) =>
@@ -463,8 +463,8 @@
     if (obGrid) {
       obGrid.innerHTML = (onb.steps || []).map((st, i) =>
         '<div class="rr-ov-onb-step' + (st.done ? " done" : "") + '">' +
-          '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:12.5px;">' + (st.done ? "âœ“ " : ((i + 1) + ". ")) + esc(st.title) + '</strong><span class="badge ' + (st.done ? "b-green" : "b-amber") + '">' + (st.done ? "READY" : "NEXT") + '</span></div><div class="muted text-xs">' + esc(st.desc) + "</div></div>" +
-          (!st.done ? ('<button type="button" class="btn btn-cyan btn-xs" data-onb-act="' + esc(st.target) + '">' + esc(st.actionLabel) + " â†’</button>") : "") +
+          '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:12.5px;">' + (st.done ? "✓ " : ((i + 1) + ". ")) + esc(st.title) + '</strong><span class="badge ' + (st.done ? "b-green" : "b-amber") + '">' + (st.done ? "READY" : "NEXT") + '</span></div><div class="muted text-xs">' + esc(st.desc) + "</div></div>" +
+          (!st.done ? ('<button type="button" class="btn btn-cyan btn-xs" data-onb-act="' + esc(st.target) + '">' + esc(st.actionLabel) + " →</button>") : "") +
         "</div>"
       ).join("");
     }
@@ -474,22 +474,22 @@
       const r = an.redis;
       setTxt("rrOvMemPctB", r.usedPct + "%");
       setTxt("rrOvKpiMem", r.usedMemoryHuman);
-      setTxt("rrOvKpiMemSub", "Max: " + r.maxMemoryHuman + " Â· Peak: " + r.peakMemoryHuman);
+      setTxt("rrOvKpiMemSub", "Max: " + r.maxMemoryHuman + " · Peak: " + r.peakMemoryHuman);
       const mb = document.getElementById("rrOvMemBar"); if (mb) mb.style.width = r.usedPct + "%";
 
       setTxt("rrOvKpiOps", r.opsPerSec + " ops/s");
       const rtt = lat && lat.hub_agent_rtt_ms;
       setTxt("rrOvRttB", rtt ? (rtt.p50 + "ms P50") : "LIVE");
-      setTxt("rrOvKpiOpsSub", rtt ? ("P50: " + rtt.p50 + "ms Â· P95: " + rtt.p95 + "ms") : ("Total Cmds: " + r.totalCommandsProcessed.toLocaleString()));
+      setTxt("rrOvKpiOpsSub", rtt ? ("P50: " + rtt.p50 + "ms · P95: " + rtt.p95 + "ms") : ("Total Cmds: " + r.totalCommandsProcessed.toLocaleString()));
 
       setTxt("rrOvKpiHit", r.hitRate + "%");
       setTxt("rrOvHcB", "HC " + (hub.hotCacheHitPct ?? 100) + "%");
-      setTxt("rrOvKpiHitSub", "Hits: " + r.keyspaceHits.toLocaleString() + " Â· Miss: " + r.keyspaceMisses.toLocaleString());
+      setTxt("rrOvKpiHitSub", "Hits: " + r.keyspaceHits.toLocaleString() + " · Miss: " + r.keyspaceMisses.toLocaleString());
       const hb = document.getElementById("rrOvHitBar"); if (hb) hb.style.width = Math.min(100, r.hitRate) + "%";
 
       setTxt("rrOvKpiKeys", r.totalKeys.toLocaleString());
       setTxt("rrOvDbsB", r.activeDbs + "/32");
-      setTxt("rrOvKpiEvSub", "Exp: " + r.expiredKeys + " Â· Evict: " + r.evictedKeys);
+      setTxt("rrOvKpiEvSub", "Exp: " + r.expiredKeys + " · Evict: " + r.evictedKeys);
 
       setTxt("rrOvEpUri", an.endpoints.maskedUri);
       setTxt("rrOvEpHttps", an.endpoints.httpsUrl);
@@ -506,17 +506,17 @@
       const hwEl = document.getElementById("rrOvHwGrid");
       if (hwEl) {
         hwEl.innerHTML =
-          '<div class="rr-flt-mtile"><span>Battery / Temp</span><strong>' + (hw.batPct != null ? (hw.batPct + "%" + (hw.charging ? " âš¡" : "")) : "AC/Cloud") + " Â· " + (hw.tempC != null ? hw.tempC + "Â°C" : "--") + "</strong></div>" +
-          '<div class="rr-flt-mtile"><span>CPU / RAM</span><strong>' + (hw.cpuPct != null ? hw.cpuPct + "%" : "--") + " Â· " + (hw.memPct != null ? hw.memPct + "%" : "--") + "</strong></div>" +
-          '<div class="rr-flt-mtile"><span>Network / IP</span><strong>' + esc(hw.operator || hw.transport) + (hw.ip ? (" Â· " + esc(hw.ip)) : "") + "</strong></div>" +
-          '<div class="rr-flt-mtile"><span>Data Today / Up</span><strong>' + fmtBytes(hw.dataTodayBytes) + " Â· " + fmtUptime(hw.uptimeSec) + "</strong></div>";
+          '<div class="rr-flt-mtile"><span>Battery / Temp</span><strong>' + (hw.batPct != null ? (hw.batPct + "%" + (hw.charging ? " ⚡" : "")) : "AC/Cloud") + " · " + (hw.tempC != null ? hw.tempC + "°C" : "--") + "</strong></div>" +
+          '<div class="rr-flt-mtile"><span>CPU / RAM</span><strong>' + (hw.cpuPct != null ? hw.cpuPct + "%" : "--") + " · " + (hw.memPct != null ? hw.memPct + "%" : "--") + "</strong></div>" +
+          '<div class="rr-flt-mtile"><span>Network / IP</span><strong>' + esc(hw.operator || hw.transport) + (hw.ip ? (" · " + esc(hw.ip)) : "") + "</strong></div>" +
+          '<div class="rr-flt-mtile"><span>Data Today / Up</span><strong>' + fmtBytes(hw.dataTodayBytes) + " · " + fmtUptime(hw.uptimeSec) + "</strong></div>";
       }
     }
 
     setTxt("rrOvFltB", (flt.onlineNodes || 0) + "/" + (flt.totalNodes || 0));
     setTxt("rrOvKpiFlt", (flt.onlineNodes || 0) + " Online");
     const bp = flt.byPlatform || {};
-    setTxt("rrOvKpiFltSub", (bp.termux || 0) + " Ph Â· " + (bp.pc || 0) + " PC Â· " + (bp.render || 0) + " Ren Â· " + (bp.github || 0) + " GH");
+    setTxt("rrOvKpiFltSub", (bp.termux || 0) + " Ph · " + (bp.pc || 0) + " PC · " + (bp.render || 0) + " Ren · " + (bp.github || 0) + " GH");
 
     const apps = overviewCache.apps || { count: 0, list: [] };
     setTxt("rrOvKpiApps", String(apps.count || 0));
@@ -527,14 +527,14 @@
 
     setTxt("rrOvHubB", hub.dbConnected ? "ATLAS OK" : "DEGRADED");
     setTxt("rrOvKpiHub", "v" + (hub.version || "3.0.0"));
-    setTxt("rrOvKpiHubSub", "Up " + fmtUptime(hub.uptimeSec || 0) + " Â· RSS " + (hub.rssMb || 0) + "M");
+    setTxt("rrOvKpiHubSub", "Up " + fmtUptime(hub.uptimeSec || 0) + " · RSS " + (hub.rssMb || 0) + "M");
 
     // Doctor posture checks
     setTxt("rrOvDocBadge", h.score + "% " + h.grade);
     const docBox = document.getElementById("rrOvDocBox");
     if (docBox) {
       docBox.innerHTML = (h.checks || []).map((c) =>
-        '<div class="rr-tok-check-row"><span>' + (c.ok ? "âœ… " : "âš ï¸ ") + esc(c.label) + '</span><span class="flex items-center gap-6"><strong class="mono">' + esc(c.detail) + '</strong>' + (!c.ok && c.target ? ('<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="' + esc(c.target) + '">Fix â†’</button>') : "") + "</span></div>"
+        '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><span class="flex items-center gap-6"><strong class="mono">' + esc(c.detail) + '</strong>' + (!c.ok && c.target ? ('<button type="button" class="btn btn-ghost btn-xs" data-ov-nav="' + esc(c.target) + '">Fix →</button>') : "") + "</span></div>"
       ).join("");
     }
 
@@ -555,7 +555,7 @@
     const dbStrip = document.getElementById("rrOvDbStrip");
     if (dbStrip) {
       dbStrip.innerHTML = (overviewCache.dbs || []).map((d) =>
-        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " â€” " + esc(d.name) + " (" + d.keys + ' keys)">D' + d.db + "<small>" + d.keys + "</small></button>"
+        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)">D' + d.db + "<small>" + d.keys + "</small></button>"
       ).join("");
     }
 
@@ -576,7 +576,7 @@
       experienceMode = overviewCache.prefs.experienceMode || experienceMode;
       alertSoundOn = Boolean(overviewCache.prefs.alertSound);
       const sb = document.getElementById("rrOvSoundBtn");
-      if (sb) sb.textContent = alertSoundOn ? "ðŸ”” Sound: ON" : "ðŸ”• Sound: OFF";
+      if (sb) sb.textContent = alertSoundOn ? "🔔 Sound: ON" : "🔕 Sound: OFF";
       applyExperienceModeUi();
     }
 
@@ -718,11 +718,11 @@
               ttl: Number(document.getElementById("rrSbTtl").value || 0)
             }
           });
-          outEl.textContent = "âœ… " + r.op + " DB:" + r.db + " " + r.key + " (" + r.rttMs + "ms)\nResult: " + (typeof r.result === "object" ? JSON.stringify(r.result, null, 2) : String(r.result ?? "(nil)"));
+          outEl.textContent = "✅ " + r.op + " DB:" + r.db + " " + r.key + " (" + r.rttMs + "ms)\nResult: " + (typeof r.result === "object" ? JSON.stringify(r.result, null, 2) : String(r.result ?? "(nil)"));
           window.toast("Sandbox " + r.op + " OK in " + r.rttMs + "ms!", { type: "success" });
           refreshOverviewCommandCenter(false);
         } catch (err) {
-          outEl.textContent = "âŒ " + err.message;
+          outEl.textContent = "❌ " + err.message;
           window.toast(err.message, { type: "error" });
         }
       }
@@ -734,7 +734,7 @@
     on("rrOvAutoSel", "change", (e) => { autoSyncSec = Number(e.target.value || 0); startAutoSync(); savePrefs(); });
     on("rrOvSoundBtn", "click", () => {
       alertSoundOn = !alertSoundOn;
-      document.getElementById("rrOvSoundBtn").textContent = alertSoundOn ? "ðŸ”” Sound: ON" : "ðŸ”• Sound: OFF";
+      document.getElementById("rrOvSoundBtn").textContent = alertSoundOn ? "🔔 Sound: ON" : "🔕 Sound: OFF";
       if (alertSoundOn) playSubtleChime(false);
       savePrefs();
     });
@@ -744,7 +744,7 @@
       if (!nid) return window.toast("Select a linked node first", { type: "warning" });
       try {
         const r = await window.api("/api/overview/quick-ping", { method: "POST", body: { nodeId: nid, db: 0 } });
-        window.toast("Live PONG in " + r.rttMs + "ms (Local Redis " + r.redisMs + "ms Â· " + r.keys + " keys)!", { type: "success" });
+        window.toast("Live PONG in " + r.rttMs + "ms (Local Redis " + r.redisMs + "ms · " + r.keys + " keys)!", { type: "success" });
         refreshOverviewCommandCenter(false);
       } catch (err) { window.toast(err.message, { type: "error" }); }
     });
@@ -768,7 +768,7 @@
         const r = await window.api("/api/overview/doctor", { method: "POST", body: { nodeId: nid } });
         document.getElementById("rrOvDocBadge").textContent = r.score + "% (" + r.passed + "/" + r.total + ")";
         document.getElementById("rrOvDocBox").innerHTML = (r.checks || []).map((c) =>
-          '<div class="rr-tok-check-row"><span>' + (c.ok ? "âœ… " : "âŒ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
+          '<div class="rr-tok-check-row"><span>' + (c.ok ? "✅ " : "❌ ") + esc(c.label) + '</span><strong class="mono">' + esc(c.detail) + "</strong></div>"
         ).join("");
         window.toast("Connection Doctor complete: " + r.score + "% (" + r.passed + "/" + r.total + " passed)!", { type: r.score >= 80 ? "success" : "warning" });
       } catch (err) { window.toast(err.message, { type: "error" }); }
@@ -787,7 +787,7 @@
 
     on("rrOvTestAlertBtn", "click", () => {
       playSubtleChime(true);
-      window.toast("Live animated incident alert test â€” smooth spring pop-in + glow progress active!", {
+      window.toast("Live animated incident alert test — smooth spring pop-in + glow progress active!", {
         type: "warning",
         title: "Animated Alert Engine Active",
         duration: 4500,

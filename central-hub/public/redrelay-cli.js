@@ -113,8 +113,8 @@
         '<i class="s-red" style="width:' + pR + '%" title="Redis"></i>' +
       "</div>" +
       '<div class="rr-cli-wf-meta">' +
-        "<span>Hub " + hub.toFixed(1) + "ms Â· Net " + net.toFixed(1) + "ms Â· Agent " + ag.toFixed(1) + "ms Â· Redis " + red.toFixed(1) + "ms</span>" +
-        "<span><strong>" + tot.toFixed(1) + "ms</strong>" + (payloadBytes ? (" Â· " + fmtBytes(payloadBytes)) : "") + "</span>" +
+        "<span>Hub " + hub.toFixed(1) + "ms · Net " + net.toFixed(1) + "ms · Agent " + ag.toFixed(1) + "ms · Redis " + red.toFixed(1) + "ms</span>" +
+        "<span><strong>" + tot.toFixed(1) + "ms</strong>" + (payloadBytes ? (" · " + fmtBytes(payloadBytes)) : "") + "</span>" +
       "</div>" +
     "</div>";
   }
@@ -151,10 +151,10 @@
     m.setAttribute("aria-modal", "true");
     m.innerHTML =
       '<div class="modal modal-lg">' +
-        '<div class="modal-head"><h3>Generate App Code for Command</h3><button type="button" class="btn btn-ghost btn-sm" id="rrCliCmClose">âœ•</button></div>' +
+        '<div class="modal-head"><h3>Generate App Code for Command</h3><button type="button" class="btn btn-ghost btn-sm" id="rrCliCmClose">✕</button></div>' +
         '<div class="chips mb-10" id="rrCliCmChips"><button type="button" class="chip active" data-cm="sdk">Node SDK</button><button type="button" class="chip" data-cm="curl">cURL</button><button type="button" class="chip" data-cm="py">Python</button><button type="button" class="chip" data-cm="ws">WebSocket</button></div>' +
         '<div class="code-box mb-12" id="rrCliCmBox">' + esc(snips.sdk) + "</div>" +
-        '<div class="flex justify-between"><span class="muted text-xs mono">DB ' + db + " Â· " + esc(command) + '</span><button type="button" class="btn btn-sm" id="rrCliCmCopy">ðŸ“‹ Copy Snippet</button></div>' +
+        '<div class="flex justify-between"><span class="muted text-xs mono">DB ' + db + " · " + esc(command) + '</span><button type="button" class="btn btn-sm" id="rrCliCmCopy">📋 Copy Snippet</button></div>' +
       "</div>";
     document.body.appendChild(m);
     m.addEventListener("click", (e) => { if (e.target === m) m.remove(); });
@@ -202,7 +202,7 @@
 
       // 2. 4-CELL LIVE METRICS STRIP
       '<div class="rr-cli-kpi-strip">' +
-        '<div class="rr-cli-kpi"><span>Session Commands</span><strong id="rrCliKpiCmds">0</strong><small id="rrCliKpiSplit">0 OK Â· 0 ERR</small></div>' +
+        '<div class="rr-cli-kpi"><span>Session Commands</span><strong id="rrCliKpiCmds">0</strong><small id="rrCliKpiSplit">0 OK · 0 ERR</small></div>' +
         '<div class="rr-cli-kpi"><span>Last Execution RTT</span><strong id="rrCliKpiRtt">-- ms</strong><small id="rrCliKpiMode">Mode: Single Command</small></div>' +
         '<div class="rr-cli-kpi"><span>Active Database</span><strong id="rrCliKpiDb">DB 0</strong><small id="rrCliKpiWatch">Auto-Watch: Idle</small></div>' +
         '<div class="rr-cli-kpi"><span>Saved Cloud Macros</span><strong id="rrCliKpiMacros">5</strong><small id="rrCliKpiGuard">Guard: Full Admin CLI</small></div>' +
@@ -221,8 +221,8 @@
               '<select id="rrCliDbSel" style="width:165px;min-height:34px;font-size:12px;" aria-label="Active CLI DB"></select>' +
               '<div class="chips" id="rrCliExecChips">' +
                 '<button type="button" class="chip active" data-cli-mode="single">Single</button>' +
-                '<button type="button" class="chip" data-cli-mode="pipeline">âš¡ Batch / MULTI</button>' +
-                '<button type="button" class="chip" data-cli-mode="bench">ðŸ“Š Query Bench</button>' +
+                '<button type="button" class="chip" data-cli-mode="pipeline">⚡ Batch / MULTI</button>' +
+                '<button type="button" class="chip" data-cli-mode="bench">📊 Query Bench</button>' +
               "</div>" +
             "</div>" +
             '<div class="flex items-center gap-6 wrap">' +
@@ -240,7 +240,7 @@
 
           // INPUT DOCK
           '<div class="rr-cli-dock">' +
-            '<div id="rrCliSyntaxBar" class="rr-cli-syntax-hint"><span>Type any Redis command â€” press <strong>Tab</strong> to autocomplete, <strong>â†‘/â†“</strong> for history, <strong>Ctrl+L</strong> to clear.</span><span class="badge b-cyan">70+ CMDS</span></div>' +
+            '<div id="rrCliSyntaxBar" class="rr-cli-syntax-hint"><span>Type any Redis command — press <strong>Tab</strong> to autocomplete, <strong>↑/↓</strong> for history, <strong>Ctrl+L</strong> to clear.</span><span class="badge b-cyan">70+ CMDS</span></div>' +
 
             // Mode 1: Single Command Prompt
             '<div id="rrCliSingleDock" style="position:relative;">' +
@@ -248,7 +248,7 @@
               '<div class="rr-cli-prompt-box">' +
                 '<span class="rr-cli-prompt-prefix" id="rrCliPromptPfx">db:0&gt;</span>' +
                 '<input id="rrCliMainIn" placeholder=\'SET user:jack "{\\"role\\":\\"admin\\"}" EX 3600\' autocomplete="off" spellcheck="false" />' +
-                '<button type="button" class="btn btn-sm" id="rrCliExecBtn">â–¶ Run</button>' +
+                '<button type="button" class="btn btn-sm" id="rrCliExecBtn">▶ Run</button>' +
               "</div>" +
             "</div>" +
 
@@ -261,8 +261,8 @@
                   '<span class="badge b-purple mono" id="rrCliPipeLineCnt">0 / 100 lines</span>' +
                 "</div>" +
                 '<div class="flex gap-6">' +
-                  '<button type="button" class="btn btn-ghost btn-sm" id="rrCliSavePipeMacroBtn">â˜… Save Macro</button>' +
-                  '<button type="button" class="btn btn-sm" id="rrCliRunBatchBtn">âš¡ Execute Batch</button>' +
+                  '<button type="button" class="btn btn-ghost btn-sm" id="rrCliSavePipeMacroBtn">★ Save Macro</button>' +
+                  '<button type="button" class="btn btn-sm" id="rrCliRunBatchBtn">⚡ Execute Batch</button>' +
                 "</div>" +
               "</div>" +
             "</div>" +
@@ -272,7 +272,7 @@
               '<div class="flex gap-8 wrap items-center">' +
                 '<input id="rrCliBenchCmdIn" class="mono" value="PING" placeholder="Read command to benchmark (e.g. PING, DBSIZE, GET key)" style="flex:1;min-width:200px;" />' +
                 '<select id="rrCliBenchIterSel" style="width:120px;"><option value="5">5 runs</option><option value="10" selected>10 runs</option><option value="20">20 runs</option><option value="25">25 runs</option></select>' +
-                '<button type="button" class="btn btn-cyan btn-sm" id="rrCliRunBenchBtn">ðŸ“Š Run Latency Bench</button>' +
+                '<button type="button" class="btn btn-cyan btn-sm" id="rrCliRunBenchBtn">📊 Run Latency Bench</button>' +
               "</div>" +
             "</div>" +
           "</div>" +
@@ -302,7 +302,7 @@
     const meta = (n && n.dbMeta) || {};
     const sess = getActiveSession();
     sel.innerHTML = Array.from({ length: 32 }, (_, i) => {
-      const label = meta[String(i)] ? ("DB " + i + " â€” " + meta[String(i)].name) : ("DB " + i);
+      const label = meta[String(i)] ? ("DB " + i + " — " + meta[String(i)].name) : ("DB " + i);
       return '<option value="' + i + '">' + esc(label) + "</option>";
     }).join("");
     sel.value = String(sess.db || 0);
@@ -314,8 +314,8 @@
     if (!el) return;
     el.innerHTML = sessions.map((s) =>
       '<button type="button" class="rr-cli-tab-pill' + (s.id === activeSessionId ? " active" : "") + '" data-sess-pick="' + esc(s.id) + '">' +
-        "<span>" + esc(s.label) + " Â· db:" + s.db + "</span>" +
-        (sessions.length > 1 ? ('<span class="rr-cli-tab-x" data-sess-close="' + esc(s.id) + '" title="Close tab">âœ•</span>') : "") +
+        "<span>" + esc(s.label) + " · db:" + s.db + "</span>" +
+        (sessions.length > 1 ? ('<span class="rr-cli-tab-x" data-sess-close="' + esc(s.id) + '" title="Close tab">✕</span>') : "") +
       "</button>"
     ).join("");
   }
@@ -334,7 +334,7 @@
 
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
     setTxt("rrCliKpiCmds", String(sess.okCnt + sess.errCnt));
-    setTxt("rrCliKpiSplit", sess.okCnt + " OK Â· " + sess.errCnt + " ERR");
+    setTxt("rrCliKpiSplit", sess.okCnt + " OK · " + sess.errCnt + " ERR");
     setTxt("rrCliKpiRtt", sess.lastMs != null ? (sess.lastMs + " ms") : "-- ms");
     setTxt("rrCliKpiMode", "Mode: " + (execMode === "single" ? "Single Cmd" : execMode === "pipeline" ? "Batch / MULTI" : "Query Bench"));
     setTxt("rrCliKpiDb", "DB " + sess.db);
@@ -365,15 +365,15 @@
           '<div class="rr-cli-cmd-line">' +
             '<span class="rr-cli-db-tag">db:' + en.db + "</span>" +
             (en.kind === "pipeline" ? '<span class="badge b-purple">' + (en.atomic ? "MULTI/EXEC" : "PIPELINE") + "</span>" : "") +
-            (en.kind === "bench" ? '<span class="badge b-cyan">BENCH Ã—' + en.iterations + "</span>" : "") +
+            (en.kind === "bench" ? '<span class="badge b-cyan">BENCH ×' + en.iterations + "</span>" : "") +
             "<span>" + esc(en.command) + "</span>" +
           "</div>" +
           '<div class="rr-cli-entry-acts">' +
             '<span class="muted" style="font-size:10px;margin-right:4px;">' + esc(en.timeStr) + "</span>" +
-            '<button type="button" class="rr-cli-mini-btn" data-en-rerun="' + en.id + '">â†»</button>' +
+            '<button type="button" class="rr-cli-mini-btn" data-en-rerun="' + en.id + '">↻</button>' +
             '<button type="button" class="rr-cli-mini-btn" data-en-copy="' + en.id + '">Copy</button>' +
             (en.kind === "single" ? ('<button type="button" class="rr-cli-mini-btn" data-en-code="' + en.id + '">&lt;/&gt;</button>') : "") +
-            '<button type="button" class="rr-cli-mini-btn" data-en-save="' + en.id + '">â˜…</button>' +
+            '<button type="button" class="rr-cli-mini-btn" data-en-save="' + en.id + '">★</button>' +
           "</div>" +
         "</div>" +
         renderFormattedResult(en.result, en.cmdUpper, en.isErr) +
@@ -416,16 +416,16 @@
           '<div class="text-xs mono muted mb-6">SAVE NEW CLOUD MACRO (MONGODB SYNCED)</div>' +
           '<input id="rrCliMacName" placeholder="Macro name (e.g. Inspect Cart)" style="min-height:32px;font-size:12px;margin-bottom:6px;" />' +
           '<textarea id="rrCliMacCode" rows="2" class="mono" placeholder="Command or multi-line script..." style="font-size:11.5px;margin-bottom:6px;"></textarea>' +
-          '<button type="button" class="btn btn-cyan btn-xs btn-block" id="rrCliMacSaveBtn">â˜… Save Macro to Cloud</button>' +
+          '<button type="button" class="btn btn-cyan btn-xs btn-block" id="rrCliMacSaveBtn">★ Save Macro to Cloud</button>' +
         "</div>" +
         all.map((m) =>
           '<div class="rr-cli-macro-card">' +
             '<div class="flex justify-between items-center gap-6">' +
               '<strong style="font-size:12px;">' + esc(m.name) + '</strong>' +
               '<div class="flex gap-4">' +
-                '<button type="button" class="rr-cli-mini-btn" data-mac-run="' + esc(m.id) + '">â–¶</button>' +
-                '<button type="button" class="rr-cli-mini-btn" data-mac-load="' + esc(m.id) + '">âœŽ</button>' +
-                (!m.builtin ? ('<button type="button" class="rr-cli-mini-btn" data-mac-del="' + esc(m.id) + '">âœ•</button>') : "") +
+                '<button type="button" class="rr-cli-mini-btn" data-mac-run="' + esc(m.id) + '">▶</button>' +
+                '<button type="button" class="rr-cli-mini-btn" data-mac-load="' + esc(m.id) + '">✎</button>' +
+                (!m.builtin ? ('<button type="button" class="rr-cli-mini-btn" data-mac-del="' + esc(m.id) + '">✕</button>') : "") +
               "</div>" +
             "</div>" +
             '<div class="flex gap-4 wrap mt-4">' +
@@ -442,7 +442,7 @@
       const sess = getActiveSession();
       const localHtml = sess.history.length
         ? sess.history.slice(0, 20).map((cmd) =>
-          '<div class="rr-cli-macro-card" style="padding:7px 9px;"><div class="flex justify-between items-center gap-6"><span class="mono" style="font-size:11.5px;word-break:break-all;">' + esc(cmd) + '</span><button type="button" class="rr-cli-mini-btn" data-q-run="' + esc(cmd) + '">â–¶</button></div></div>'
+          '<div class="rr-cli-macro-card" style="padding:7px 9px;"><div class="flex justify-between items-center gap-6"><span class="mono" style="font-size:11.5px;word-break:break-all;">' + esc(cmd) + '</span><button type="button" class="rr-cli-mini-btn" data-q-run="' + esc(cmd) + '">▶</button></div></div>'
         ).join("")
         : '<div class="muted text-xs mb-10">No commands run in this session yet.</div>';
 
@@ -471,7 +471,7 @@
   function renderDocsRows(list) {
     return list.slice(0, 40).map((c) =>
       '<div class="rr-cli-macro-card" style="padding:8px 10px;cursor:pointer;" data-doc-pick="' + esc(c.cmd) + '">' +
-        '<div class="flex justify-between items-center gap-6"><strong class="mono" style="color:var(--cyan);">' + esc(c.cmd) + '</strong><span class="badge ' + (c.risk === "safe" ? "b-green" : c.risk === "destructive" ? "b-red" : "b-amber") + '">' + esc(c.group) + " Â· " + esc(c.complexity) + "</span></div>" +
+        '<div class="flex justify-between items-center gap-6"><strong class="mono" style="color:var(--cyan);">' + esc(c.cmd) + '</strong><span class="badge ' + (c.risk === "safe" ? "b-green" : c.risk === "destructive" ? "b-red" : "b-amber") + '">' + esc(c.group) + " · " + esc(c.complexity) + "</span></div>" +
         '<div class="mono text-xs muted mt-2">' + esc(c.syntax) + "</div>" +
         '<div class="text-xs muted mt-2">' + esc(c.desc) + "</div>" +
       "</div>"
@@ -492,13 +492,13 @@
     const trimmed = String(rawInput || "").trim();
     if (!trimmed) {
       bar.className = "rr-cli-syntax-hint";
-      bar.innerHTML = '<span>Type any Redis command â€” press <strong>Tab</strong> to autocomplete, <strong>â†‘/â†“</strong> for history, <strong>Ctrl+L</strong> to clear.</span><span class="badge b-cyan">' + (catalog.length || 70) + " CMDS</span>";
+      bar.innerHTML = '<span>Type any Redis command — press <strong>Tab</strong> to autocomplete, <strong>↑/↓</strong> for history, <strong>Ctrl+L</strong> to clear.</span><span class="badge b-cyan">' + (catalog.length || 70) + " CMDS</span>";
       return;
     }
     const first = trimmed.split(/\s+/)[0].toUpperCase();
     if (blockedSet.has(first)) {
       bar.className = "rr-cli-syntax-hint is-danger";
-      bar.innerHTML = '<span>â›” <strong>' + esc(first) + '</strong> is blocked by RedRelay security policy (use Console UI controls instead).</span><span class="badge b-red">BLOCKED</span>';
+      bar.innerHTML = '<span>⛔ <strong>' + esc(first) + '</strong> is blocked by RedRelay security policy (use Console UI controls instead).</span><span class="badge b-red">BLOCKED</span>';
       return;
     }
     const match = catalog.find((c) => c.cmd === first);
@@ -506,7 +506,7 @@
       const warnGuard = safeReadOnly && match.risk !== "safe";
       bar.className = "rr-cli-syntax-hint" + (warnGuard ? " is-danger" : "");
       bar.innerHTML =
-        '<span><strong>' + esc(match.syntax) + "</strong> â€” " + esc(match.desc) + (warnGuard ? " (Blocked by Safe Read-Only Mode)" : "") + "</span>" +
+        '<span><strong>' + esc(match.syntax) + "</strong> — " + esc(match.desc) + (warnGuard ? " (Blocked by Safe Read-Only Mode)" : "") + "</span>" +
         '<span class="badge ' + (match.risk === "safe" ? "b-green" : match.risk === "destructive" ? "b-red" : "b-amber") + '">' + esc(match.complexity) + "</span>";
     }
   }
@@ -681,7 +681,7 @@
     } catch (err) {
       window.toast(err.message, { type: "error" });
     } finally {
-      btn.disabled = false; btn.textContent = "ðŸ“Š Run Latency Bench";
+      btn.disabled = false; btn.textContent = "📊 Run Latency Bench";
     }
   }
 
@@ -939,7 +939,7 @@
             executeSingleCommand(sess.lastCmd);
           }
         }, watchIntervalSec * 1000);
-        window.toast("Watch enabled (" + watchIntervalSec + "s) â€” re-runs last command automatically.", { type: "info" });
+        window.toast("Watch enabled (" + watchIntervalSec + "s) — re-runs last command automatically.", { type: "info" });
       }
       renderHeaderAndKpis();
     });

@@ -225,3 +225,4 @@ node --test --test-concurrency=2 tests/*.test.js
 
 Copyright © 2026 **Chandan Tripathy ([RedRelay / `@jackxcreation`](https://github.com/jackxcreation/REDRELAY))** — All Rights Reserved.  
 *Proprietary Use-Only License · Personal/internal use only; modification & resale prohibited.*
+

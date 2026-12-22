@@ -1,8 +1,8 @@
 <div align="center">
 
-# ðŸ”Œ `redrelay-sdk` â€” Node.js, Real-Time Pub/Sub & Edge Client (`v3.1.0`)
+# 🔌 `redrelay-sdk` — Node.js, Real-Time Pub/Sub & Edge Client (`v3.1.0`)
 
-### Zero-Config Persistent TLS WebSocket, Real-Time Pub/Sub, `ioredis` Drop-In & Cloudflare/Vercel Edge Client â€” Powered by a Single `REDRELAY_URI`
+### Zero-Config Persistent TLS WebSocket, Real-Time Pub/Sub, `ioredis` Drop-In & Cloudflare/Vercel Edge Client — Powered by a Single `REDRELAY_URI`
 
 [![npm version](https://img.shields.io/npm/v/redrelay-sdk?style=for-the-badge&color=38bdf8&logo=npm)](https://www.npmjs.com/package/redrelay-sdk)
 [![Dependencies](https://img.shields.io/badge/Runtime%20Deps-1%20(ws)-00e599?style=for-the-badge)](https://www.npmjs.com/package/redrelay-sdk)
@@ -11,25 +11,25 @@
 [![Edge Ready](https://img.shields.io/badge/Edge-Workers%20%7C%20Vercel%20%7C%20Deno%20%7C%20Bun-f59e0b?style=for-the-badge)](#-cloudflare-workers--vercel-edge-redrelayedgeclient)
 [![License](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#license)
 
-[**ðŸŒ Cloud Console**](https://redrelay.onrender.com/console) Â· [**âš¡ Edge Agent CLI (`redrelay`)**](https://www.npmjs.com/package/redrelay) Â· [**ðŸ Python SDK (`redrelay-py`)**](https://github.com/jackxcreation/REDRELAY/tree/main/redrelay-py) Â· [**ðŸ“¦ GitHub Monorepo**](https://github.com/jackxcreation/REDRELAY)
+[**🌐 Cloud Console**](https://redrelay.onrender.com/console) · [**⚡ Edge Agent CLI (`redrelay`)**](https://www.npmjs.com/package/redrelay) · [**🐍 Python SDK (`redrelay-py`)**](https://github.com/jackxcreation/REDRELAY/tree/main/redrelay-py) · [**📦 GitHub Monorepo**](https://github.com/jackxcreation/REDRELAY)
 
 </div>
 
 ---
 
-## ðŸŒŸ Why `redrelay-sdk`?
+## 🌟 Why `redrelay-sdk`?
 
 Replace your existing Redis client in **30 seconds**. `redrelay-sdk` connects your Node.js, TypeScript, or Edge backend to your private **RedRelay Edge Redis Cloud** (running on Android Termux, PC/VPS, Render Cloud, or GitHub Actions Blue-Green Standby) over persistent, auto-pipelined **TLS 1.3 WebSockets** or pure **`fetch()`** using **one environment variable: `REDRELAY_URI`**.
 
-* **1 Runtime Dependency:** Only `ws` for Node.js â€” ultra-lightweight and fast to install.
+* **1 Runtime Dependency:** Only `ws` for Node.js — ultra-lightweight and fast to install.
 * **Drop-In `ioredis` API:** Use `RedRelayIORedis` with `get`, `set`, `del`, `mget`, `hset`, `hgetall`, `lpush`, `zadd`, `expire`, `pipeline()`, and `multi().exec()`.
-* **Real-Time Redis Pub/Sub (`v3.1.0`):** Full `publish`, `subscribe`, `unsubscribe`, `psubscribe`, `punsubscribe`, `message`/`pmessage` events, and **automatic re-subscribe on reconnect** â€” seamlessly preserved during 1-Click Live Switch.
+* **Real-Time Redis Pub/Sub (`v3.1.0`):** Full `publish`, `subscribe`, `unsubscribe`, `psubscribe`, `punsubscribe`, `message`/`pmessage` events, and **automatic re-subscribe on reconnect** — seamlessly preserved during 1-Click Live Switch.
 * **Zero-Dependency Edge Client (`v3.1.0`):** `RedRelayEdgeClient` runs on pure Web `fetch()` for **Cloudflare Workers, Vercel Edge, Deno, and Bun**.
 * **Failover-Transparent:** When Central Hub fails over your primary node to a standby node, `redrelay-sdk` automatically reconnects and resumes traffic with **zero `.env` changes**.
 
 ---
 
-## ðŸš€ Installation
+## 🚀 Installation
 
 ```bash
 npm install redrelay-sdk@latest
@@ -37,10 +37,10 @@ npm install redrelay-sdk@latest
 
 ---
 
-## âš¡ 30-Second Quickstart
+## ⚡ 30-Second Quickstart
 
 ### 1. Add ONE line to your `.env` file
-Copy your scoped `REDRELAY_URI` from [**redrelay.onrender.com/console**](https://redrelay.onrender.com/console) â†’ **ðŸ”‘ URIs, DBs & Apps**:
+Copy your scoped `REDRELAY_URI` from [**redrelay.onrender.com/console**](https://redrelay.onrender.com/console) → **🔑 URIs, DBs & Apps**:
 
 ```env
 REDRELAY_URI=redrelay://jrt_a9f3e8...41bc@redrelay.onrender.com/0?node=nd_84a1f0&app=ecom_backend
@@ -73,7 +73,7 @@ main();
 
 ---
 
-## ðŸ“¡ Real-Time Redis Pub/Sub (`v3.1.0`)
+## 📡 Real-Time Redis Pub/Sub (`v3.1.0`)
 
 Subscribe to exact channels or Redis glob patterns (`orders:*`) over persistent WSS. Active subscriptions automatically re-subscribe after any network reconnect and migrate cleanly during 1-Click Live Switch:
 
@@ -105,7 +105,7 @@ await sub.punsubscribe("orders:*");
 
 ---
 
-## ðŸŒ Cloudflare Workers / Vercel Edge (`RedRelayEdgeClient`)
+## 🌐 Cloudflare Workers / Vercel Edge (`RedRelayEdgeClient`)
 
 `RedRelayEdgeClient` uses only standard Web `fetch()` (no Node.js `ws` or `net` sockets), making it ideal for edge runtimes:
 
@@ -138,11 +138,11 @@ const val: string | null = await redis.get("feature:dark_mode");
 
 ---
 
-## ðŸ” Anatomy of `REDRELAY_URI`
+## 🔍 Anatomy of `REDRELAY_URI`
 
 ```text
 redrelay://jrt_9f8a2c...scoped@redrelay.onrender.com/0?node=nd_e629eb&app=ecom_api&consistency=fast&autoPipeline=true
-   â”‚              â”‚                      â”‚           â”‚       â”‚            â”‚               â”‚                 â”‚
+   │              │                      │           │       │            │               │                 │
  Scheme     Scoped HMAC Token        Central Hub    DB 0   Target Node   App Tag     Hot-Cache Mode   Auto-Pipeline
 (TLS Only)  (DB & Prefix Bound)       Gateway      (0-31)  Identifier   Telemetry   (<5ms reads)      Batching
 ```
@@ -150,7 +150,7 @@ redrelay://jrt_9f8a2c...scoped@redrelay.onrender.com/0?node=nd_e629eb&app=ecom_a
 | URI Component | Description |
 | :--- | :--- |
 | **`redrelay://`** | Enforces **TLS 1.3 HTTPS/WSS** for all remote hosts (plaintext is blocked by default). |
-| **`jrt_...`** | Scoped HMAC-SHA256 token bound to specific logical DBs (`0â€“31`), `readonly`/`readwrite` role, and optional `keyPrefix`. |
+| **`jrt_...`** | Scoped HMAC-SHA256 token bound to specific logical DBs (`0–31`), `readonly`/`readwrite` role, and optional `keyPrefix`. |
 | **`/0`** | Target logical Redis database (`0` to `31`). |
 | **`node=nd_...`** | Target Edge Node ID. Automatically routes to promoted standby nodes during Auto-Failover. |
 | **`app=...`** | Application name tag displayed in Central Hub live telemetry & latency waterfalls. |
@@ -159,7 +159,7 @@ redrelay://jrt_9f8a2c...scoped@redrelay.onrender.com/0?node=nd_e629eb&app=ecom_a
 
 ---
 
-## âš¡ Sub-5ms Hot-Cache Reads (`RedRelayClient`)
+## ⚡ Sub-5ms Hot-Cache Reads (`RedRelayClient`)
 
 ```js
 const { RedRelayClient } = require("redrelay-sdk");
@@ -170,7 +170,7 @@ const config = await client.get("app:config", { consistency: "fast" });
 
 ---
 
-## ðŸ›¡ï¸ Production-Grade Reliability & Safety Features
+## 🛡️ Production-Grade Reliability & Safety Features
 
 * **Auto-Pipelining:** Coalesces concurrent commands into multiplexed pipeline frames to minimize RTT overhead.
 * **Idempotent Write Safety & `ambiguousOutcome` Handling:** Attaches idempotency keys to write operations; flags `err.ambiguousOutcome = true` if a write's outcome cannot be confirmed before a disconnect.
@@ -180,7 +180,7 @@ const config = await client.get("app:config", { consistency: "fast" });
 
 ---
 
-## ðŸ§ª Running Tests
+## 🧪 Running Tests
 
 ```bash
 npm test
@@ -188,7 +188,7 @@ npm test
 
 ---
 
-## ðŸ“„ License
+## 📄 License
 
-Copyright Â© 2026 **Chandan Tripathy (RedRelay / `@jackxcreation`)** â€” All Rights Reserved. Proprietary Use-Only License. Built in India ðŸ‡®ðŸ‡³.
+Copyright © 2026 **Chandan Tripathy (RedRelay / `@jackxcreation`)** — All Rights Reserved. Proprietary Use-Only License. Built in India 🇮🇳.
 

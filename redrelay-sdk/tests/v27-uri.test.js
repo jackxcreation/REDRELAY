@@ -53,3 +53,5 @@ test("v2.7: RedRelayIORedis & RedRelayClient work with single string URI or zero
     else delete process.env.REDRELAY_URI;
   }
 });
+
+

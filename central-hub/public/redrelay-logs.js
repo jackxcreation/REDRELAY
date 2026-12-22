@@ -73,10 +73,10 @@
               '<button type="button" class="rr-log-range-btn" data-log-range="30d">30D</button>' +
               '<button type="button" class="rr-log-range-btn" data-log-range="all">ALL</button>' +
             "</div>" +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrLogAutoRefBtn">â—‹ Auto 10s</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrLogExportCsvBtn">â¬‡ CSV</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrLogExportJsonBtn">â¬‡ JSON</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrLogRefreshAllBtn" title="Refresh All" aria-label="Refresh Logs">â†»</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrLogAutoRefBtn">○ Auto 10s</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrLogExportCsvBtn">⬇ CSV</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrLogExportJsonBtn">⬇ JSON</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrLogRefreshAllBtn" title="Refresh All" aria-label="Refresh Logs">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -84,7 +84,7 @@
       // 2. 6-CELL KPI STRIP
       '<div class="rr-log-kpi-grid">' +
         '<div class="rr-log-kpi"><div class="rr-log-kpi-lbl">Activity Events</div><div class="rr-log-kpi-val" id="rrLogKpiAct">0</div><div class="rr-log-kpi-sub" id="rrLogKpiActSub">Total 90d: 0</div></div>' +
-        '<div class="rr-log-kpi" id="rrLogKpiErrCard"><div class="rr-log-kpi-lbl">Open Errors</div><div class="rr-log-kpi-val" id="rrLogKpiErr">0</div><div class="rr-log-kpi-sub" id="rrLogKpiErrSub">Range: 0 Â· Rate: 0%</div></div>' +
+        '<div class="rr-log-kpi" id="rrLogKpiErrCard"><div class="rr-log-kpi-lbl">Open Errors</div><div class="rr-log-kpi-val" id="rrLogKpiErr">0</div><div class="rr-log-kpi-sub" id="rrLogKpiErrSub">Range: 0 · Rate: 0%</div></div>' +
         '<div class="rr-log-kpi"><div class="rr-log-kpi-lbl">Warn / Critical</div><div class="rr-log-kpi-val" id="rrLogKpiWarn">0</div><div class="rr-log-kpi-sub" id="rrLogKpiAlerts">Open Alerts: 0</div></div>' +
         '<div class="rr-log-kpi"><div class="rr-log-kpi-lbl">Active Sessions</div><div class="rr-log-kpi-val" id="rrLogKpiSess">0</div><div class="rr-log-kpi-sub" id="rrLogKpiNodes">Linked Nodes: 0</div></div>' +
         '<div class="rr-log-kpi"><div class="rr-log-kpi-lbl">DBs &amp; Tokens</div><div class="rr-log-kpi-val" id="rrLogKpiDbs">0 / 0</div><div class="rr-log-kpi-sub" id="rrLogKpiCfgs">Saved Configs: 0</div></div>' +
@@ -127,7 +127,7 @@
           "</div>" +
           '<div class="rr-log-pager">' +
             '<span id="rrLogActPageInfo">Showing 0 records</span>' +
-            '<div class="flex gap-6"><button type="button" class="btn btn-ghost btn-xs" id="rrLogActPrevBtn">â† Prev</button><button type="button" class="btn btn-ghost btn-xs" id="rrLogActNextBtn">Next â†’</button></div>' +
+            '<div class="flex gap-6"><button type="button" class="btn btn-ghost btn-xs" id="rrLogActPrevBtn">← Prev</button><button type="button" class="btn btn-ghost btn-xs" id="rrLogActNextBtn">Next →</button></div>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -141,8 +141,8 @@
               '<button type="button" class="chip" data-err-view="raw">Raw Error Stream</button>' +
             "</div>" +
             '<div class="flex gap-6 wrap">' +
-              '<button type="button" class="btn btn-cyan btn-xs" id="rrLogErrResolveAllBtn">âœ“ Resolve All Open</button>' +
-              '<button type="button" class="btn btn-danger btn-xs" id="rrLogErrClearAllBtn">ðŸ—‘ Clear All Errors</button>' +
+              '<button type="button" class="btn btn-cyan btn-xs" id="rrLogErrResolveAllBtn">✓ Resolve All Open</button>' +
+              '<button type="button" class="btn btn-danger btn-xs" id="rrLogErrClearAllBtn">🗑 Clear All Errors</button>' +
             "</div>" +
           "</div>" +
           '<div class="rr-log-toolbar">' +
@@ -160,7 +160,7 @@
             "</div>" +
             '<div class="rr-log-pager">' +
               '<span id="rrLogErrPageInfo">Showing 0 errors</span>' +
-              '<div class="flex gap-6"><button type="button" class="btn btn-ghost btn-xs" id="rrLogErrPrevBtn">â† Prev</button><button type="button" class="btn btn-ghost btn-xs" id="rrLogErrNextBtn">Next â†’</button></div>' +
+              '<div class="flex gap-6"><button type="button" class="btn btn-ghost btn-xs" id="rrLogErrPrevBtn">← Prev</button><button type="button" class="btn btn-ghost btn-xs" id="rrLogErrNextBtn">Next →</button></div>' +
             "</div>" +
           "</div>" +
         "</div>" +
@@ -179,7 +179,7 @@
               '<button type="button" class="chip" data-sse-cat="WARN">WARN / THERMAL</button>' +
             "</div>" +
             '<div class="flex gap-6 wrap items-center">' +
-              '<button type="button" class="btn btn-amber btn-xs" id="rrLogSsePauseBtn">â¸ Pause Feed</button>' +
+              '<button type="button" class="btn btn-amber btn-xs" id="rrLogSsePauseBtn">⏸ Pause Feed</button>' +
               '<button type="button" class="btn btn-ghost btn-xs" id="rrLogSseCopyBtn">Copy Visible</button>' +
               '<button type="button" class="btn btn-danger btn-xs" id="rrLogSseClearBtn">Clear</button>' +
             "</div>" +
@@ -198,7 +198,7 @@
           '<div class="card-title"><span>End-to-End Request Correlation Tracer</span><span class="badge b-purple">AUDIT + ERROR MERGE</span></div>' +
           '<div class="flex gap-8 wrap mb-14">' +
             '<input id="rrLogTraceIn" class="mono" placeholder="Paste any correlationId (e.g. req_8a9f...) or click a trace badge in Activity/Errors" style="flex:1;min-width:240px;" />' +
-            '<button type="button" class="btn btn-sm" id="rrLogTraceRunBtn">Trace Request â†’</button>' +
+            '<button type="button" class="btn btn-sm" id="rrLogTraceRunBtn">Trace Request →</button>' +
           "</div>" +
           '<div id="rrLogTraceResult" class="muted text-sm">Enter a Correlation ID above to reconstruct the full request lifecycle across Hub audit events and errors.</div>' +
         "</div>" +
@@ -328,7 +328,7 @@
     const openErr = Number(ov.unresolvedErrorsAll || 0);
     const beacon = document.getElementById("rrLogHeroBeacon");
     if (beacon) beacon.classList.toggle("has-err", openErr > 0);
-    setTxt("rrLogHeroStatusTxt", openErr > 0 ? (openErr + " UNRESOLVED ERROR(S)") : "ALL SYSTEMS CLEAN Â· 0 OPEN ERRORS");
+    setTxt("rrLogHeroStatusTxt", openErr > 0 ? (openErr + " UNRESOLVED ERROR(S)") : "ALL SYSTEMS CLEAN · 0 OPEN ERRORS");
 
     const dbB = document.getElementById("rrLogDbStatusBadge");
     if (dbB) {
@@ -340,7 +340,7 @@
     setTxt("rrLogKpiAct", Number(ov.rangeAuditCount || 0).toLocaleString());
     setTxt("rrLogKpiActSub", "Total 90d: " + Number(ov.totalAuditAll || 0).toLocaleString());
     setTxt("rrLogKpiErr", String(openErr));
-    setTxt("rrLogKpiErrSub", "Range: " + (ov.rangeErrorCount || 0) + " Â· Rate: " + (ov.errorRatePct || 0) + "%");
+    setTxt("rrLogKpiErrSub", "Range: " + (ov.rangeErrorCount || 0) + " · Rate: " + (ov.errorRatePct || 0) + "%");
     const errCard = document.getElementById("rrLogKpiErrCard");
     if (errCard) errCard.classList.toggle("is-alert", openErr > 0);
 
@@ -405,14 +405,14 @@
           '<td class="mono" style="white-space:nowrap;"><div>' + esc(new Date(l.timestamp).toLocaleTimeString()) + '</div><div class="muted text-xs">' + fmtRelTime(l.timestamp) + "</div></td>" +
           '<td><i class="rr-log-lvl-dot ' + esc(lvl) + '"></i><span class="badge ' + bCls + '">' + esc(l.category) + "</span></td>" +
           '<td class="mono"><strong>' + esc(l.action) + "</strong></td>" +
-          '<td class="mono"><div>' + esc(l.actor || "system") + '</div><div class="muted text-xs">' + esc(l.ip || "â€”") + "</div></td>" +
+          '<td class="mono"><div>' + esc(l.actor || "system") + '</div><div class="muted text-xs">' + esc(l.ip || "—") + "</div></td>" +
           '<td><div class="rr-log-msg-cell" title="' + esc(l.message) + '">' + esc(l.message) + "</div>" + (l.correlationId ? ('<span class="rr-log-cid-pill" data-trace-cid="' + esc(l.correlationId) + '">trace: ' + esc(l.correlationId.slice(0, 16)) + "</span>") : "") + "</td>" +
           '<td><button type="button" class="btn btn-ghost btn-xs" data-act-idx="' + idx + '">View</button></td>' +
         "</tr>";
       }).join("");
     }
     const info = document.getElementById("rrLogActPageInfo");
-    if (info) info.textContent = "Page " + activityState.page + " / " + activityState.pages + " Â· " + activityState.total.toLocaleString() + " event(s)";
+    if (info) info.textContent = "Page " + activityState.page + " / " + activityState.pages + " · " + activityState.total.toLocaleString() + " event(s)";
     const pb = document.getElementById("rrLogActPrevBtn");
     const nb = document.getElementById("rrLogActNextBtn");
     if (pb) pb.disabled = activityState.page <= 1;
@@ -459,15 +459,15 @@
                 '<span class="badge b-red">HTTP ' + g.statusCode + "</span>" +
                 '<span class="badge b-amber">' + esc(String(g.source).toUpperCase()) + "</span>" +
                 '<strong class="mono">' + esc(g.code) + "</strong>" +
-                '<span class="badge b-purple">Ã—' + g.count + " hits</span>" +
+                '<span class="badge b-purple">×' + g.count + " hits</span>" +
                 (g.openCount > 0 ? ('<span class="badge b-brand">' + g.openCount + " open</span>") : '<span class="badge b-green">RESOLVED</span>') +
               "</div>" +
               '<div class="flex gap-6">' +
-                (g.openCount > 0 ? ('<button type="button" class="btn btn-cyan btn-xs" data-res-grp-code="' + esc(g.code) + '" data-res-grp-path="' + esc(g.path) + '">âœ“ Resolve Group</button>') : "") +
+                (g.openCount > 0 ? ('<button type="button" class="btn btn-cyan btn-xs" data-res-grp-code="' + esc(g.code) + '" data-res-grp-path="' + esc(g.path) + '">✓ Resolve Group</button>') : "") +
                 '<button type="button" class="btn btn-ghost btn-xs" data-open-err-id="' + esc(g.sampleId) + '">Inspect Stack</button>' +
               "</div>" +
             "</div>" +
-            '<div class="mono text-xs muted mb-4">' + esc((g.method ? g.method + " " : "") + g.path) + " Â· Last seen " + fmtRelTime(g.lastSeenAt) + "</div>" +
+            '<div class="mono text-xs muted mb-4">' + esc((g.method ? g.method + " " : "") + g.path) + " · Last seen " + fmtRelTime(g.lastSeenAt) + "</div>" +
             '<div style="font-size:13px;word-break:break-word;">' + esc(g.message) + "</div>" +
           "</div>"
         ).join("");
@@ -490,7 +490,7 @@
         : '<tr><td colspan="6" class="muted">Zero errors match this filter.</td></tr>';
 
       const info = document.getElementById("rrLogErrPageInfo");
-      if (info) info.textContent = "Page " + errorState.page + " / " + errorState.pages + " Â· " + errorState.total.toLocaleString() + " error(s)";
+      if (info) info.textContent = "Page " + errorState.page + " / " + errorState.pages + " · " + errorState.total.toLocaleString() + " error(s)";
       const pb = document.getElementById("rrLogErrPrevBtn");
       const nb = document.getElementById("rrLogErrNextBtn");
       if (pb) pb.disabled = errorState.page <= 1;
@@ -502,7 +502,7 @@
     const box = document.getElementById("rrLogSseBox");
     const badge = document.getElementById("rrLogSseNodeBadge");
     const n = typeof window.getActiveNode === "function" ? window.getActiveNode() : null;
-    if (badge) badge.textContent = n ? ("Node: " + n.nodeName + (n.online ? " Â· LIVE" : " Â· OFFLINE")) : "No Active Node Linked";
+    if (badge) badge.textContent = n ? ("Node: " + n.nodeName + (n.online ? " · LIVE" : " · OFFLINE")) : "No Active Node Linked";
     const kpiSse = document.getElementById("rrLogKpiSse");
     if (kpiSse) kpiSse.textContent = String(sseState.lines.length);
     if (!box) return;
@@ -613,10 +613,10 @@
     bd.setAttribute("aria-modal", "true");
 
     const isErr = kind === "error";
-    const title = isErr ? ("Error " + (rec.statusCode || 500) + " Â· " + (rec.code || "ERR")) : ("Activity Â· " + (rec.action || "event"));
+    const title = isErr ? ("Error " + (rec.statusCode || 500) + " · " + (rec.code || "ERR")) : ("Activity · " + (rec.action || "event"));
     bd.innerHTML =
       '<div class="drawer-panel">' +
-        '<div class="modal-head"><div><h3>' + esc(title) + '</h3><div class="mono muted text-xs">' + esc(new Date(rec.timestamp).toLocaleString()) + '</div></div><button type="button" class="btn btn-ghost btn-sm" id="rrLogDrwClose">âœ•</button></div>' +
+        '<div class="modal-head"><div><h3>' + esc(title) + '</h3><div class="mono muted text-xs">' + esc(new Date(rec.timestamp).toLocaleString()) + '</div></div><button type="button" class="btn btn-ghost btn-sm" id="rrLogDrwClose">✕</button></div>' +
         '<div class="flex gap-6 wrap mb-12">' +
           '<span class="badge ' + (isErr ? "b-red" : "b-cyan") + '">' + esc(isErr ? String(rec.source || "hub").toUpperCase() : rec.category) + "</span>" +
           (rec.correlationId ? ('<button type="button" class="btn btn-cyan btn-xs" id="rrLogDrwTraceBtn">Trace ' + esc(rec.correlationId.slice(0, 14)) + "</button>") : "") +
@@ -624,10 +624,10 @@
         "</div>" +
         '<div class="mb-12">' +
           '<div class="spec-row"><span class="muted">Message</span><strong style="text-align:right;max-width:70%;word-break:break-word;">' + esc(rec.message) + "</strong></div>" +
-          '<div class="spec-row"><span class="muted">Actor / IP</span><strong class="mono">' + esc((rec.actor || "system") + " Â· " + (rec.ip || "â€”")) + "</strong></div>" +
+          '<div class="spec-row"><span class="muted">Actor / IP</span><strong class="mono">' + esc((rec.actor || "system") + " · " + (rec.ip || "—")) + "</strong></div>" +
           '<div class="spec-row"><span class="muted">Node ID</span><strong class="mono">' + esc(rec.nodeId || "Hub / Account") + "</strong></div>" +
-          (isErr ? ('<div class="spec-row"><span class="muted">Endpoint</span><strong class="mono">' + esc((rec.method ? rec.method + " " : "") + (rec.path || "â€”")) + "</strong></div>") : "") +
-          '<div class="spec-row"><span class="muted">Correlation ID</span><strong class="mono">' + esc(rec.correlationId || "â€”") + "</strong></div>" +
+          (isErr ? ('<div class="spec-row"><span class="muted">Endpoint</span><strong class="mono">' + esc((rec.method ? rec.method + " " : "") + (rec.path || "—")) + "</strong></div>") : "") +
+          '<div class="spec-row"><span class="muted">Correlation ID</span><strong class="mono">' + esc(rec.correlationId || "—") + "</strong></div>" +
         "</div>" +
         (isErr
           ? ('<div class="card-title">Captured Stack Trace</div><pre class="rr-log-stack">' + esc(rec.stack || "No stack trace captured for this error.") + "</pre>")
@@ -795,7 +795,7 @@
     on("rrLogAutoRefBtn", "click", () => {
       autoRefreshOn = !autoRefreshOn;
       const b = document.getElementById("rrLogAutoRefBtn");
-      if (b) { b.textContent = autoRefreshOn ? "â— Auto 10s: ON" : "â—‹ Auto 10s"; b.className = "btn " + (autoRefreshOn ? "btn-success" : "btn-ghost") + " btn-sm"; }
+      if (b) { b.textContent = autoRefreshOn ? "● Auto 10s: ON" : "○ Auto 10s"; b.className = "btn " + (autoRefreshOn ? "btn-success" : "btn-ghost") + " btn-sm"; }
       clearInterval(autoRefreshTimer);
       if (autoRefreshOn) {
         autoRefreshTimer = setInterval(() => {
@@ -880,7 +880,7 @@
     on("rrLogSsePauseBtn", "click", () => {
       sseState.paused = !sseState.paused;
       const b = document.getElementById("rrLogSsePauseBtn");
-      if (b) { b.textContent = sseState.paused ? "â–¶ Resume Feed" : "â¸ Pause Feed"; b.className = "btn " + (sseState.paused ? "btn-success" : "btn-amber") + " btn-xs"; }
+      if (b) { b.textContent = sseState.paused ? "▶ Resume Feed" : "⏸ Pause Feed"; b.className = "btn " + (sseState.paused ? "btn-success" : "btn-amber") + " btn-xs"; }
     });
     on("rrLogSseCopyBtn", "click", () => {
       if (typeof window.copyText === "function") window.copyText(sseState.lines.slice(0, 220).join("\n"));

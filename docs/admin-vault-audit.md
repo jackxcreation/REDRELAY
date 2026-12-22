@@ -99,3 +99,5 @@
 * **File / Function:** `central-hub/src/admin-assets/vault-ui.css` & `vault-ui.js`
 * **Root Cause:** Missing `min-height: 0` on `.rr-adm-main` flex child and `.rr-adm-body`; nested table max-height scrolling collides with outer body scroll; mobile (`360px`–`768px`) horizontal rail wastes vertical space instead of collapsible drawer; dialogs lack Escape-key close and focus restoration; missing `:focus-visible` outlines.
 * **Proposed Fix:** Rebuild `vault-ui.css` and `vault-ui.js` shell with proper `min-height: 0` / `min-width: 0`, single scroll area, collapsible mobile nav drawer, Escape-key + focus-managed dialogs, `:focus-visible` styling, and loading/empty/error states.
+
+

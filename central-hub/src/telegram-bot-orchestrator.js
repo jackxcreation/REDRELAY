@@ -544,3 +544,5 @@ module.exports = {
   attachTelegramBotRoutes,
   _clearConfirmationsForTest: () => pendingConfirmations.clear()
 };
+
+

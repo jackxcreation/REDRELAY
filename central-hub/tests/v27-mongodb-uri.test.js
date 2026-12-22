@@ -33,3 +33,5 @@ test("v2.7: Unified REDRELAY_URI builder & masker generate single-line .env URIs
   assert.equal(masked, "redrelay://••••cdef@redrelay.onrender.com/2?node=nd_node01&app=ecom_backend");
   assert.ok(!masked.includes("123456"), "Masked URI must never expose secret prefix");
 });
+
+

@@ -179,3 +179,4 @@ Once your node is linked, copy your single **`REDRELAY_URI`** from [**redrelay.o
 ## 📄 License
 
 Copyright © 2026 **Chandan Tripathy (RedRelay / `@jackxcreation`)** — All Rights Reserved. Proprietary Use-Only License. Built in India 🇮🇳.
+

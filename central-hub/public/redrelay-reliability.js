@@ -28,7 +28,7 @@
       '<div class="rr-ctrl-head">' +
         '<div class="rr-ctrl-title"><strong>' + esc(title) + "</strong><small>" + esc(desc) + "</small></div>" +
         '<div class="rr-stepper">' +
-          '<button type="button" class="rr-step-btn" data-step-target="' + id + '" data-step-delta="' + (-step) + '" aria-label="Decrease">âˆ’</button>' +
+          '<button type="button" class="rr-step-btn" data-step-target="' + id + '" data-step-delta="' + (-step) + '" aria-label="Decrease">−</button>' +
           '<input type="number" class="rr-step-input" id="' + id + '_num" min="' + min + '" max="' + max + '" step="' + step + '" value="' + val + '" />' +
           '<span class="rr-step-unit">' + esc(unit) + "</span>" +
           '<button type="button" class="rr-step-btn" data-step-target="' + id + '" data-step-delta="' + step + '" aria-label="Increase">+</button>' +
@@ -76,7 +76,7 @@
     { key: "errorRatePct", id: "rrAlErr", title: "Rolling Error Rate", desc: "Critical alert on command failure burst", min: 0.5, max: 50, step: 0.5, val: 5, unit: "%", sensorId: "rrAlSenErr" },
     { key: "cpuPct", id: "rrAlCpu", title: "Device CPU Ceiling", desc: "Warns when host processor stays saturated", min: 30, max: 100, step: 5, val: 85, unit: "%", sensorId: "rrAlSenCpu" },
     { key: "memoryPct", id: "rrAlMem", title: "System & Redis RAM Limit", desc: "Guards against Android OOM / Render memory kill", min: 30, max: 100, step: 5, val: 85, unit: "%", sensorId: "rrAlSenMem" },
-    { key: "tempC", id: "rrAlTemp", title: "Thermal Safety Cutoff", desc: "Monitors reliable battery / device temperature", min: 34, max: 58, step: 1, val: 44, unit: "Â°C", sensorId: "rrAlSenTemp" },
+    { key: "tempC", id: "rrAlTemp", title: "Thermal Safety Cutoff", desc: "Monitors reliable battery / device temperature", min: 34, max: 58, step: 1, val: 44, unit: "°C", sensorId: "rrAlSenTemp" },
     { key: "batteryLowPct", id: "rrAlBat", title: "Low Battery Floor", desc: "Alerts when phone discharges below floor", min: 5, max: 45, step: 5, val: 15, unit: "%", sensorId: "rrAlSenBat" },
     { key: "queueDepth", id: "rrAlQueue", title: "Relay Queue Congestion", desc: "Pending in-flight command queue threshold", min: 10, max: 256, step: 8, val: 64, unit: "req", sensorId: "rrAlSenQueue" }
   ];
@@ -102,11 +102,11 @@
             "<p>Tune live hardware &amp; latency limits with sculpted sliders, test HMAC-SHA256 webhook deliveries, snooze maintenance noise, and bulk-resolve incidents cleanly.</p>" +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
-            '<button type="button" class="btn btn-sm" id="rrAlResolveAllBtn">âœ“ Resolve All Open</button>' +
+            '<button type="button" class="btn btn-sm" id="rrAlResolveAllBtn">✓ Resolve All Open</button>' +
             '<button type="button" class="btn btn-cyan btn-sm" id="rrAlAckAllBtn">Ack All</button>' +
-            '<button type="button" class="btn btn-amber btn-sm" id="rrAlSnooze1hBtn">ðŸ”• Snooze 1h</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrAlSimBtn">âš¡ Test Alert</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrAlRefBtn" title="Refresh Alerts" aria-label="Refresh Alerts">â†»</button>' +
+            '<button type="button" class="btn btn-amber btn-sm" id="rrAlSnooze1hBtn">🔕 Snooze 1h</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrAlSimBtn">⚡ Test Alert</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrAlRefBtn" title="Refresh Alerts" aria-label="Refresh Alerts">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -132,7 +132,7 @@
         '<div class="card mb-14">' +
           '<div class="flex justify-between items-center wrap gap-8">' +
             '<span class="card-title" style="margin:0;">24-Hour Incident Activity Timeline</span>' +
-            '<div class="flex gap-8 text-xs mono"><span><span class="badge b-red">â– </span> Critical</span><span><span class="badge b-amber">â– </span> Warn</span><span><span class="badge b-green">â– </span> Resolved</span></div>' +
+            '<div class="flex gap-8 text-xs mono"><span><span class="badge b-red">■</span> Critical</span><span><span class="badge b-amber">■</span> Warn</span><span><span class="badge b-green">■</span> Resolved</span></div>' +
           "</div>" +
           '<div class="rr-rel-chart-wrap"><canvas id="rrAlChartCanvas" class="rr-rel-chart-canvas" aria-label="24h Alert Timeline"></canvas></div>' +
         "</div>" +
@@ -155,17 +155,17 @@
       // PANE 2: THRESHOLD STUDIO (MODERN SLIDERS + STEPPERS + LIVE SENSOR BARS)
       '<div data-al-pane="thresholds" class="hidden">' +
         '<div class="rr-preset-bar" id="rrAlPresetBar">' +
-          '<button type="button" class="rr-preset-card active" data-al-preset="balanced"><strong>âš¡ Balanced Default</strong><span>Everyday Termux &amp; Cloud limits</span></button>' +
-          '<button type="button" class="rr-preset-card" data-al-preset="strict"><strong>ðŸ›¡ Strict Production</strong><span>Low 60ms RTT &amp; 1.5% error guard</span></button>' +
-          '<button type="button" class="rr-preset-card" data-al-preset="battery_saver"><strong>ðŸ”‹ Termux Battery Guard</strong><span>Cool 40Â°C cap &amp; 25% battery floor</span></button>' +
-          '<button type="button" class="rr-preset-card" data-al-preset="cloud_ha"><strong>â˜ï¸ Cloud HA (Render/GH)</strong><span>Container RAM &amp; 96-depth queue</span></button>' +
+          '<button type="button" class="rr-preset-card active" data-al-preset="balanced"><strong>⚡ Balanced Default</strong><span>Everyday Termux &amp; Cloud limits</span></button>' +
+          '<button type="button" class="rr-preset-card" data-al-preset="strict"><strong>🛡 Strict Production</strong><span>Low 60ms RTT &amp; 1.5% error guard</span></button>' +
+          '<button type="button" class="rr-preset-card" data-al-preset="battery_saver"><strong>🔋 Termux Battery Guard</strong><span>Cool 40°C cap &amp; 25% battery floor</span></button>' +
+          '<button type="button" class="rr-preset-card" data-al-preset="cloud_ha"><strong>☁️ Cloud HA (Render/GH)</strong><span>Container RAM &amp; 96-depth queue</span></button>' +
         "</div>" +
         '<div class="rr-ctrl-grid">' +
           THRESHOLD_SPECS.map((sp) => sliderStepperCardHtml(sp)).join("") +
         "</div>" +
         '<div class="flex justify-between items-center wrap gap-8">' +
           '<span class="muted text-xs">Thresholds evaluate on every live telemetry heartbeat and auto-resolve when metrics normalize.</span>' +
-          '<button type="button" class="btn btn-sm" id="rrAlSaveThreshBtn">ðŸ’¾ Save Threshold Policy</button>' +
+          '<button type="button" class="btn btn-sm" id="rrAlSaveThreshBtn">💾 Save Threshold Policy</button>' +
         "</div>" +
       "</div>" +
 
@@ -179,7 +179,7 @@
               '<div class="rr-modern-input-box">' +
                 '<span class="mono muted text-xs">HTTPS</span>' +
                 '<input id="rrAlWhIn" type="url" placeholder="https://hooks.example.com/redrelay-alerts" />' +
-                '<button type="button" class="btn btn-cyan btn-xs" id="rrAlTestWhBtn">âš¡ Test</button>' +
+                '<button type="button" class="btn btn-cyan btn-xs" id="rrAlTestWhBtn">⚡ Test</button>' +
               "</div>" +
             "</div>" +
             '<div id="rrAlWhTestOut" class="muted text-xs mb-12">Payloads are signed with <code>X-RedRelay-Signature</code> and protected by DNS SSRF guards.</div>' +
@@ -196,7 +196,7 @@
               '<button type="button" class="btn btn-ghost btn-sm" data-al-mute="60">Snooze 1h</button>' +
               '<button type="button" class="btn btn-ghost btn-sm" data-al-mute="360">Snooze 6h</button>' +
               '<button type="button" class="btn btn-amber btn-sm" data-al-mute="1440">Snooze 24h</button>' +
-              '<button type="button" class="btn btn-cyan btn-sm" data-al-mute="0">â–¶ Unmute Now</button>' +
+              '<button type="button" class="btn btn-cyan btn-sm" data-al-mute="0">▶ Unmute Now</button>' +
             "</div>" +
             '<div class="code-box" style="font-size:11px;">{\n  "event": "redrelay_alert",\n  "severity": "critical",\n  "code": "HIGH_TEMP",\n  "title": "High Device Temp",\n  "header": "X-RedRelay-Signature: sha256=..."\n}</div>' +
           "</div>" +
@@ -293,14 +293,14 @@
             '<span class="badge ' + (isCrit ? "b-red" : "b-amber") + '">' + esc(String(a.severity || "warn").toUpperCase()) + "</span>" +
             '<strong style="font-size:13.5px;">' + esc(a.title) + "</strong>" +
             '<span class="badge b-purple mono">' + esc(a.code) + "</span>" +
-            '<span class="badge ' + (isRes ? "b-green" : "b-cyan") + '">' + esc(a.status) + " Ã—" + (a.occurrences || 1) + "</span>" +
+            '<span class="badge ' + (isRes ? "b-green" : "b-cyan") + '">' + esc(a.status) + " ×" + (a.occurrences || 1) + "</span>" +
           "</div>" +
           '<div class="flex gap-6 wrap">' +
             (a.status === "open" ? ('<button type="button" class="btn btn-ghost btn-xs" data-al-ack="' + esc(a.id) + '">Ack</button>') : "") +
             (!isRes ? ('<button type="button" class="btn btn-cyan btn-xs" data-al-res="' + esc(a.id) + '">Resolve</button>') : ('<button type="button" class="btn btn-danger btn-xs" data-al-del="' + esc(a.id) + '">Del</button>')) +
           "</div>" +
         "</div>" +
-        '<div class="muted text-xs mono mt-6">' + esc(a.message) + " Â· Last seen " + fmtRel(a.lastSeenAt) + " (" + esc(new Date(a.lastSeenAt).toLocaleString()) + ")</div>" +
+        '<div class="muted text-xs mono mt-6">' + esc(a.message) + " · Last seen " + fmtRel(a.lastSeenAt) + " (" + esc(new Date(a.lastSeenAt).toLocaleString()) + ")</div>" +
       "</div>";
     }).join("");
   }
@@ -362,7 +362,7 @@
     setSen("rrAlSenErr", sen.errPct, cfg.errorRatePct, "%");
     setSen("rrAlSenCpu", sen.cpuPct, cfg.cpuPct, "%");
     setSen("rrAlSenMem", sen.memPct, cfg.memoryPct, "%");
-    setSen("rrAlSenTemp", sen.tempC, cfg.tempC, "Â°C");
+    setSen("rrAlSenTemp", sen.tempC, cfg.tempC, "°C");
     setSen("rrAlSenBat", sen.batteryPct, 100, "%");
     setSen("rrAlSenQueue", sen.queueDepth, cfg.queueDepth, "");
 
@@ -376,7 +376,7 @@
     const mBox = document.getElementById("rrAlMatrixBox");
     if (mBox) {
       mBox.innerHTML = (alertCache.rulesMatrix || []).map((rm) =>
-        '<div class="rr-rule-row"><div><strong>' + esc(rm.label) + '</strong><div class="muted text-xs mono">' + esc(rm.code) + " Â· Limit: " + esc(rm.limit) + '</div></div><div class="flex items-center gap-8"><strong class="mono">' + esc(rm.current) + '</strong><span class="badge ' + (rm.state === "firing" ? "b-red" : "b-green") + '">' + (rm.state === "firing" ? "FIRING" : "NOMINAL") + "</span></div></div>"
+        '<div class="rr-rule-row"><div><strong>' + esc(rm.label) + '</strong><div class="muted text-xs mono">' + esc(rm.code) + " · Limit: " + esc(rm.limit) + '</div></div><div class="flex items-center gap-8"><strong class="mono">' + esc(rm.current) + '</strong><span class="badge ' + (rm.state === "firing" ? "b-red" : "b-green") + '">' + (rm.state === "firing" ? "FIRING" : "NOMINAL") + "</span></div></div>"
       ).join("");
     }
 
@@ -500,10 +500,10 @@
       if (out) out.textContent = "Sending signed HMAC-SHA256 test payload...";
       try {
         const r = await window.api("/api/nodes/" + encodeURIComponent(nid) + "/alerts/test-webhook", { method: "POST", body: { webhookUrl: url } });
-        if (out) out.textContent = "âœ… " + r.message;
+        if (out) out.textContent = "✅ " + r.message;
         window.toast(r.message, { type: "success" });
       } catch (err) {
-        if (out) out.textContent = "âŒ " + err.message;
+        if (out) out.textContent = "❌ " + err.message;
         window.toast(err.message, { type: "error" });
       }
     });
@@ -577,9 +577,9 @@
             "<p>Create SHA-256 verified encrypted backups, mirror immutable generations to MongoDB Atlas (accessible even when phone is offline), tune automated schedules, and configure Offsite S3/R2.</p>" +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
-            '<button type="button" class="btn btn-sm" id="rrBkCreateNowBtn">ðŸ’¾ Create Verified Backup</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrBkCloudSnapBtn">â˜ï¸ Cloud Snapshot Now</button>' +
-            '<button type="button" class="btn btn-ghost btn-icon" id="rrBkRefBtn" title="Refresh Backups" aria-label="Refresh Backups">â†»</button>' +
+            '<button type="button" class="btn btn-sm" id="rrBkCreateNowBtn">💾 Create Verified Backup</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrBkCloudSnapBtn">☁️ Cloud Snapshot Now</button>' +
+            '<button type="button" class="btn btn-ghost btn-icon" id="rrBkRefBtn" title="Refresh Backups" aria-label="Refresh Backups">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
@@ -604,8 +604,8 @@
       // PANE 1: LOCAL RDB VAULT
       '<div data-bk-pane="vault">' +
         '<div id="rrBkOfflineBanner" class="rr-offline-vault-banner hidden">' +
-          '<div><strong>Edge Node Currently Offline</strong><div class="muted text-sm" id="rrBkOfflineReason">Local device backups will sync once connected â€” your MongoDB Cloud Snapshots remain available.</div></div>' +
-          '<button type="button" class="btn btn-cyan btn-sm" data-bk-sub="cloud">Open Cloud Snapshots â†’</button>' +
+          '<div><strong>Edge Node Currently Offline</strong><div class="muted text-sm" id="rrBkOfflineReason">Local device backups will sync once connected — your MongoDB Cloud Snapshots remain available.</div></div>' +
+          '<button type="button" class="btn btn-cyan btn-sm" data-bk-sub="cloud">Open Cloud Snapshots →</button>' +
         "</div>" +
         '<div class="card">' +
           '<div class="card-title"><span>Verified Local Encrypted RDB Backups (~/.redrelay/backups)</span><span class="badge b-green">SHA-256 + RRB3</span></div>' +
@@ -619,7 +619,7 @@
       // PANE 2: IMMUTABLE CLOUD SNAPSHOTS (WORKS EVEN OFFLINE!)
       '<div data-bk-pane="cloud" class="hidden">' +
         '<div class="card">' +
-          '<div class="card-title"><span>Immutable MongoDB Cloud Snapshot Generations</span><button type="button" class="btn btn-cyan btn-xs" id="rrBkCloudSnapBtn2">â˜ï¸ Capture Snapshot Now</button></div>' +
+          '<div class="card-title"><span>Immutable MongoDB Cloud Snapshot Generations</span><button type="button" class="btn btn-cyan btn-xs" id="rrBkCloudSnapBtn2">☁️ Capture Snapshot Now</button></div>' +
           '<div id="rrBkCloudGrid" class="rr-snap-grid"></div>' +
         "</div>" +
       "</div>" +
@@ -635,7 +635,7 @@
           '<div class="rr-toggle-list mb-14">' +
             switchToggleHtml("rrBkEncChk", "AES-256-GCM Streaming Encryption (RRB3)", "Encrypt every dump.rdb with authenticated keyId AAD and SHA-256 verification.", true, "ZERO-PLAIN", "b-green") +
           "</div>" +
-          '<button type="button" class="btn btn-sm" id="rrBkSavePolBtn">ðŸ’¾ Save Backup Policy</button>' +
+          '<button type="button" class="btn btn-sm" id="rrBkSavePolBtn">💾 Save Backup Policy</button>' +
         "</div>" +
       "</div>" +
 
@@ -654,7 +654,7 @@
             '<div class="field"><label>Access Key ID</label><div class="rr-modern-input-box"><span class="mono muted text-xs">KEY</span><input id="rrBkS3Ak" placeholder="AKIA... or R2 Access Key" autocomplete="off" /></div></div>' +
             '<div class="field"><label>Secret Access Key (Leave blank to keep existing)</label><div class="rr-modern-input-box"><span class="mono muted text-xs">SEC</span><input id="rrBkS3Sk" type="password" placeholder="Never echoed back in plaintext" autocomplete="new-password" /></div></div>' +
           "</div>" +
-          '<button type="button" class="btn btn-sm mt-8" id="rrBkSaveS3Btn">â˜ï¸ Save Offsite S3 / R2 Config</button>' +
+          '<button type="button" class="btn btn-sm mt-8" id="rrBkSaveS3Btn">☁️ Save Offsite S3 / R2 Config</button>' +
         "</div>" +
       "</div>" +
 
@@ -689,7 +689,7 @@
 
     const beacon = document.getElementById("rrBkBeacon");
     if (beacon) beacon.className = "rr-rel-beacon" + (backupCache.online ? "" : " is-warn");
-    setTxt("rrBkBeaconTxt", backupCache.online ? "VAULT ONLINE Â· SYNCED" : "DEVICE OFFLINE Â· CLOUD READY");
+    setTxt("rrBkBeaconTxt", backupCache.online ? "VAULT ONLINE · SYNCED" : "DEVICE OFFLINE · CLOUD READY");
     setTxt("rrBkEncBadge", pol.backupEncrypt ? ("AES-256-GCM (" + (pol.backupKeyId || "bk_v1") + ")") : "UNENCRYPTED");
 
     setTxt("rrBkKpiLocal", String(st.localCount || 0));
@@ -722,13 +722,13 @@
             '<td class="mono"><strong>' + esc(b.id) + "</strong></td>" +
             "<td>" + esc(b.trigger) + "</td>" +
             '<td class="mono">' + fmtBytes(b.storedSizeBytes) + (b.encrypted ? ' <span class="badge b-green">AES-GCM</span>' : "") + "</td>" +
-            '<td class="mono">' + esc(String(b.sha256 || "").slice(0, 14)) + "â€¦</td>" +
+            '<td class="mono">' + esc(String(b.sha256 || "").slice(0, 14)) + "…</td>" +
             '<td><span class="badge ' + (b.verified ? "b-green" : "b-red") + '">' + (b.verified ? "VERIFIED" : "UNVERIFIED") + "</span></td>" +
             '<td class="mono">' + esc(new Date(b.createdAt).toLocaleString()) + "</td>" +
             '<td><div class="flex gap-6"><button type="button" class="btn btn-cyan btn-xs" data-bk-verify="' + esc(b.id) + '">Verify</button><button type="button" class="btn btn-amber btn-xs" data-bk-restore="' + esc(b.id) + '">Restore</button></div></td>' +
           "</tr>"
         ).join("")
-        : ('<tr><td colspan="7" class="muted">' + (loc.available ? "No local backups created yet â€” click Create Verified Backup." : "Device offline â€” reconnect phone to list local ~/.redrelay/backups, or open Cloud Snapshots tab.") + "</td></tr>");
+        : ('<tr><td colspan="7" class="muted">' + (loc.available ? "No local backups created yet — click Create Verified Backup." : "Device offline — reconnect phone to list local ~/.redrelay/backups, or open Cloud Snapshots tab.") + "</td></tr>");
     }
 
     // Cloud Snapshots Grid
@@ -742,9 +742,9 @@
               '<strong class="mono" style="font-size:12.5px;">' + esc(s.generationId) + "</strong>" +
               '<div class="flex gap-6"><span class="badge ' + (s.status === "complete" ? "b-green" : "b-amber") + '">' + esc(String(s.status || "complete").toUpperCase()) + '</span><button type="button" class="btn btn-danger btn-xs" data-bk-del-gen="' + esc(s.generationId) + '">Prune</button></div>' +
             "</div>" +
-            '<div class="mono text-xs muted">Keys: <strong>' + Number(s.totalKeys || 0).toLocaleString() + "</strong> Â· Size: <strong>" + fmtBytes(s.totalBytes) + "</strong> Â· Chunks: " + s.chunkCount + "</div>" +
-            '<div class="mono text-xs muted mt-4">DBs: [' + (s.dbs || []).join(",") + "] Â· Mode: " + esc(s.consistencyMode || "scan") + "</div>" +
-            '<div class="mono text-xs muted mt-4">SHA: ' + esc(String(s.sha256 || "--").slice(0, 18)) + "â€¦ Â· " + fmtRel(s.completedAt) + "</div>" +
+            '<div class="mono text-xs muted">Keys: <strong>' + Number(s.totalKeys || 0).toLocaleString() + "</strong> · Size: <strong>" + fmtBytes(s.totalBytes) + "</strong> · Chunks: " + s.chunkCount + "</div>" +
+            '<div class="mono text-xs muted mt-4">DBs: [' + (s.dbs || []).join(",") + "] · Mode: " + esc(s.consistencyMode || "scan") + "</div>" +
+            '<div class="mono text-xs muted mt-4">SHA: ' + esc(String(s.sha256 || "--").slice(0, 18)) + "… · " + fmtRel(s.completedAt) + "</div>" +
           "</div>"
         ).join("")
         : '<div class="muted text-sm" style="grid-column:1/-1;padding:24px;text-align:center;">No MongoDB Cloud Snapshots captured yet. Click <strong>Capture Snapshot Now</strong> while your node is online to keep an off-device disaster recovery copy.</div>';
@@ -765,7 +765,7 @@
     const s3En = document.getElementById("rrBkS3EnChk");
     if (s3En) s3En.checked = Boolean(off.enabled);
     const s3B = document.getElementById("rrBkS3Badge");
-    if (s3B) { s3B.textContent = off.enabled ? (off.hasSecret ? "ACTIVE Â· KEY SAVED" : "ENABLED") : "DISABLED"; s3B.className = "badge " + (off.enabled ? "b-green" : "b-cyan"); }
+    if (s3B) { s3B.textContent = off.enabled ? (off.hasSecret ? "ACTIVE · KEY SAVED" : "ENABLED") : "DISABLED"; s3B.className = "badge " + (off.enabled ? "b-green" : "b-cyan"); }
     const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ""; };
     setV("rrBkS3Ep", off.endpoint);
     setV("rrBkS3Bucket", off.bucket);
