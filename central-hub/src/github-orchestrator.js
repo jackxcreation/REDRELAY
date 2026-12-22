@@ -29,6 +29,16 @@ let reconciliationTimer = null;
 
 const CANONICAL_GH_DEVICE_ID = "gh_cloud_canonical";
 
+// v9.8: A disconnected previous runner must not orphan a freshly launched
+// manual runner forever. During blue-green rotation we stay strict (the old
+// runner is expected to fence itself), but on a manual launch / post-restart
+// reattach the hub can fence the disconnected previous runner at the hub
+// level (revoked + retiredByBlueGreen blocks its uplink reconnect with 4410
+// in relay.js), which is authoritative for all hub-routed traffic.
+function shouldHubFenceDisconnectedPrevRunner({ isBlueGreenRotation, prevConnected, prevIsolated }) {
+  return Boolean(!isBlueGreenRotation && !prevConnected && !prevIsolated);
+}
+
 async function ensureCanonicalGithubNode(ownerId, opts) {
   const o = opts || {};
   let node = await Node.findOne({ ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false });
@@ -743,6 +753,25 @@ async function onGithubNodeOnline(record) {
         }
       }
 
+      if (!prevIsolated && shouldHubFenceDisconnectedPrevRunner({ isBlueGreenRotation: Boolean(rot), prevConnected: activeNodes.has(prevRunnerId), prevIsolated })) {
+        // Manual launch / post-restart reattach: fence the disconnected
+        // previous runner at the hub so it can never reconnect and split
+        // traffic, then attach the live runner instead of orphaning it.
+        await Node.updateOne(
+          { nodeId: prevRunnerId, ownerId: record.ownerId },
+          { $set: { revoked: true, status: "offline", "cloudMeta.retiredByBlueGreen": true, "failover.writeFenced": true, "failover.fencedServerConfirmed": true, "failover.fencedEpoch": nextCanonEpoch, "failover.fencedAt": new Date().toISOString() } }
+        ).catch(() => {});
+        await GithubWorkflowRun.updateMany(
+          { ownerId: record.ownerId, runnerNodeId: prevRunnerId, status: { $in: ["active", "rotating", "running", "disconnected", "termination_pending"] } },
+          { $set: { status: "termination_pending", terminationConfirmed: false } }
+        ).catch(() => {});
+        recordAuditLog({
+          ownerId: record.ownerId, nodeId: canon.nodeId, category: "DEVICE",
+          action: "github_prev_runner_hub_fenced", level: "warn", actor: "hub_orchestrator",
+          message: "Hub-fenced disconnected previous runner " + prevRunnerId + " so live runner " + record.nodeId + " could attach (manual launch / post-restart reattach)"
+        });
+        prevIsolated = true;
+      }
       if (!prevIsolated) {
         throw Object.assign(
           new Error(`PREV_RUNNER_UNFENCED_AND_UNVERIFIED_STOP: previous runner ${prevRunnerId} is disconnected without verified physical server-side fencing or authoritative GitHub Actions completion ? aborting handover`),
@@ -2391,6 +2420,7 @@ module.exports = {
   attachGithubRoutes,
   autoAttachLiveGithubRunnerIfNeeded,
   onGithubNodeOnline,
+  shouldHubFenceDisconnectedPrevRunner,
   handleGithubRunnerOffline,
   initGithubOrchestrator,
   stopGithubOrchestrator,
