@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "redrelay-py"
-version = "1.0.0"
+version = "1.0.1"
 description = "Zero-dependency Python SDK for RedRelay Edge Redis Cloud (reads REDRELAY_URI)"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Proprietary Use-Only" }
+license = "LicenseRef-RedRelay-Proprietary"
+license-files = ["LICENSE"]
 authors = [{ name = "Chandan Tripathy" }]
 keywords = ["redis", "redrelay", "termux", "edge", "cache", "pubsub"]
