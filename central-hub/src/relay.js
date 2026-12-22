@@ -1689,8 +1689,21 @@ function attachWebSockets(httpServer) {
       recordAuditLog({ ownerId: ws.ownerId, nodeId: ws.nodeId, category: "DEVICE", action: "node_connected", level: "info", actor: "agent", ip: ws.agentIp, message: "Edge node connected online (agent v" + ws.agentVersion + ")" });
     }
     broadcastToOwner(ws.ownerId, "node_status", { nodeId: ws.nodeId, status: "online", agentVersion: ws.agentVersion });
-    if (typeof relayLifecycleHooks.onNodeOnline === "function") { try { relayLifecycleHooks.onNodeOnline(record); } catch {} }
-    if (typeof relayLifecycleHooks.onGithubNodeOnline === "function") { try { relayLifecycleHooks.onGithubNodeOnline(record); } catch {} }
+    if (typeof relayLifecycleHooks.onNodeOnline === "function") {
+      Promise.resolve().then(() => relayLifecycleHooks.onNodeOnline(record)).catch(() => {});
+    }
+    if (typeof relayLifecycleHooks.onGithubNodeOnline === "function") {
+      Promise.resolve().then(() => relayLifecycleHooks.onGithubNodeOnline(record)).then((res) => {
+        if (res && res.aborted && String(record.nodeId || "").startsWith("nd_ghr_") && activeNodes.get(record.nodeId) === record && record.ws && record.ws.readyState === 1 && res.statusCode !== 409) {
+          const retryT = setTimeout(() => {
+            if (activeNodes.get(record.nodeId) === record && record.ws && record.ws.readyState === 1) {
+              Promise.resolve().then(() => relayLifecycleHooks.onGithubNodeOnline(record)).catch(() => {});
+            }
+          }, 3500);
+          if (typeof retryT.unref === "function") retryT.unref();
+        }
+      }).catch(() => {});
+    }
     autoResolveClearedAlerts(ws.ownerId, ws.nodeId, []).catch(() => {});
 
     if (recTimes.length >= 4) {

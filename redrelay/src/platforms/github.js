@@ -271,7 +271,7 @@ async function bootstrapGithubWithHub(hubUrl, cloudKey, meta, profile, initialTe
           profile,
           initialTelemetry
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(45000)
       });
       const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
       if ([400, 401, 403].includes(res.status)) throw new Error(data.error || ("Bootstrap rejected: HTTP " + res.status));
@@ -351,6 +351,9 @@ async function runStart(opts) {
 
   uplink = new HubUplink(cfg, redisMgr, (st) => {
     writeJsonAtomic(RUNTIME_FILE, { pid: process.pid, runtimeType: "github", nodeId: cfg.nodeId, uplink: st, endsAt: meta.endsAt, updatedAt: new Date().toISOString() }, 0o600);
+    if (!shuttingDown && (!cfg.linked || (st && st.lastError && /code 4410|revoked|unlinked/i.test(String(st.lastError))))) {
+      gracefulStop("HUB_REVOKED_OR_REPLACED");
+    }
   });
   uplink.customProfileProvider = async () => buildGithubProfile(meta, publicIp);
   uplink.customTelemetryProvider = async () => collectGithubTelemetry(meta, publicIp);

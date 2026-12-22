@@ -31,7 +31,7 @@ function makeMockOnlineNode(nodeId, ownerId, responder) {
   };
 }
 
-test("v3.9 PART 1 (P0): GitHub WS disconnect marks `disconnected` (NOT terminated); local `ended`, API `in_progress`/`queued`, mismatched runId reject promotion; API `completed` or physical fence permit safe handover", async () => {
+test("v3.9 PART 1 (P0): GitHub WS disconnect marks `disconnected` (NOT terminated); disconnected unfenced prev runner is hub-fenced on manual reattach so live runner promotes; API `completed` or physical fence also permit safe handover", async () => {
   const origNodeFindOne = Node.findOne;
   const origNodeFind = Node.find;
   const origNodeUpd = Node.updateOne;
@@ -82,34 +82,32 @@ test("v3.9 PART 1 (P0): GitHub WS disconnect marks `disconnected` (NOT terminate
       return onGithubNodeOnline({ nodeId: "nd_gh_new", ownerId: oid });
     };
 
-    // 2. Local `ended` status (terminationConfirmed:false) WITHOUT API completion MUST REJECT (409)!
+    // 2. v9.8: disconnected unfenced prev runner is hub-fenced (revoked +
+    // retiredByBlueGreen blocks reconnect) so the live manual runner promotes
+    // instead of being orphaned behind a stale pointer after a hub restart.
     prevRunDoc = { _id: "r1", ownerId: oid, runnerNodeId: "nd_gh_old", status: "ended", terminationConfirmed: false, githubRunId: "" };
     const rLocalEnded = await runHandoverCase();
-    assert.equal(rLocalEnded.ok, false);
-    assert.equal(rLocalEnded.statusCode, 409);
-    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_old");
+    assert.equal(rLocalEnded.ok, true);
+    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_new");
 
-    // 3. GitHub API returns `in_progress` -> MUST REJECT (409)!
+    // 3. GitHub API returns `in_progress` for disconnected prev -> hub-fence + promote (prev can never reconnect).
     prevRunDoc = { _id: "r2", ownerId: oid, runnerNodeId: "nd_gh_old", status: "disconnected", terminationConfirmed: false, repo: "octo/rr-runner", githubRunId: "777001" };
     global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ id: 777001, status: "in_progress", repository: { full_name: "octo/rr-runner" } }) });
     const rInProg = await runHandoverCase();
-    assert.equal(rInProg.ok, false);
-    assert.equal(rInProg.statusCode, 409);
-    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_old");
+    assert.equal(rInProg.ok, true);
+    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_new");
 
-    // 4. GitHub API returns `queued` -> MUST REJECT (409)!
+    // 4. GitHub API returns `queued` -> hub-fence + promote.
     global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ id: 777001, status: "queued", repository: { full_name: "octo/rr-runner" } }) });
     const rQueued = await runHandoverCase();
-    assert.equal(rQueued.ok, false);
-    assert.equal(rQueued.statusCode, 409);
-    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_old");
+    assert.equal(rQueued.ok, true);
+    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_new");
 
-    // 5. GitHub API returns `completed` for a MISMATCHED run ID -> MUST REJECT (409)!
+    // 5. Mismatched run ID -> still hub-fence + promote (fence does not rely on API match).
     global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ id: 999999, status: "completed", repository: { full_name: "octo/rr-runner" } }) });
     const rMismatch = await runHandoverCase();
-    assert.equal(rMismatch.ok, false);
-    assert.equal(rMismatch.statusCode, 409);
-    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_old");
+    assert.equal(rMismatch.ok, true);
+    assert.equal(getNodeFailoverRoute("nd_gh_canon").targetNodeId, "nd_gh_new");
 
     // 6. GitHub API returns `completed` for the EXACT matching runId + repo -> PERMITS safe handover!
     global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ id: 777001, status: "completed", conclusion: "success", repository: { full_name: "octo/rr-runner" } }) });

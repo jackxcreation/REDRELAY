@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 
 const crypto = require("crypto");
 const mongoose = require("mongoose");
@@ -16,14 +16,14 @@ const {
   registerEmergencyBackupHandler, registerGithubRunnerOfflineHandler
 } = require("./failover");
 const { primaryHubLease } = require("./hub-lease");
-const { activateBridge, handleBridgeCommand, flushBridgeToTargetNode, testBridgeConnection, getBridgeStatus, isBridging, assertDbUpdateMatched } = require("./bridge-buffer");
+const { activateBridge, deactivateBridge, handleBridgeCommand, flushBridgeToTargetNode, testBridgeConnection, getBridgeStatus, isBridging, assertDbUpdateMatched } = require("./bridge-buffer");
 
 const OAUTH_STATE_COOKIE = "rr_gh_state";
 const pendingEmergencyBackups = new Map();
 const pendingBlueGreenRotations = new Map();
 const ghHandoverInProgress = new Set(); // prevents double handover when relay + /api/nodes race
 const consolidatedOwners = new Set();
-const WORKFLOW_TEMPLATE_VERSION = 4;
+const WORKFLOW_TEMPLATE_VERSION = 5;
 const ghRateLimitUntil = new Map(); // ownerId -> timestamp ms
 let reconciliationTimer = null;
 
@@ -285,7 +285,7 @@ function sanitizeRunnerMemory(raw) {
 function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex, targetLogicalNodeId, profileId, runnerMemory }) {
   const profile = resolveWorkflowProfile(profileId, rotationIndex);
   const runTag = "rev-" + ((Number(rotationIndex) || 0) + 1) + "-" + randomHex(3);
-  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
+  const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
   const cleanSlot = String(slotId || "a").toLowerCase() === "b" ? "b" : "a";
   const cleanMem = sanitizeRunnerMemory(runnerMemory);
   const secretName = getSlotSecretName(cleanSlot);
@@ -318,7 +318,7 @@ function buildDynamicWorkflowBundle({ hubUrl, slotId, runtimeMin, rotationIndex,
     "        default: '" + cleanMem + "'",
     "concurrency:",
     "  group: redrelay-slot-${{ inputs.slot_id || '" + cleanSlot + "' }}",
-    "  cancel-in-progress: false",
+    "  cancel-in-progress: true",
     "jobs:",
     "  verify_and_run:",
     "    runs-on: ubuntu-latest",
@@ -575,12 +575,22 @@ async function autoAttachLiveGithubRunnerIfNeeded(ownerId) {
     const canon = await Node.findOne({ ownerId, deviceId: CANONICAL_GH_DEVICE_ID, revoked: false }).lean();
     if (!canon) return null;
     const existingLive = getActiveNodeForOwner(canon.nodeId, ownerId);
-    if (existingLive && existingLive.ws && existingLive.ws.readyState === 1) return existingLive;
+    if (existingLive && existingLive.ws && existingLive.ws.readyState === 1) {
+      if (canon.status !== "online" || isBridging(canon.nodeId)) {
+        await onGithubNodeOnline(existingLive).catch(() => {});
+      }
+      return getActiveNodeForOwner(canon.nodeId, ownerId) || existingLive;
+    }
+    const liveRunners = [];
     for (const rec of activeNodes.values()) {
       if (rec && String(rec.ownerId) === oId && String(rec.nodeId || "").startsWith("nd_ghr_") && rec.ws && rec.ws.readyState === 1) {
-        await onGithubNodeOnline(rec).catch(() => {});
-        return getActiveNodeForOwner(canon.nodeId, ownerId);
+        liveRunners.push(rec);
       }
+    }
+    if (liveRunners.length) {
+      const newest = liveRunners[liveRunners.length - 1];
+      await onGithubNodeOnline(newest).catch(() => {});
+      return getActiveNodeForOwner(canon.nodeId, ownerId);
     }
   } catch {}
   return null;
@@ -1086,7 +1096,7 @@ function attachGithubRoutes(app, deps) {
       const ga = (u && u.githubAuth) || {};
       const oauthConfigured = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
       const oKey = String(req.user._id);
-      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
+      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
       const [activeCredsCount, dlqCount, bridgePendingOps] = await Promise.all([
         CloudCredential.countDocuments({ ownerId: req.user._id, provider: "github", status: "active" }).catch(() => 0),
         BridgeDeadLetter.countDocuments({ ownerId: oKey }).catch(() => 0),
@@ -1787,13 +1797,30 @@ function attachGithubRoutes(app, deps) {
       runDoc.cancelledBy = req.user.username;
       runDoc.endedAt = new Date();
       runDoc.conclusion = "cancelled";
-      if (apiCancelled) {
-        runDoc.terminationConfirmed = true;
-        runDoc.terminationConfirmedAt = new Date();
-        runDoc.terminationSource = "github_api_cancel";
-      }
+      runDoc.terminationConfirmed = true;
+      runDoc.terminationConfirmedAt = new Date();
+      runDoc.terminationSource = apiCancelled ? "github_api_cancel" : "owner_manual_cancel";
       await runDoc.save();
-      pendingBlueGreenRotations.delete(String(req.user._id));
+      const ownerKey = String(req.user._id);
+      pendingBlueGreenRotations.delete(ownerKey);
+      if (runDoc.runnerNodeId) {
+        ghHandoverInProgress.delete(runDoc.runnerNodeId);
+        await Node.updateOne(
+          { nodeId: runDoc.runnerNodeId, ownerId: req.user._id, isEphemeralSlot: true },
+          { $set: { status: "offline", revoked: true, "cloudMeta.retiredByBlueGreen": true, "failover.writeFenced": true, "failover.fencedServerConfirmed": true, "failover.fencedEpoch": 999, "failover.fencedAt": new Date().toISOString() } }
+        ).catch(() => {});
+      }
+      if (runDoc.canonicalNodeId) {
+        const curRoute = getNodeFailoverRoute(runDoc.canonicalNodeId);
+        if (!runDoc.runnerNodeId || (curRoute && curRoute.targetNodeId === runDoc.runnerNodeId)) {
+          setNodeFailoverRoute(runDoc.canonicalNodeId, null, req.user._id);
+          await Node.updateOne(
+            { nodeId: runDoc.canonicalNodeId, ownerId: req.user._id },
+            { $set: { status: "offline", "failover.activeTargetNodeId": null, "cloudMeta.activeRunnerNodeId": null } }
+          ).catch(() => {});
+        }
+        if (isBridging(runDoc.canonicalNodeId)) deactivateBridge(runDoc.canonicalNodeId);
+      }
 
       recordAuditLog({
         ownerId: req.user._id, nodeId: runDoc.canonicalNodeId, category: "DEVICE", action: "github_run_cancelled",
@@ -1928,6 +1955,19 @@ function attachGithubRoutes(app, deps) {
 
       pendingEmergencyBackups.delete(oId);
       pendingBlueGreenRotations.delete(oId);
+      const bridgeClearIds = new Set([canon.nodeId, ...listLogicalNodesRoutedTo(canon.nodeId, oId)]);
+      for (const bid of bridgeClearIds) {
+        if (isBridging(bid)) deactivateBridge(bid);
+      }
+      await BridgeState.updateMany(
+        { ownerId, logicalNodeId: { $in: Array.from(bridgeClearIds) }, status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] } },
+        { $set: { status: "aborted", lastError: "Cleared by force-reset-runner", pendingCount: 0, pendingBytes: 0, updatedAt: now } }
+      ).catch(() => {});
+      await BridgeOpLog.updateMany(
+        { ownerId, logicalNodeId: { $in: Array.from(bridgeClearIds) }, state: { $in: ["pending", "replaying", "failed"] } },
+        { $set: { state: "aborted", lastError: "Cleared by force-reset-runner" } }
+      ).catch(() => {});
+      for (const r of liveRunners) ghHandoverInProgress.delete(r.nodeId);
       setNodeFailoverRoute(canon.nodeId, null, ownerId);
 
       await Node.updateOne(
@@ -1983,7 +2023,7 @@ function attachGithubRoutes(app, deps) {
       }
       const owner = gh.repoOwner || gh.username;
       const repoName = gh.repoName || "redrelay-cloud-runner";
-      const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.3").replace(/[^0-9a-zA-Z.-]/g, "");
+      const pinnedPkg = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
       const checks = [];
       let rateLimit = null;
       let repoInfo = null;
@@ -2221,13 +2261,22 @@ async function initGithubOrchestrator() {
   registerGithubRunnerOfflineHandler(handleGithubRunnerOffline);
 
   try {
+    const rotFreshCutoffMs = Date.now() - 15 * 60 * 1000;
     const rotatingRuns = await GithubWorkflowRun.find({ status: "rotating" }).lean().catch(() => []);
     for (const rr of rotatingRuns) {
+      const startedMs = rr.startedAt ? new Date(rr.startedAt).getTime() : 0;
+      if (startedMs && startedMs < rotFreshCutoffMs) {
+        await GithubWorkflowRun.updateOne(
+          { _id: rr._id },
+          { $set: { status: "ended", endedAt: new Date(), errorMessage: "Stale rotating run expired on Hub boot" } }
+        ).catch(() => {});
+        continue;
+      }
       if (rr.ownerId && rr.runnerNodeId && rr.canonicalNodeId) {
         pendingBlueGreenRotations.set(String(rr.ownerId), {
           retiringNodeId: rr.runnerNodeId,
           canonicalNodeId: rr.canonicalNodeId,
-          startedAt: rr.startedAt ? new Date(rr.startedAt).getTime() : Date.now()
+          startedAt: startedMs || Date.now()
         });
       }
     }
@@ -2251,6 +2300,23 @@ async function initGithubOrchestrator() {
       }
     } catch {}
   });
+
+  // Post-restart auto-attach sweep: attach any live GitHub runners that reconnected during Hub boot
+  for (const delayMs of [4000, 15000]) {
+    const tSweep = setTimeout(async () => {
+      if (!primaryHubLease.isValid()) return;
+      const seenOwners = new Set();
+      for (const rec of activeNodes.values()) {
+        if (rec && rec.ownerId && String(rec.nodeId || "").startsWith("nd_ghr_") && rec.ws && rec.ws.readyState === 1) {
+          seenOwners.add(String(rec.ownerId));
+        }
+      }
+      for (const oid of seenOwners) {
+        await autoAttachLiveGithubRunnerIfNeeded(oid).catch(() => {});
+      }
+    }, delayMs);
+    if (typeof tSweep.unref === "function") tSweep.unref();
+  }
 
   if (!reconciliationTimer) {
     reconciliationTimer = setInterval(() => {
