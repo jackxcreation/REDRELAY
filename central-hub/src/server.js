@@ -139,8 +139,9 @@ function safeError(res, err, fallbackMsg, reqCtx) {
     stack: code >= 500 && err && err.stack ? err.stack : ""
   });
   if (code >= 500) {
-    console.error("[Hub 5xx]", err && err.message ? err.message : err);
-    return res.status(code).json({ ok: false, error: fallbackMsg || "Internal server error" });
+    console.error("[Hub 5xx]", code, err && err.message ? err.message : err);
+    const isOperationalGatewayErr = (code === 502 || code === 503 || code === 504) && err && typeof err.message === "string" && err.message.length > 0 && err.message.length <= 240;
+    return res.status(code).json({ ok: false, code: (err && err.code) || ("HTTP_" + code), error: isOperationalGatewayErr ? err.message : (fallbackMsg || "Internal server error") });
   }
   return res.status(code).json({ ok: false, error: msg });
 }
@@ -2553,6 +2554,7 @@ app.get(["/pair", "/dashboard", "/console"], async (req, res) => {
 const server = http.createServer(app);
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
+server.on("connection", (sock) => { try { sock.setNoDelay(true); } catch {} });
 attachWebSockets(server);
 
 async function gracefulShutdown(sig) {

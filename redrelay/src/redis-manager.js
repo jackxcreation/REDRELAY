@@ -642,14 +642,30 @@ class RedisManager {
       auth.password = this.cfg.redisPassword;
     }
     return useSock
-      ? Object.assign({ path: REDIS_SOCK_FILE, db, enableAutoPipelining: !isAdmin, enableReadyCheck: false, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } }, auth)
-      : Object.assign({ host: "127.0.0.1", port: this.cfg.redisPort || 6379, db, enableAutoPipelining: !isAdmin, enableReadyCheck: false, keepAlive: 15000, maxRetriesPerRequest: 3, retryStrategy(times) { return Math.min(times * 150, 2000); } }, auth);
+      ? Object.assign({ path: REDIS_SOCK_FILE, db, enableAutoPipelining: !isAdmin, enableReadyCheck: false, connectTimeout: 4000, commandTimeout: 5000, maxRetriesPerRequest: 2, retryStrategy(times) { return Math.min(times * 50, 500); } }, auth)
+      : Object.assign({ host: "127.0.0.1", port: this.cfg.redisPort || 6379, db, noDelay: true, enableAutoPipelining: !isAdmin, enableReadyCheck: false, keepAlive: 15000, connectTimeout: 4000, commandTimeout: 5000, maxRetriesPerRequest: 2, retryStrategy(times) { return Math.min(times * 50, 500); } }, auth);
   }
 
   // Restricted runtime client (authenticates as `rr_runtime` once ACLs are provisioned)
+  _evictClient(db, isAdmin) {
+    const map = isAdmin ? this.adminClients : this.clients;
+    const prev = map.get(db);
+    if (prev) {
+      map.delete(db);
+      try { if (typeof prev.disconnect === "function") prev.disconnect(); } catch {}
+    }
+  }
+
+  _isTransientLocalRedisErr(err) {
+    const m = String((err && err.message) || "");
+    const n = String((err && err.name) || "");
+    return n === "MaxRetriesPerRequestError" || /max retries per request|Connection is closed|ECONNRESET|EPIPE|ECONNREFUSED|Command timed out|Stream isn't writeable/i.test(m);
+  }
+
   getClient(db) {
     const idx = this.validateDb(db);
     let c = this.clients.get(idx);
+    if (c && c.status === "end") { this.clients.delete(idx); c = null; }
     if (!c) {
       if (this.customClientFactory) c = this.customClientFactory(idx);
       else {
@@ -665,6 +681,7 @@ class RedisManager {
   getAdminClient(db) {
     const idx = this.validateDb(db);
     let c = this.adminClients.get(idx);
+    if (c && c.status === "end") { this.adminClients.delete(idx); c = null; }
     if (!c) {
       if (this.customAdminClientFactory) c = this.customAdminClientFactory(idx);
       else if (this.customClientFactory) c = this.customClientFactory(idx);
@@ -715,8 +732,22 @@ class RedisManager {
         const tRed0 = performance.now();
         queueWaitMs = Number((tRed0 - tAgent0).toFixed(2));
         const useCliDiagAdmin = Boolean(isConsoleCli) && (cmdUpper === "LASTSAVE" || (cmdUpper === "SLOWLOG" && ["GET", "LEN"].includes(String(args[0] || "").toUpperCase())));
-        const execClient = useCliDiagAdmin ? this.getAdminClient(dbNum) : this.getClient(dbNum);
-        const val = await execClient.call(cmdUpper, ...args);
+        const getExecCli = () => (useCliDiagAdmin ? this.getAdminClient(dbNum) : this.getClient(dbNum));
+        let val;
+        try {
+          val = await getExecCli().call(cmdUpper, ...args);
+        } catch (localErr) {
+          if (this._isTransientLocalRedisErr(localErr)) {
+            this._evictClient(dbNum, useCliDiagAdmin);
+            if (!isWrite && !(o.signal && o.signal.aborted)) {
+              val = await getExecCli().call(cmdUpper, ...args);
+            } else {
+              throw Object.assign(new Error("Local Redis transient connection reset (" + localErr.message + ")"), { statusCode: 503, code: "LOCAL_REDIS_RESET" });
+            }
+          } else {
+            throw localErr;
+          }
+        }
         redisMs = Number((performance.now() - tRed0).toFixed(2));
         return val;
       }, { isWrite, signal: o.signal, deadlineMs: o.deadlineMs, onState: o.onState });

@@ -125,6 +125,7 @@ class RedRelayClient {
       this.ws = ws;
 
       ws.on("open", () => {
+        try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
         this.connected = true;
         this.reconnectDelayMs = 350;
         this.missedPongs = 0;

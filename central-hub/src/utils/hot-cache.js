@@ -10,6 +10,7 @@ class HubHotCache {
     this.maxTotalBytes = Number(o.maxTotalBytes || 16 * 1024 * 1024); // 16MB hard global cap
     this.defaultTtlMs = Number(o.defaultTtlMs || 15000);
     this.nodes = new Map();
+    this.baseKeyIndex = new Map(); // "nodeId:db:baseKey" -> Set<cacheKey>
     this.writeGenerations = new Map(); // "nodeId:db:key" -> monotonic integer
     this.totalBytes = 0;
     this.stats = { hits: 0, misses: 0, invalidations: 0, staleSkips: 0, evictions: 0 };
@@ -75,10 +76,31 @@ class HubHotCache {
     return { hit: true, value: entry.value, version: entry.version };
   }
 
+  _baseKeyFromCacheKey(key) {
+    const s = String(key);
+    const sep = s.indexOf("\u001f");
+    return sep >= 0 ? s.slice(0, sep) : s;
+  }
+
+  _trackBaseIndex(nodeId, db, baseKey, cacheKey) {
+    const ik = this._genKey(nodeId, db, baseKey);
+    let set = this.baseKeyIndex.get(ik);
+    if (!set) { set = new Set(); this.baseKeyIndex.set(ik, set); }
+    set.add(cacheKey);
+  }
+
+  _untrackBaseIndex(nodeId, db, baseKey, cacheKey) {
+    const ik = this._genKey(nodeId, db, baseKey);
+    const set = this.baseKeyIndex.get(ik);
+    if (!set) return;
+    set.delete(cacheKey);
+    if (!set.size) this.baseKeyIndex.delete(ik);
+  }
+
   set(nodeId, db, key, value, ttlMs, expectedGen) {
     if (value === undefined) return false;
-    // Prevent a stale late GET response from overwriting a newer concurrent SET/DEL!
-    if (expectedGen !== undefined && this.getGeneration(nodeId, db, key) !== expectedGen) {
+    const baseKey = this._baseKeyFromCacheKey(key);
+    if (expectedGen !== undefined && this.getGeneration(nodeId, db, baseKey) !== expectedGen) {
       this.stats.staleSkips++;
       return false;
     }
@@ -95,6 +117,7 @@ class HubHotCache {
       const oldestKey = m.keys().next().value;
       const oldestVal = m.get(oldestKey);
       m.delete(oldestKey);
+      if (oldestVal && oldestVal.baseKey) this._untrackBaseIndex(nodeId, oldestVal.db, oldestVal.baseKey, oldestKey);
       this.totalBytes = Math.max(0, this.totalBytes - ((oldestVal && oldestVal.bytes) || 0));
       this.stats.evictions++;
     }
@@ -102,7 +125,8 @@ class HubHotCache {
     this._evictGlobalIfNeeded(sz);
     const effectiveTtl = Math.max(250, Math.min(this.defaultTtlMs, Number(ttlMs || this.defaultTtlMs)));
     const version = (prev ? prev.version : 0) + 1;
-    m.set(k, { value, version, bytes: sz, expiresAt: Date.now() + effectiveTtl });
+    m.set(k, { value, version, bytes: sz, db, baseKey, expiresAt: Date.now() + effectiveTtl });
+    this._trackBaseIndex(nodeId, db, baseKey, k);
     this.totalBytes += sz;
     return true;
   }
@@ -110,16 +134,24 @@ class HubHotCache {
   invalidateKeys(nodeId, db, keys) {
     if (!Array.isArray(keys)) return;
     const m = this.nodes.get(nodeId);
-    for (const key of keys) {
-      this.bumpGeneration(nodeId, db, key);
+    for (const rawKey of keys) {
+      const baseKey = this._baseKeyFromCacheKey(rawKey);
+      this.bumpGeneration(nodeId, db, baseKey);
       if (m) {
-        const k = this._key(db, key);
-        const entry = m.get(k);
-        if (entry) {
-          m.delete(k);
-          this.totalBytes = Math.max(0, this.totalBytes - (entry.bytes || 0));
-          this.stats.invalidations++;
+        const directK = this._key(db, baseKey);
+        const ik = this._genKey(nodeId, db, baseKey);
+        const derived = this.baseKeyIndex.get(ik);
+        const toDelete = derived ? Array.from(derived) : [];
+        if (!toDelete.includes(directK)) toDelete.push(directK);
+        for (const ck of toDelete) {
+          const entry = m.get(ck);
+          if (entry) {
+            m.delete(ck);
+            this.totalBytes = Math.max(0, this.totalBytes - (entry.bytes || 0));
+            this.stats.invalidations++;
+          }
         }
+        this.baseKeyIndex.delete(ik);
       }
     }
   }

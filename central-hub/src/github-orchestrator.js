@@ -586,6 +586,9 @@ async function onGithubNodeOnline(record) {
   if (!nodeDoc || nodeDoc.runtimeType !== "github") return;
   if (nodeDoc.deviceId === CANONICAL_GH_DEVICE_ID) return;
   ghHandoverInProgress.add(record.nodeId);
+  const activatedBridgesThisCall = [];
+  let fencedPrevRunnerId = null;
+  let fencedPrevEpoch = 1;
 
   try {
     const canon = await ensureCanonicalGithubNode(record.ownerId);
@@ -645,11 +648,13 @@ async function onGithubNodeOnline(record) {
     if (!isBridging(canon.nodeId)) {
       await activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false })
         .catch(() => activateBridge({ logicalNodeId: canon.nodeId, ownerId: oId, encryptedUri: null, policy: "memory_only", reason: "github_workflow_handover_bridge_fallback_memory_only", seedFromSnapshot: false }).catch(() => {}));
+      if (isBridging(canon.nodeId)) activatedBridgesThisCall.push(canon.nodeId);
     }
     for (const lid of routedLogicalIds) {
       if (!isBridging(lid)) {
         await activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: bridgeEncUri, policy: bridgePolicy, reason: "github_workflow_handover", seedFromSnapshot: false })
           .catch(() => activateBridge({ logicalNodeId: lid, ownerId: oId, encryptedUri: null, policy: "memory_only", reason: "github_workflow_handover_fallback", seedFromSnapshot: false }).catch(() => {}));
+        if (isBridging(lid)) activatedBridgesThisCall.push(lid);
       }
     }
 
@@ -670,6 +675,8 @@ async function onGithubNodeOnline(record) {
         { $set: { "failover.epoch": nextCanonEpoch, "failover.writeFenced": true, "failover.fencedEpoch": nextCanonEpoch, "failover.fencedServerConfirmed": true, "failover.fencedAt": new Date().toISOString() } }
       );
       assertDbUpdateMatched(fencePersistRes, "Node:prev_runner_fence:" + prevRunnerId);
+      fencedPrevRunnerId = prevRunnerId;
+      fencedPrevEpoch = nextCanonEpoch;
       await GithubWorkflowRun.updateMany(
         { ownerId: record.ownerId, runnerNodeId: prevRunnerId, status: { $in: ["active", "rotating", "running", "disconnected", "termination_pending"] } },
         { $set: { status: "fenced" } }
@@ -909,6 +916,17 @@ async function onGithubNodeOnline(record) {
     return { ok: true, aborted: false, workflowRunId: wfRunId, keysRestored: rest.keysRestored + flushedKeys };
   } catch (err) {
     console.warn("[GitHubOrchestrator] Handover aborted safely (old runner kept alive):", err.message);
+    for (const bid of activatedBridgesThisCall) {
+      try { if (isBridging(bid)) deactivateBridge(bid); } catch {}
+    }
+    if (fencedPrevRunnerId && activeNodes.has(fencedPrevRunnerId)) {
+      const unfenceEp = fencedPrevEpoch + 1;
+      sendToNode(fencedPrevRunnerId, record.ownerId, { type: "control", _directNode: true, action: "set_epoch", epoch: unfenceEp, fenced: false }, 4000).catch(() => {});
+      Node.updateOne(
+        { nodeId: fencedPrevRunnerId, ownerId: record.ownerId },
+        { $set: { "failover.epoch": unfenceEp, "failover.writeFenced": false } }
+      ).catch(() => {});
+    }
     await GithubWorkflowRun.updateMany(
       { ownerId: record.ownerId, runnerNodeId: record.nodeId },
       { $set: { status: "failed", endedAt: new Date() } }
@@ -975,6 +993,10 @@ async function handleGithubRunnerOffline(record, runnerDoc, reason) {
         actor: "hub_auto_recover"
       }).catch((e) => {
         pendingBlueGreenRotations.delete(oId);
+        if (isBridging(canon.nodeId)) deactivateBridge(canon.nodeId);
+        for (const lid of listLogicalNodesRoutedTo(canon.nodeId, oId)) {
+          if (isBridging(lid)) deactivateBridge(lid);
+        }
         recordAuditLog({ ownerId: record.ownerId, nodeId: canon.nodeId, category: "DEVICE", action: "github_recover_failed", level: "error", actor: "hub_auto_recover", message: "Auto-recover GitHub workflow failed: " + e.message });
       });
     }

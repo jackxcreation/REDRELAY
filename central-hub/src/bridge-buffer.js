@@ -39,6 +39,19 @@ const activeBridges = new Map();
 
 setInterval(() => {
   const now = Date.now();
+  for (const [lid, ctx] of activeBridges.entries()) {
+    if (!ctx || ctx.flushingBarrier) continue;
+    const ageMs = now - (ctx.startedAtMs || now);
+    if (!ctx.durable && ageMs > MAX_BRIDGE_QUEUE_AGE_MS && (ctx.pendingCount || 0) === 0) {
+      activeBridges.delete(lid);
+      if (hasPrimaryMongo()) {
+        BridgeState.updateMany(
+          { logicalNodeId: lid, status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] } },
+          { $set: { status: "aborted", lastError: "Auto-expired stale empty memory bridge", updatedAt: new Date() } }
+        ).catch(() => {});
+      }
+    }
+  }
   for (const [oId, entry] of userBridgeConns.entries()) {
     const inUse = Array.from(activeBridges.values()).some((b) => b.ownerId === oId && b.Model);
     if (!inUse && now - entry.lastUsedAt > BRIDGE_CONN_IDLE_MS) {
@@ -806,6 +819,129 @@ async function executeBridgeSingleCmd(ctx, logicalNodeId, db, cmdArr, role) {
     assertKeyType(existing, "hash");
     return (existing && existing.value) ? Object.keys(existing.value).length : 0;
   }
+  if (cu === "LPUSH" || cu === "RPUSH") {
+    const key = String(cmdArr[1]);
+    const vals = cmdArr.slice(2).map((v) => String(v ?? ""));
+    return withKeyLock(ctx, db + ":" + key, async () => {
+      const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
+      assertKeyType(existing, "list");
+      const arr = (existing && Array.isArray(existing.value)) ? existing.value.slice() : [];
+      if (cu === "LPUSH") { for (const v of vals) arr.unshift(v); }
+      else { for (const v of vals) arr.push(v); }
+      await commitBridgeWrite(ctx, logicalNodeId, db, cmdArr, key, existing ? existing.expiresAt : null, {
+        type: "list", value: arr, deleted: false, expiresAt: existing ? existing.expiresAt : null
+      });
+      return arr.length;
+    });
+  }
+  if (cu === "LPOP" || cu === "RPOP") {
+    const key = String(cmdArr[1]);
+    return withKeyLock(ctx, db + ":" + key, async () => {
+      const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
+      assertKeyType(existing, "list");
+      if (!existing || !Array.isArray(existing.value) || existing.value.length === 0) return null;
+      const arr = existing.value.slice();
+      const popped = cu === "LPOP" ? arr.shift() : arr.pop();
+      const patch = arr.length === 0
+        ? { type: "list", value: null, deleted: true, expiresAt: null }
+        : { type: "list", value: arr, deleted: false, expiresAt: existing.expiresAt };
+      await commitBridgeWrite(ctx, logicalNodeId, db, cmdArr, key, arr.length ? existing.expiresAt : null, patch);
+      return popped;
+    });
+  }
+  if (cu === "LRANGE") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "list");
+    if (!existing || !Array.isArray(existing.value) || !existing.value.length) return [];
+    const arr = existing.value, len = arr.length;
+    let s = parseInt(String(cmdArr[2] ?? "0"), 10);
+    let e = parseInt(String(cmdArr[3] ?? "-1"), 10);
+    if (Number.isNaN(s) || Number.isNaN(e)) return [];
+    if (s < 0) s = Math.max(0, len + s);
+    if (e < 0) e = len + e;
+    if (s >= len || e < s) return [];
+    return arr.slice(s, Math.min(len, e + 1));
+  }
+  if (cu === "LTRIM") {
+    const key = String(cmdArr[1]);
+    const rawS = parseInt(String(cmdArr[2] ?? "0"), 10);
+    const rawE = parseInt(String(cmdArr[3] ?? "-1"), 10);
+    return withKeyLock(ctx, db + ":" + key, async () => {
+      const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
+      assertKeyType(existing, "list");
+      if (!existing || !Array.isArray(existing.value) || !existing.value.length) return "OK";
+      const arr = existing.value, len = arr.length;
+      let s = rawS < 0 ? Math.max(0, len + rawS) : rawS;
+      let e = rawE < 0 ? len + rawE : rawE;
+      const nextArr = (s >= len || e < s) ? [] : arr.slice(s, Math.min(len, e + 1));
+      const patch = nextArr.length === 0
+        ? { type: "list", value: null, deleted: true, expiresAt: null }
+        : { type: "list", value: nextArr, deleted: false, expiresAt: existing.expiresAt };
+      await commitBridgeWrite(ctx, logicalNodeId, db, cmdArr, key, nextArr.length ? existing.expiresAt : null, patch);
+      return "OK";
+    });
+  }
+  if (cu === "LLEN") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "list");
+    return (existing && Array.isArray(existing.value)) ? existing.value.length : 0;
+  }
+  if (cu === "LINDEX") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "list");
+    if (!existing || !Array.isArray(existing.value)) return null;
+    let idx = parseInt(String(cmdArr[2] ?? "0"), 10);
+    if (idx < 0) idx = existing.value.length + idx;
+    return (idx >= 0 && idx < existing.value.length) ? existing.value[idx] : null;
+  }
+  if (cu === "SADD") {
+    const key = String(cmdArr[1]);
+    const members = cmdArr.slice(2).map((v) => String(v ?? ""));
+    return withKeyLock(ctx, db + ":" + key, async () => {
+      const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
+      assertKeyType(existing, "set");
+      const setObj = new Set(existing && Array.isArray(existing.value) ? existing.value : []);
+      let added = 0;
+      for (const m of members) { if (!setObj.has(m)) { setObj.add(m); added++; } }
+      await commitBridgeWrite(ctx, logicalNodeId, db, cmdArr, key, existing ? existing.expiresAt : null, {
+        type: "set", value: Array.from(setObj), deleted: false, expiresAt: existing ? existing.expiresAt : null
+      });
+      return added;
+    });
+  }
+  if (cu === "SREM") {
+    const key = String(cmdArr[1]);
+    const members = cmdArr.slice(2).map((v) => String(v ?? ""));
+    return withKeyLock(ctx, db + ":" + key, async () => {
+      const existing = await getBridgeKey(ctx, logicalNodeId, db, key);
+      assertKeyType(existing, "set");
+      if (!existing || !Array.isArray(existing.value)) return 0;
+      const setObj = new Set(existing.value);
+      let rem = 0;
+      for (const m of members) { if (setObj.delete(m)) rem++; }
+      const arr = Array.from(setObj);
+      const patch = arr.length === 0
+        ? { type: "set", value: null, deleted: true, expiresAt: null }
+        : { type: "set", value: arr, deleted: false, expiresAt: existing.expiresAt };
+      await commitBridgeWrite(ctx, logicalNodeId, db, cmdArr, key, arr.length ? existing.expiresAt : null, patch);
+      return rem;
+    });
+  }
+  if (cu === "SMEMBERS") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "set");
+    return (existing && Array.isArray(existing.value)) ? existing.value.slice() : [];
+  }
+  if (cu === "SISMEMBER") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "set");
+    return (existing && Array.isArray(existing.value) && existing.value.includes(String(cmdArr[2] ?? ""))) ? 1 : 0;
+  }
+  if (cu === "SCARD") {
+    const existing = await getBridgeKey(ctx, logicalNodeId, db, cmdArr[1]);
+    assertKeyType(existing, "set");
+    return (existing && Array.isArray(existing.value)) ? existing.value.length : 0;
+  }
 
   throw Object.assign(new Error("Command '" + cu + "' temporarily unavailable during runner changeover bridge"), { statusCode: 503 });
 }
@@ -1149,6 +1285,12 @@ function deactivateBridge(logicalNodeId) {
   const ctx = activeBridges.get(logicalNodeId);
   if (ctx && ctx.flushingBarrier) ctx.flushingBarrier.resolve();
   activeBridges.delete(logicalNodeId);
+  if (logicalNodeId && hasPrimaryMongo()) {
+    BridgeState.updateMany(
+      { logicalNodeId: String(logicalNodeId), status: { $in: ["active", "flushing_p1", "flushing_p2", "switching"] } },
+      { $set: { status: "aborted", updatedAt: new Date() } }
+    ).catch(() => {});
+  }
 }
 
 module.exports = {

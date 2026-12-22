@@ -81,6 +81,7 @@ class HubUplink {
     this.ws = ws;
 
     ws.on("open", () => {
+      try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
       void (async () => {
         if (this.stopping || this.ws !== ws) return;
         this.connected = true; this.openedAtMs = Date.now(); this.missedPongs = 0;

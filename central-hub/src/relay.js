@@ -54,7 +54,8 @@ const nodeMetricsMap = new Map();
 const nodeReconnectHistory = new Map();
 
 const wsIdempotencyMgr = new IdempotencyManager(30000);
-const hotCache = new HubHotCache({ maxKeysPerNode: 1000, maxTotalBytes: 16 * 1024 * 1024, defaultTtlMs: 15000 });
+const hotCache = new HubHotCache({ maxKeysPerNode: 2000, maxTotalBytes: 16 * 1024 * 1024, defaultTtlMs: 30000 });
+const FAST_CACHEABLE_READS = new Set(["GET", "HGET", "HGETALL", "LRANGE", "LLEN", "SMEMBERS", "SISMEMBER", "SCARD", "EXISTS"]);
 
 function calcPercentiles(vals) {
   const clean = vals.filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
@@ -956,15 +957,17 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
 
   if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd) && messageObj.cmd.length >= 2) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
-    if (cu === "GET") {
-      readKey = String(messageObj.cmd[1]);
-      readStartGen = hotCache.getGeneration(cacheNodeId, db, readKey);
+    const isSingleKeyFastRead = FAST_CACHEABLE_READS.has(cu) && (cu !== "EXISTS" || messageObj.cmd.length === 2);
+    if (isSingleKeyFastRead) {
+      const baseKey = String(messageObj.cmd[1]);
+      readKey = cu === "GET" ? baseKey : (baseKey + "\u001f" + cu + (messageObj.cmd.length > 2 ? ("\u001f" + messageObj.cmd.slice(2).map(String).join("\u001f")) : ""));
+      readStartGen = hotCache.getGeneration(cacheNodeId, db, baseKey);
       if (consistency === "fast") {
         const t0 = performance.now();
         const cached = hotCache.get(cacheNodeId, db, readKey);
         if (cached.hit) {
           const ms = Number((performance.now() - t0).toFixed(2));
-          recordNodeMetric(nodeId, { ok: true, opType: "GET", hubProcessingMs: ms, hubAgentRttMs: ms, redisMs: 0, agentMs: 0, fromCache: true, correlationId: messageObj.correlationId });
+          recordNodeMetric(nodeId, { ok: true, opType: cu, hubProcessingMs: ms, hubAgentRttMs: ms, redisMs: 0, agentMs: 0, fromCache: true, correlationId: messageObj.correlationId });
           return {
             result: cached.value, cached: true, consistency: "fast", version: cached.version,
             correlationId: messageObj.correlationId || ("cid_" + randomHex(6)), ms,
@@ -988,7 +991,7 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
 
   if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
-    if (cu === "GET" && readKey !== null) {
+    if (FAST_CACHEABLE_READS.has(cu) && readKey !== null) {
       hotCache.set(cacheNodeId, db, readKey, out.result, undefined, readStartGen);
     } else if ((cu === "SET" || cu === "SETEX" || cu === "PSETEX") && messageObj.cmd.length >= 3 && out.result === "OK") {
       const ttlMs = parseSetTtlMs(messageObj.cmd);
