@@ -182,7 +182,7 @@ async function dispatchUserIntegrations(ownerId, alertObj) {
 
     const wh = integ.webhook;
     if (wh && wh.connected && wh.enabled !== false && wh.urlEnc && shouldSendForEventFilter(wh.events, alertObj)) {
-      const rawUrl = decryptSecret(wh.urlEnc);
+      const rawUrl = decryptSecret(wh.urlEnc, "webhook-url");
       if (rawUrl) {
         try {
           const safeUrl = await assertSafeWebhookUrl(rawUrl);

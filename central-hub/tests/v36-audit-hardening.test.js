@@ -99,7 +99,7 @@ test("v3.6 P0-12: GitHub API 429 triggers real per-owner rate-limit backoff & ba
   let fetchCalls = 0;
   const updatedRunPatches = [];
   const startedAt = new Date();
-  const encTok = encryptSecret("ghp_test_token_v36_123456");
+  const encTok = encryptSecret("ghp_test_token_v36_123456", "github-token");
 
   try {
     User.find = () => ({ select: () => ({ lean: async () => [{ _id: "u_gh_1", githubIntegration: { connected: true, username: "octo", repoOwner: "octo", repoName: "rr", tokenEnc: encTok } }] }) });

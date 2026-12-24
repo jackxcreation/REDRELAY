@@ -1,12 +1,36 @@
 "use strict";
 
 const WebSocket = require("ws");
-const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDeviceProfileAsync, saveConfig, validateHubUrl } = require("./config");
+const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDeviceProfileAsync, saveConfig, validateHubUrl, parseStrictInt } = require("./config");
 const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require("./security");
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
 
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // Strictly below Hub 8MB maxPayload (prevents WS 1009 uplink crash!)
+
+// Hub "reconnect" wait: garbage/NaN must not become a NaN timer (immediate
+// reconnect spin); booleans/empty strings are not numbers either.
+function parseReconnectDelayMs(rawAfterMs) {
+  let n = NaN;
+  if (typeof rawAfterMs === "number") n = rawAfterMs;
+  else if (typeof rawAfterMs === "string" && rawAfterMs.trim() !== "") n = Number(rawAfterMs);
+  if (!Number.isFinite(n)) n = 2000;
+  return Math.max(500, Math.min(15000, Math.round(n)));
+}
+
+// Strict config number with the same type rules as config.parseStrictInt,
+// but reported as a 400 for the hub instead of a plain Error.
+function strictConfigInt(rawValue, fieldName, min, max) {
+  try { return parseStrictInt(rawValue, fieldName, min, max); }
+  catch (err) { throw Object.assign(err, { statusCode: 400 }); }
+}
+
+// Thermal thresholds historically clamp instead of rejecting; keep that for
+// real numbers, but still reject booleans/empty/NaN type leaks.
+function clampedConfigInt(rawValue, fieldName, min, max) {
+  const n = strictConfigInt(rawValue, fieldName, -1000000, 1000000);
+  return Math.max(min, Math.min(max, n));
+}
 
 class HubUplink {
   constructor(cfg, redisMgr, onStateChange) {
@@ -24,7 +48,15 @@ class HubUplink {
   getWsEndpoint() {
     const cleanHub = validateHubUrl(this.cfg.hubUrl);
     if (this.cfg.wsUrl) {
-      try { const h = new URL(cleanHub), w = new URL(this.cfg.wsUrl); if (h.host === w.host) return this.cfg.wsUrl; } catch {}
+      try {
+        const h = new URL(cleanHub), w = new URL(this.cfg.wsUrl);
+        // URL.host lowercases and keeps IPv6 brackets on both sides, so a
+        // plain host compare is exact; also require ws/wss, no embedded
+        // credentials, and wss whenever the hub itself is https.
+        const protoOk = w.protocol === "ws:" || w.protocol === "wss:";
+        const secureOk = h.protocol !== "https:" || w.protocol === "wss:";
+        if (protoOk && secureOk && !w.username && !w.password && h.host === w.host) return this.cfg.wsUrl;
+      } catch {}
     }
     return cleanHub.replace(/^http/i, "ws") + "/_agent/uplink";
   }
@@ -125,7 +157,11 @@ class HubUplink {
       this.lastError = "Disconnected (code " + code + (reason ? ": " + reason : "") + ")";
       this.onStateChange(this.getStatus());
       // Reset backoff ONLY if the connection stayed stable for >= 15 seconds
-      if (this.openedAtMs && (Date.now() - this.openedAtMs) >= 15000) {
+      // (a hub-requested reconnect wait always wins over that reset).
+      if (this.hubReconnectDelayMs) {
+        this.reconnectDelayMs = this.hubReconnectDelayMs;
+        this.hubReconnectDelayMs = null;
+      } else if (this.openedAtMs && (Date.now() - this.openedAtMs) >= 15000) {
         this.reconnectDelayMs = 1500;
       }
       if (code === 4410 || ((code === 4401 || code === 4403) && /revoked|unlinked/i.test(reason))) {
@@ -191,7 +227,18 @@ class HubUplink {
     }
 
     const reqId = msg.reqId, correlationId = msg.correlationId || reqId;
-    if (msg.type === "reconnect") { const wait = Math.max(500, Math.min(15000, Number(msg.afterMs || 2000))); this.reconnectDelayMs = wait; return; }
+    if (msg.type === "reconnect") {
+      const wait = parseReconnectDelayMs(msg.afterMs);
+      this.hubReconnectDelayMs = wait;
+      this.reconnectDelayMs = wait;
+      writeAudit("[RECONNECT] Hub requested reconnect in " + wait + "ms");
+      if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+        try { this.ws.close(1012, "Hub requested reconnect"); } catch { try { this.ws.terminate(); } catch {} }
+      } else if (!this.stopping) {
+        this.scheduleReconnect();
+      }
+      return;
+    }
     if (msg.type === "hub_ping") return this.sendJson({ type: "hub_pong", pingId: msg.pingId, ts: msg.ts });
     if (msg.type === "ping") return this.sendJson({ type: "pong", reqId, correlationId, ts: Date.now() });
 
@@ -348,7 +395,8 @@ class HubUplink {
       : null;
 
     if (p.redisMaxMemory !== undefined) {
-      const mm = String(p.redisMaxMemory).trim().toLowerCase();
+      if (typeof p.redisMaxMemory !== "string") throw Object.assign(new Error("Invalid redisMaxMemory format (e.g. 256mb, 512mb, 1gb)"), { statusCode: 400 });
+      const mm = p.redisMaxMemory.trim().toLowerCase();
       if (!/^\d+(mb|gb|m|g|kb|k)$/.test(mm)) throw Object.assign(new Error("Invalid redisMaxMemory format (e.g. 256mb, 512mb, 1gb)"), { statusCode: 400 });
       if (adminClient && typeof adminClient.call === "function") await adminClient.call("CONFIG", "SET", "maxmemory", mm);
       this.cfg.redisMaxMemory = mm;
@@ -357,7 +405,8 @@ class HubUplink {
     }
 
     if (p.redisEvictionPolicy !== undefined) {
-      const pol = String(p.redisEvictionPolicy).trim();
+      if (typeof p.redisEvictionPolicy !== "string") throw Object.assign(new Error("Invalid eviction policy"), { statusCode: 400 });
+      const pol = p.redisEvictionPolicy.trim();
       if (!VALID_EVICTION_POLICIES.has(pol)) throw Object.assign(new Error("Invalid eviction policy: " + pol), { statusCode: 400 });
       if (adminClient && typeof adminClient.call === "function") await adminClient.call("CONFIG", "SET", "maxmemory-policy", pol);
       this.cfg.redisEvictionPolicy = pol;
@@ -375,15 +424,13 @@ class HubUplink {
     }
 
     if (p.maxPipelineSize !== undefined) {
-      const n = Math.round(Number(p.maxPipelineSize));
-      if (!Number.isFinite(n) || n < 10 || n > 500) throw Object.assign(new Error("maxPipelineSize must be between 10 and 500"), { statusCode: 400 });
+      const n = strictConfigInt(p.maxPipelineSize, "maxPipelineSize", 10, 500);
       this.cfg.maxPipelineSize = n;
       appliedFields.push("maxPipelineSize");
     }
 
     if (p.maxResponseBytes !== undefined) {
-      const n = Math.round(Number(p.maxResponseBytes));
-      if (!Number.isFinite(n) || n < 262144 || n > 6 * 1024 * 1024) throw Object.assign(new Error("maxResponseBytes must be between 256KB and 6MB"), { statusCode: 400 });
+      const n = strictConfigInt(p.maxResponseBytes, "maxResponseBytes", 262144, 6 * 1024 * 1024);
       this.cfg.maxResponseBytes = n;
       appliedFields.push("maxResponseBytes");
     }
@@ -399,7 +446,8 @@ class HubUplink {
     if (typeof p.auditLogReads === "boolean") { this.cfg.auditLogReads = p.auditLogReads; appliedFields.push("auditLogReads"); }
 
     if (p.powerOverride !== undefined) {
-      const mode = String(p.powerOverride).trim();
+      if (typeof p.powerOverride !== "string") throw Object.assign(new Error("Invalid powerOverride"), { statusCode: 400 });
+      const mode = p.powerOverride.trim();
       if (!VALID_POWER_MODES.has(mode)) throw Object.assign(new Error("Invalid powerOverride: " + mode), { statusCode: 400 });
       this.cfg.powerOverride = mode;
       guardDirty = true;
@@ -407,42 +455,38 @@ class HubUplink {
     }
 
     if (p.thermalEcoOn !== undefined) {
-      const n = Math.max(30, Math.min(65, Math.round(Number(p.thermalEcoOn))));
-      if (Number.isFinite(n)) { this.cfg.thermalEcoOn = n; this.cfg.thermalEcoOff = Math.max(28, n - 3); appliedFields.push("thermalEcoOn"); }
+      const n = clampedConfigInt(p.thermalEcoOn, "thermalEcoOn", 30, 65);
+      this.cfg.thermalEcoOn = n; this.cfg.thermalEcoOff = Math.max(28, n - 3); appliedFields.push("thermalEcoOn"); 
     }
     if (p.thermalThrottleOn !== undefined) {
-      const n = Math.max(32, Math.min(75, Math.round(Number(p.thermalThrottleOn))));
-      if (Number.isFinite(n)) { this.cfg.thermalThrottleOn = n; this.cfg.thermalThrottleOff = Math.max(30, n - 4); appliedFields.push("thermalThrottleOn"); }
+      const n = clampedConfigInt(p.thermalThrottleOn, "thermalThrottleOn", 32, 75);
+      this.cfg.thermalThrottleOn = n; this.cfg.thermalThrottleOff = Math.max(30, n - 4); appliedFields.push("thermalThrottleOn"); 
     }
     if (p.thermalHardCutoffC !== undefined) {
-      const n = Math.max(36, Math.min(85, Math.round(Number(p.thermalHardCutoffC))));
-      if (Number.isFinite(n)) { this.cfg.thermalHardCutoffC = n; guardDirty = true; appliedFields.push("thermalHardCutoffC"); }
+      const n = clampedConfigInt(p.thermalHardCutoffC, "thermalHardCutoffC", 36, 85);
+      this.cfg.thermalHardCutoffC = n; guardDirty = true; appliedFields.push("thermalHardCutoffC"); 
     }
 
     if (p.telemetryIntervalMs !== undefined) {
-      const n = Math.round(Number(p.telemetryIntervalMs));
-      if (!Number.isFinite(n) || n < 5000 || n > 300000) throw Object.assign(new Error("telemetryIntervalMs must be 5000..300000ms"), { statusCode: 400 });
+      const n = strictConfigInt(p.telemetryIntervalMs, "telemetryIntervalMs", 5000, 300000);
       if (n !== Number(this.cfg.telemetryIntervalMs || 60000)) loopDirty = true;
       this.cfg.telemetryIntervalMs = n;
       appliedFields.push("telemetryIntervalMs");
     }
 
     if (p.gpsIntervalMs !== undefined) {
-      const n = Math.round(Number(p.gpsIntervalMs));
-      if (!Number.isFinite(n) || n < 30000 || n > 3600000) throw Object.assign(new Error("gpsIntervalMs must be 30000..3600000ms"), { statusCode: 400 });
+      const n = strictConfigInt(p.gpsIntervalMs, "gpsIntervalMs", 30000, 3600000);
       this.cfg.gpsIntervalMs = n;
       appliedFields.push("gpsIntervalMs");
     }
 
     if (p.backupIntervalMin !== undefined) {
-      const n = Math.round(Number(p.backupIntervalMin));
-      if (!Number.isFinite(n) || n < 5 || n > 1440) throw Object.assign(new Error("backupIntervalMin must be 5..1440m"), { statusCode: 400 });
+      const n = strictConfigInt(p.backupIntervalMin, "backupIntervalMin", 5, 1440);
       this.cfg.backupIntervalMin = n;
       appliedFields.push("backupIntervalMin");
     }
     if (p.backupRetentionCount !== undefined) {
-      const n = Math.round(Number(p.backupRetentionCount));
-      if (!Number.isFinite(n) || n < 1 || n > 50) throw Object.assign(new Error("backupRetentionCount must be 1..50"), { statusCode: 400 });
+      const n = strictConfigInt(p.backupRetentionCount, "backupRetentionCount", 1, 50);
       this.cfg.backupRetentionCount = n;
       appliedFields.push("backupRetentionCount");
     }
@@ -494,4 +538,4 @@ class HubUplink {
   }
 }
 
-module.exports = { HubUplink };
+module.exports = { HubUplink, parseReconnectDelayMs };

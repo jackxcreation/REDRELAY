@@ -22,14 +22,31 @@ def parse_redrelay_uri(raw_uri: str, allow_insecure: bool = False) -> Dict[str, 
     if u.scheme == "http" and not _is_local_host(u.hostname) and not allow_http:
         raise ValueError("Insecure http:// is blocked for remote hosts; use redrelay:// or https://")
     token = unquote(u.username) if u.username else (unquote(u.password) if u.password else None)
-    path_part = (u.path or "/0").strip("/")
-    db = int(path_part.split("/")[0]) if (path_part and path_part.split("/")[0].isdigit()) else 0
-    if db < 0 or db > 31: raise ValueError("Redis DB index must be between 0 and 31")
+    # Strict DB path: empty path means DB 0; otherwise only /<db>, /db/<db>
+    # or /v1/<node>/db/<db> with db in 0..31. Anything else (/-1, /abc, /32)
+    # is an error instead of silently defaulting to DB 0.
+    segments = [seg for seg in (u.path or "").split("/") if seg != ""]
+    db = 0
+    node_from_path = None
+    if segments:
+        if len(segments) == 1:
+            db_segment = segments[0]
+        elif len(segments) == 2 and segments[0] == "db":
+            db_segment = segments[1]
+        elif len(segments) == 4 and segments[0] == "v1" and segments[2] == "db":
+            node_from_path = segments[1]
+            db_segment = segments[3]
+        else:
+            raise ValueError("Redis DB index must be between 0 and 31")
+        if not db_segment.isdigit():
+            raise ValueError("Redis DB index must be between 0 and 31")
+        db = int(db_segment)
+        if db < 0 or db > 31: raise ValueError("Redis DB index must be between 0 and 31")
     host_fmt = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
     netloc = f"{host_fmt}:{u.port}" if u.port else host_fmt
     consistency = qs.get("consistency", ["strong"])[0]
     if consistency not in ("strong", "fast"): consistency = "strong"
-    return {"url": f"{u.scheme}://{netloc}", "token": token, "db": db, "node_id": qs.get("node", [None])[0], "app": qs.get("app", ["python"])[0], "consistency": consistency}
+    return {"url": f"{u.scheme}://{netloc}", "token": token, "db": db, "node_id": qs.get("node", [None])[0] or node_from_path, "app": qs.get("app", ["python"])[0], "consistency": consistency}
 
 def mask_redrelay_uri(raw_uri: str) -> str:
     try:

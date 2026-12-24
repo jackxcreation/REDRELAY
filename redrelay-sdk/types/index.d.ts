@@ -36,7 +36,7 @@ export interface ExecOptions {
   idempotencyKey?: string;
   retryIdempotentWrites?: boolean;
 }
-export function parseRedRelayUri(rawUri: string): ParsedRedRelayUri;
+export function parseRedRelayUri(rawUri: string, opts?: { allowInsecure?: boolean }): ParsedRedRelayUri;
 export function buildRedRelayUri(opts: { baseUrl?: string; token: string; db?: number; nodeId?: string; app?: string; consistency?: "strong" | "fast" }): string;
 export function maskRedRelayUri(rawUri: string): string;
 export interface RedRelayHubNotice {
@@ -112,12 +112,13 @@ export class RedRelayIORedis {
 export class RedRelayEdgeClient {
   constructor(opts?: string | (RedRelayClientOptions & { fetch?: typeof fetch }));
   cmd<T = any>(cmdArray: (string | number)[], opts?: ExecOptions): Promise<T>;
-  pipeline(commands: (string | number)[][], opts?: { atomic?: boolean; signal?: AbortSignal }): Promise<any[]>;
-  multi(commands: (string | number)[][], opts?: { signal?: AbortSignal }): Promise<any[]>;
+  pipeline(commands: (string | number)[][], opts?: ExecOptions & { atomic?: boolean }): Promise<any[]>;
+  multi(commands: (string | number)[][], opts?: ExecOptions): Promise<any[]>;
   ping(opts?: ExecOptions): Promise<string>;
   get(key: string, opts?: ExecOptions): Promise<string | null>;
   set(key: string, val: string | number, exSec?: number, opts?: ExecOptions): Promise<string>;
   del(...keys: string[]): Promise<number>;
+  del(...args: [...keys: string[], opts: ExecOptions]): Promise<number>;
   incr(key: string, opts?: ExecOptions): Promise<number>;
   decr(key: string, opts?: ExecOptions): Promise<number>;
   expire(key: string, sec: number, opts?: ExecOptions): Promise<number>;

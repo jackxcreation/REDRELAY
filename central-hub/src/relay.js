@@ -3,7 +3,7 @@
 const { performance } = require("perf_hooks");
 const { WebSocketServer } = require("ws");
 const { Node, ApiToken } = require("./models");
-const { sha256, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp, assertSafeWebhookUrl } = require("./utils/crypto");
+const { sha256, hmacTokenHash, isLegacyTokenHash, getCandidateTokenHashes, safeEqual, randomHex, extractClientIp, assertSafeWebhookUrl, expandIpv6 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
 const { subscribeSocket, unsubscribeSocket, psubscribeSocket, punsubscribeSocket, cleanupSocketSubscriptions, repointNodeSubscriptions, publishToScope, handlePubSubInfoCommand, getPubSubStats } = require("./pubsub-broker");
 const { HubHotCache } = require("./utils/hot-cache");
@@ -30,14 +30,25 @@ function getAuthoritativeNodeEpoch(nodeId) {
   return nodeEpochMap.get(nodeId) || { epoch: 1, writeFenced: false };
 }
 const relayLifecycleHooks = { onNodeOnline: null, onNodeOffline: null, onNodeTelemetry: null, onRotationImminent: null, onBridgeCommand: null, onGithubNodeOnline: null };
-const AUTH_CACHE_TTL_MS = 60000;
-const AUTH_REFRESH_AHEAD_MS = 45000;
+// DB Registry routing: db-registry-orchestrator registers a resolver that
+// maps (ownerId, token nodeId, logical DB index) to the node the DB entity
+// is currently assigned to. Null result = legacy node routing.
+let dbRegistryResolver = null;
+function setDbRegistryResolver(fn) { dbRegistryResolver = typeof fn === "function" ? fn : null; }
+function getDbRegistryResolver() { return dbRegistryResolver; }
+// Revocation bound: cached principals are synchronously revalidated once
+// AUTH_REFRESH_AHEAD_MS old (one Mongo lookup per token per window, not per
+// request); the TTL is only a DB-error fallback. Explicit revoke paths
+// clear the cache immediately regardless.
+const AUTH_CACHE_TTL_MS = 30000;
+const AUTH_REFRESH_AHEAD_MS = 10000;
 const MAX_WS_PER_TOKEN = Number(process.env.MAX_WS_PER_TOKEN || 20);
 const DEFAULT_TOKEN_RATE_PER_MIN = 3000;
 const DEFAULT_TOKEN_BURST = 200;
 const MAX_RANGE_ELEMENTS = 1000;
 const MAX_MULTI_KEYS = 100;
 const MAX_SCAN_COUNT = 500;
+const MAX_GATEWAY_PIPELINE_COMMANDS = 500; // agent maxPipelineSize upper bound
 
 const activeNodes = new Map();
 const ownerSseStreams = new Map(); // ownerId -> Set<{ res, nodeId }>
@@ -50,6 +61,7 @@ const tokenUsageBuffer = new Map(); // tokenHash -> { count, lastUsedAt }
 const clientSocketsByTokenHash = new Map();
 const clientSocketsByNodeId = new Map();
 const clientSocketsByConnId = new Map();
+const tokenHashAliases = new Map(); // legacy sha256 hash <-> upgraded h2 hash
 const nodeMetricsMap = new Map();
 const nodeReconnectHistory = new Map();
 
@@ -193,17 +205,23 @@ function clearNodeAlertMetrics(nodeId) {
   }
 }
 
-function checkTokenRateLimit(key, limitPerMin, burstOverride) {
+// cost = number of Redis commands being admitted (a 100-command pipeline
+// costs 100, not 1). All-or-nothing: a rejected pipeline consumes nothing.
+function checkTokenRateLimit(key, limitPerMin, burstOverride, cost) {
   const ratePerMin = Math.max(60, Number(limitPerMin || DEFAULT_TOKEN_RATE_PER_MIN));
   const refillPerMs = ratePerMin / 60000;
   const capacity = Math.max(DEFAULT_TOKEN_BURST, Number(burstOverride || Math.min(2000, Math.ceil(ratePerMin / 6))));
+  const charge = Math.max(1, Math.min(10000, Math.floor(Number(cost) || 1)));
   const now = Date.now();
   let b = tokenRateBuckets.get(key);
-  if (!b) { b = { tokens: capacity - 1, lastRefillMs: now }; tokenRateBuckets.set(key, b); return true; }
+  if (!b) {
+    if (charge > capacity) { tokenRateBuckets.set(key, { tokens: capacity, lastRefillMs: now }); return false; }
+    b = { tokens: capacity - charge, lastRefillMs: now }; tokenRateBuckets.set(key, b); return true;
+  }
   const elapsed = Math.max(0, now - b.lastRefillMs);
   b.tokens = Math.min(capacity, b.tokens + elapsed * refillPerMs);
   b.lastRefillMs = now;
-  if (b.tokens >= 1) { b.tokens -= 1; return true; }
+  if (b.tokens >= charge) { b.tokens -= charge; return true; }
   return false;
 }
 
@@ -254,8 +272,23 @@ const MUTATING_CMDS = new Set([
   "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM", "LREM",
   "SADD", "SREM", "SPOP", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK",
   // v9.4 hot-cache invalidation gaps:
-  "LMOVE", "SMOVE", "RPOPLPUSH", "PEXPIREAT", "BITOP", "SETBIT", "XADD", "PFADD"
+  "LMOVE", "SMOVE", "RPOPLPUSH", "PEXPIREAT", "BITOP", "SETBIT", "XADD", "PFADD",
+  // Hub-side readonly enforcement + cache invalidation completeness:
+  "SORT", "ZUNIONSTORE", "ZINTERSTORE", "ZDIFFSTORE", "PFMERGE", "GEOADD",
+  "XTRIM", "XSETID", "SETRANGE", "HSETNX", "ZADD", "SINTERSTORE", "SDIFFSTORE",
+  "SUNIONSTORE", "RESTORE", "MIGRATE", "SWAPDB", "MOVE"
 ]);
+function isMutatingCommand(cmdArr) {
+  if (!Array.isArray(cmdArr) || !cmdArr.length) return false;
+  const cu = String(cmdArr[0] || "").trim().toUpperCase();
+  if (cu === "SORT" || cu === "SORT_RO") {
+    return cmdArr.some((a) => String(a).toUpperCase() === "STORE");
+  }
+  return MUTATING_CMDS.has(cu);
+}
+function isReadonlyForbidden(principal, cmdArr) {
+  return Boolean(principal && !principal.isAdmin && principal.role === "readonly" && isMutatingCommand(cmdArr));
+}
 
 function areAllArgsPrimitives(cmdArr) {
   if (!Array.isArray(cmdArr) || cmdArr.length === 0) return false;
@@ -265,6 +298,180 @@ function areAllArgsPrimitives(cmdArr) {
     if (t === "number" && !Number.isFinite(cmdArr[i])) return false;
   }
   return true;
+}
+
+// v10.6 (round 008): shared command-shape gate for ALL gateway entrypoints
+// (HTTP single + pipeline, WS cmd + pipeline). areAllArgsPrimitives alone
+// accepts [""], ["   ", "k"] and [123] -- a blank/numeric command head must
+// never reach keyPrefix/range checks or execution. areAllArgsPrimitives
+// itself is unchanged for backward compatibility (v30/v94 contracts).
+function isValidRedisCommandArray(cmdArr) {
+  return areAllArgsPrimitives(cmdArr)
+    && typeof cmdArr[0] === "string"
+    && cmdArr[0].trim().length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// v10.4 gateway parity helpers (REDRELAY_LOOP round 006). Pure + exported so
+// HTTP (server.js) and WS (below) share one validation rule set, matching the
+// redrelay agent's strict config parsing (round 005).
+// ---------------------------------------------------------------------------
+
+// Strict DB index: digits only. Number("1.5")/Number(" ") used to slip past
+// isNaN/range checks and reach admin Redis or silently hit DB 0.
+function parseStrictDbIndex(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const s = String(raw).trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 0 && n <= 31 ? n : null;
+}
+
+// Timeout clamp that never yields NaN: only finite positive numbers / numeric
+// strings count; "abc", "", null, booleans, objects, <= 0 fall back cleanly.
+function clampGatewayTimeoutMs(raw, fallbackMs, minMs, maxMs) {
+  const lo = Number.isFinite(Number(minMs)) ? Number(minMs) : 500;
+  const hi = Number.isFinite(Number(maxMs)) && Number(maxMs) >= lo ? Number(maxMs) : lo;
+  let fb = (typeof fallbackMs === "number" || typeof fallbackMs === "string") ? Number(fallbackMs) : NaN;
+  if (!Number.isFinite(fb) || fb <= 0) fb = lo;
+  fb = Math.max(lo, Math.min(hi, Math.round(fb)));
+  let n = NaN;
+  if (typeof raw === "number") n = raw;
+  else if (typeof raw === "string" && raw.trim() !== "") n = Number(raw.trim());
+  if (!Number.isFinite(n) || n <= 0) return fb;
+  return Math.max(lo, Math.min(hi, Math.round(n)));
+}
+
+const AGENT_EVICTION_POLICIES = new Set([
+  "noeviction", "allkeys-lru", "volatile-lru", "allkeys-lfu", "volatile-lfu", "volatile-ttl", "allkeys-random"
+]);
+const AGENT_POWER_MODES = new Set(["auto", "performance", "charging_eco", "thermal_throttle"]);
+
+function settingsPatchError(message) {
+  return Object.assign(new Error(message), { statusCode: 400 });
+}
+
+// Same type rules as agent parseStrictInt: rejects booleans, empty strings,
+// null/arrays/objects, NaN and fractions; range-checked.
+function strictSettingsInt(rawValue, fieldName, min, max) {
+  let n;
+  if (typeof rawValue === "number") n = rawValue;
+  else if (typeof rawValue === "string" && /^[+-]?\d+$/.test(rawValue.trim())) n = Number(rawValue.trim());
+  else throw settingsPatchError(fieldName + " must be an integer between " + min + " and " + max + ".");
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw settingsPatchError(fieldName + " must be an integer between " + min + " and " + max + ".");
+  }
+  return n;
+}
+
+// Thermal thresholds clamp on the agent instead of rejecting; mirror that,
+// but still reject boolean/empty/fractional type leaks.
+function clampedSettingsInt(rawValue, fieldName, min, max) {
+  const n = strictSettingsInt(rawValue, fieldName, -1000000, 1000000);
+  return Math.max(min, Math.min(max, n));
+}
+
+function strictSettingsBool(rawValue, fieldName) {
+  if (typeof rawValue === "boolean") return rawValue;
+  if (typeof rawValue === "string" || typeof rawValue === "number") {
+    const s = String(rawValue).trim().toLowerCase();
+    if (s === "true" || s === "1") return true;
+    if (s === "false" || s === "0") return false;
+  }
+  throw settingsPatchError(fieldName + " must be true or false.");
+}
+
+function isPlainSettingsObject(v) {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+// Hub-side parity for agent applyConfigPatch: validate/sanitize the known
+// settings fields BEFORE the Hub -> Agent round-trip, so invalid patches
+// fail fast with HTTP 400. Unknown fields pass through untouched (the agent
+// ignores them), preserving existing valid patches.
+function validateAgentSettingsPatch(rawPatch) {
+  if (!isPlainSettingsObject(rawPatch)) {
+    throw settingsPatchError("Settings patch must be a JSON object.");
+  }
+  const p = Object.assign({}, rawPatch);
+
+  if (p.redisMaxMemory !== undefined) {
+    if (typeof p.redisMaxMemory !== "string") throw settingsPatchError("redisMaxMemory must be a string.");
+    const mm = p.redisMaxMemory.trim().toLowerCase();
+    if (!/^\d+(mb|gb|m|g|kb|k)$/.test(mm)) throw settingsPatchError("redisMaxMemory must match format like 256mb, 384mb, 512mb, 1gb.");
+    p.redisMaxMemory = mm;
+  }
+  if (p.redisEvictionPolicy !== undefined) {
+    if (typeof p.redisEvictionPolicy !== "string") throw settingsPatchError("redisEvictionPolicy must be a string.");
+    const pol = p.redisEvictionPolicy.trim();
+    if (!AGENT_EVICTION_POLICIES.has(pol)) throw settingsPatchError("Invalid eviction policy. Allowed: " + Array.from(AGENT_EVICTION_POLICIES).join(", "));
+    p.redisEvictionPolicy = pol;
+  }
+  if (p.powerOverride !== undefined) {
+    if (typeof p.powerOverride !== "string") throw settingsPatchError("powerOverride must be a string.");
+    const mode = p.powerOverride.trim();
+    if (!AGENT_POWER_MODES.has(mode)) throw settingsPatchError("Invalid powerOverride. Allowed: " + Array.from(AGENT_POWER_MODES).join(", "));
+    p.powerOverride = mode;
+  }
+  if (p.redisBackend !== undefined) {
+    if (typeof p.redisBackend !== "string") throw settingsPatchError("redisBackend must be a string.");
+    const backend = p.redisBackend.trim().toLowerCase();
+    if (!["auto", "native", "docker", "wsl", "external"].includes(backend)) {
+      throw settingsPatchError("redisBackend must be auto, native, docker, wsl, or external.");
+    }
+    p.redisBackend = backend;
+  }
+  if (p.backupKeyId !== undefined) {
+    if (typeof p.backupKeyId !== "string" || !p.backupKeyId.trim()) throw settingsPatchError("backupKeyId must be a non-empty string.");
+    p.backupKeyId = p.backupKeyId.trim().slice(0, 64);
+  }
+
+  const strictInts = [
+    ["maxPipelineSize", 10, 500],
+    ["maxResponseBytes", 262144, 6 * 1024 * 1024],
+    ["telemetryIntervalMs", 5000, 300000],
+    ["gpsIntervalMs", 30000, 3600000],
+    ["backupIntervalMin", 5, 1440],
+    ["backupRetentionCount", 1, 50]
+  ];
+  for (const [field, min, max] of strictInts) {
+    if (p[field] !== undefined) p[field] = strictSettingsInt(p[field], field, min, max);
+  }
+  const clampedInts = [
+    ["thermalEcoOn", 30, 65],
+    ["thermalThrottleOn", 32, 75],
+    ["thermalHardCutoffC", 36, 85]
+  ];
+  for (const [field, min, max] of clampedInts) {
+    if (p[field] !== undefined) p[field] = clampedSettingsInt(p[field], field, min, max);
+  }
+  for (const field of ["aofEnabled", "redisUseUnixSocket", "auditLogWrites", "auditLogReads", "backupEncrypt"]) {
+    if (p[field] !== undefined) p[field] = strictSettingsBool(p[field], field);
+  }
+
+  if (p.telemetry !== undefined) {
+    if (!isPlainSettingsObject(p.telemetry)) throw settingsPatchError("telemetry must be an object.");
+    const tel = Object.assign({}, p.telemetry);
+    for (const field of ["deviceInfo", "battery", "network", "networkDetails", "gps"]) {
+      if (tel[field] !== undefined) tel[field] = strictSettingsBool(tel[field], "telemetry." + field);
+    }
+    p.telemetry = tel;
+  }
+  if (p.offsiteBackup !== undefined) {
+    if (!isPlainSettingsObject(p.offsiteBackup)) throw settingsPatchError("offsiteBackup must be an object.");
+    const ob = Object.assign({}, p.offsiteBackup);
+    if (ob.enabled !== undefined) ob.enabled = strictSettingsBool(ob.enabled, "offsiteBackup.enabled");
+    for (const field of ["endpoint", "bucket", "region", "prefix", "accessKeyId", "secretAccessKey"]) {
+      if (ob[field] !== undefined && typeof ob[field] !== "string") {
+        throw settingsPatchError("offsiteBackup." + field + " must be a string.");
+      }
+    }
+    if (typeof ob.endpoint === "string" && ob.endpoint.trim() && !/^https:\/\//i.test(ob.endpoint.trim())) {
+      throw settingsPatchError("Offsite S3 endpoint must use https://");
+    }
+    p.offsiteBackup = ob;
+  }
+  return p;
 }
 
 function keyMatchesPrefixStrict(keyRaw, prefixRaw) {
@@ -281,7 +488,12 @@ function keyMatchesPrefixStrict(keyRaw, prefixRaw) {
 }
 
 function extractCommandKeys(cmdArr) {
-  if (!areAllArgsPrimitives(cmdArr) || cmdArr.length < 2) return [];
+  // v10.8 (round 010): same blank/numeric command-head gate as the
+  // gateway entrypoints -- internal callers (hot-cache invalidation on
+  // executeCommandWithConsistency / WS paths) must return [] for
+  // ["", "k"], ["  ", "k"] and [123, "k"] instead of upper-casing a
+  // blank/numeric head and treating it as a real command.
+  if (!isValidRedisCommandArray(cmdArr) || cmdArr.length < 2) return [];
   const cu = String(cmdArr[0]).toUpperCase();
   if (ALL_ARGS_ARE_KEYS.has(cu)) return cmdArr.slice(1).map(String);
   if (ALTERNATING_KEY_VALUE_CMDS.has(cu)) { const out = []; for (let i = 1; i < cmdArr.length; i += 2) out.push(String(cmdArr[i])); return out; }
@@ -311,7 +523,9 @@ function parseSetTtlMs(cmdArr) {
 }
 
 function checkCommandRangeSafety(cmdArr) {
-  if (!areAllArgsPrimitives(cmdArr)) {
+  // v10.7 (round 009): blank/non-string command head ([""], ["   ", "k"],
+  // [123, "k"]) must be rejected here too, not only at gateway entrypoints.
+  if (!isValidRedisCommandArray(cmdArr)) {
     return { ok: false, error: "All Redis command arguments must be plain strings or finite numbers (nested arrays/objects blocked)" };
   }
   const cu = String(cmdArr[0]).toUpperCase();
@@ -387,7 +601,9 @@ function checkScanPrefixScope(cmdArr, prefix) {
 }
 
 function checkKeyPrefixScope(principal, cmdArr) {
-  if (!areAllArgsPrimitives(cmdArr)) return false;
+  // v10.7 (round 009): same blank/non-string head rejection as
+  // checkCommandRangeSafety, including for admin/no-prefix principals.
+  if (!isValidRedisCommandArray(cmdArr)) return false;
   if (!principal || principal.isAdmin || !principal.keyPrefix) return true;
   const prefix = String(principal.keyPrefix), cu = String(cmdArr[0]).toUpperCase();
   if (ZERO_KEY_CMDS.has(cu)) return true;
@@ -504,12 +720,63 @@ function listClientConnections(nodeId, ownerId) {
   return out;
 }
 
+// v10.6 (round 008): single sender for every server -> client WS JSON frame
+// (clientWss replies via sendClientFrame, plus server-initiated
+// session_disconnected / session_revoked / hub_notice frames). This is the
+// ONLY place meta.bytesOut is written, and only for a frame actually sent
+// on an open socket (readyState === 1), so telemetry never counts a frame
+// a closing socket never received. Payload may be an object or a
+// pre-stringified JSON string (broadcast). Returns true iff sent.
+// Note: pingClientConnection uses a WS protocol ping (ws.ping), not a JSON
+// frame, so it is tracked via meta.pingCount/lastWsPingMs, not bytesOut.
+function sendWsJsonWithTelemetry(ws, meta, payload) {
+  if (!ws || ws.readyState !== 1) return false;
+  const respStr = typeof payload === "string" ? payload : JSON.stringify(payload);
+  if (meta && typeof meta === "object") {
+    meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
+  }
+  ws.send(respStr);
+  return true;
+}
+
+// v10.7 (round 009): single sender for hub -> agent control frames
+// (cancel_req, reconnect). Accepts the node record or a bare ws. Sends
+// only on an open socket (readyState === 1), never throws on a
+// synchronous send/serialize error, and counts frames/bytes on the
+// record (controlFramesSent/controlBytesOut) only after a successful
+// send. The main sendToNode request frame keeps its own async
+// callback error handling and does not go through here.
+// Returns true iff the frame was sent.
+function sendAgentControlFrame(recordOrWs, payload) {
+  const record = (recordOrWs && typeof recordOrWs === "object" && recordOrWs.ws)
+    ? recordOrWs : null;
+  const ws = record ? record.ws : recordOrWs;
+  if (!ws || ws.readyState !== 1 || typeof ws.send !== "function") return false;
+  let frame;
+  try {
+    frame = typeof payload === "string" ? payload : JSON.stringify(payload);
+  } catch {
+    return false;
+  }
+  if (typeof frame !== "string" || !frame) return false;
+  try {
+    ws.send(frame);
+  } catch {
+    return false;
+  }
+  if (record) {
+    record.controlFramesSent = (record.controlFramesSent || 0) + 1;
+    record.controlBytesOut = (record.controlBytesOut || 0) + Buffer.byteLength(frame, "utf8");
+  }
+  return true;
+}
+
 function disconnectClientConnection(connId, ownerId, reason) {
   const ws = clientSocketsByConnId.get(connId);
   if (!ws || !ws.tokenMeta || String(ws.tokenMeta.ownerId) !== String(ownerId)) return false;
   try {
     // 4408 = non-fatal admin disconnect (SDK can reconnect cleanly instead of permanent silent outage)
-    if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_disconnected", reason: reason || "Disconnected by admin" }));
+    sendWsJsonWithTelemetry(ws, ws.tokenMeta, { type: "session_disconnected", reason: reason || "Disconnected by admin" });
     ws.close(4408, reason || "Disconnected by admin");
   } catch {}
   untrackClientSocket(ws);
@@ -525,7 +792,7 @@ function disconnectMatchingClientConnections(nodeId, ownerId, filterFn, reason) 
     if (!m || String(m.ownerId) !== String(ownerId)) continue;
     if (typeof filterFn === "function" && !filterFn(m)) continue;
     try {
-      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_disconnected", reason: reason || "Disconnected by firewall/admin" }));
+      sendWsJsonWithTelemetry(ws, m, { type: "session_disconnected", reason: reason || "Disconnected by firewall/admin" });
       ws.close(4408, reason || "Disconnected by admin");
       closed++;
     } catch {}
@@ -587,24 +854,36 @@ function broadcastNoticeToNodeClients(nodeId, ownerId, message) {
   for (const ws of set) {
     const m = ws.tokenMeta;
     if (!m || String(m.ownerId) !== String(ownerId) || ws.readyState !== 1) continue;
-    try { ws.send(payload); sent++; } catch {}
+    try { if (sendWsJsonWithTelemetry(ws, m, payload)) sent++; } catch {}
   }
   return sent;
 }
 
 function revokeTokenSessions(tokenHash, reason, closeCode) {
   if (!tokenHash) return 0;
-  authCache.delete(tokenHash);
-  for (const [ticket, entry] of wsTicketStore.entries()) {
-    if (entry && entry.principal && entry.principal.cacheKey === tokenHash) wsTicketStore.delete(ticket);
+  // Cache entries live under EVERY candidate hash (h2 + legacy sha256 +
+  // prev peppers), so deleting only the stored hash left the principal
+  // reachable through another candidate until TTL. Clear by identity.
+  const hashes = new Set([tokenHash]);
+  const alias = tokenHashAliases.get(tokenHash);
+  if (alias) hashes.add(alias);
+  for (const [k, entry] of Array.from(authCache.entries())) {
+    if (hashes.has(k) || (entry && entry.principal && hashes.has(entry.principal.cacheKey))) authCache.delete(k);
   }
-  const set = clientSocketsByTokenHash.get(tokenHash);
+  for (const [ticket, entry] of wsTicketStore.entries()) {
+    if (entry && entry.principal && hashes.has(entry.principal.cacheKey)) wsTicketStore.delete(ticket);
+  }
+  const set = new Set();
+  for (const h of hashes) {
+    const s2 = clientSocketsByTokenHash.get(h);
+    if (s2) for (const ws of s2) set.add(ws);
+  }
   if (!set || !set.size) return 0;
   const code = closeCode || 4401;
   let closed = 0;
   for (const ws of Array.from(set)) {
     try {
-      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "session_revoked", reason: reason || "Token revoked" }));
+      sendWsJsonWithTelemetry(ws, ws.tokenMeta, { type: "session_revoked", reason: reason || "Token revoked" });
       ws.close(code, reason || "Token revoked"); closed++;
     } catch {}
     untrackClientSocket(ws);
@@ -668,8 +947,8 @@ function noteTokenUsageInMemory(tokenHash) {
 // Refresh-Ahead Non-Blocking Auth Cache (Zero Per-Refresh Mongo Write Storms!)
 // ============================================================================
 function normalizeIpStr(rawIp) {
-  let s = String(rawIp || "").trim().toLowerCase();
-  if (s.startsWith("::ffff:")) s = s.slice(7);
+  let s = String(rawIp || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (s.startsWith("::ffff:") && s.slice(7).includes(".")) s = s.slice(7);
   return s;
 }
 
@@ -686,34 +965,79 @@ function ipv4ToInt(ip) {
   return num >>> 0;
 }
 
+function ipv6ToBigInt(ip) {
+  const g = expandIpv6(ip);
+  if (!g) return null;
+  // Collapse IPv4-mapped form to the embedded IPv4 for comparison.
+  let v = 0n;
+  for (const group of g) v = (v << 16n) | BigInt(group);
+  return v;
+}
+
 function isIpAllowedForToken(clientIp, allowedIps) {
   if (!Array.isArray(allowedIps) || !allowedIps.length) return true;
   const clean = normalizeIpStr(clientIp);
   if (!clean) return false;
   const clientV4 = ipv4ToInt(clean);
+  const clientV6 = clean.includes(":") ? ipv6ToBigInt(clean) : null;
   for (const rawRule of allowedIps) {
     const rule = normalizeIpStr(rawRule);
     if (!rule) continue;
     if (rule === "*" || rule === clean) return true;
-    if (rule.includes("/") && clientV4 !== null) {
-      const [netStr, bitsStr] = rule.split("/");
-      const netV4 = ipv4ToInt(netStr);
+    // Exact IPv6 match in a different textual form (::ffff:1.2.3.4 vs 1.2.3.4
+    // is handled by normalize; 2001:db8::1 vs expanded form here).
+    if (clientV6 !== null && rule.includes(":") && !rule.includes("/")) {
+      const rv = ipv6ToBigInt(rule);
+      if (rv !== null && rv === clientV6) return true;
+    }
+    if (rule.includes("/")) {
+      const slash = rule.lastIndexOf("/");
+      const netStr = rule.slice(0, slash), bitsStr = rule.slice(slash + 1);
       const bits = Number(bitsStr);
-      if (netV4 !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
-        const mask = bits === 0 ? 0 : ((0xffffffff << (32 - bits)) >>> 0);
-        if (((clientV4 & mask) >>> 0) === ((netV4 & mask) >>> 0)) return true;
+      if (clientV4 !== null && !netStr.includes(":")) {
+        const netV4 = ipv4ToInt(netStr);
+        if (netV4 !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
+          const mask = bits === 0 ? 0 : ((0xffffffff << (32 - bits)) >>> 0);
+          if (((clientV4 & mask) >>> 0) === ((netV4 & mask) >>> 0)) return true;
+        }
+      } else if (clientV6 !== null && netStr.includes(":")) {
+        const netV6 = ipv6ToBigInt(netStr);
+        if (netV6 !== null && Number.isInteger(bits) && bits >= 0 && bits <= 128) {
+          const shift = BigInt(128 - bits);
+          if (bits === 0 || (clientV6 >> shift) === (netV6 >> shift)) return true;
+        }
       }
     }
   }
   return false;
 }
 
-async function fetchPrincipalFromDb(candidateHashes) {
+// Opportunistic legacy-hash migration: a stored unsalted sha256 token hash
+// is rehashed to h2 (HMAC) the first time the raw token authenticates.
+// The raw token itself never changes, so clients/URLs keep working; after
+// migration the operator can set ALLOW_LEGACY_SHA256_TOKENS=false.
+async function maybeUpgradeLegacyHash(Model, docId, field, storedHash, rawToken) {
+  if (!rawToken || !isLegacyTokenHash(storedHash)) return storedHash;
+  if (!safeEqual(sha256(String(rawToken)), storedHash)) return storedHash;
+  const upgraded = hmacTokenHash(String(rawToken));
+  try {
+    const r = await Model.updateOne({ _id: docId, [field]: storedHash }, { $set: { [field]: upgraded } });
+    if (r && (r.modifiedCount === 1 || r.nModified === 1)) {
+      tokenHashAliases.set(storedHash, upgraded);
+      tokenHashAliases.set(upgraded, storedHash);
+      return upgraded;
+    }
+  } catch {}
+  return storedHash;
+}
+
+async function fetchPrincipalFromDb(candidateHashes, rawToken) {
   const hashes = Array.isArray(candidateHashes) ? candidateHashes : [candidateHashes];
   const tokDoc = await ApiToken.findOne({ tokenHash: { $in: hashes }, revoked: false }).lean();
   if (tokDoc) {
     if (tokDoc.paused) return null;
     if (tokDoc.expiresAt && new Date(tokDoc.expiresAt).getTime() <= Date.now()) return null;
+    tokDoc.tokenHash = await maybeUpgradeLegacyHash(ApiToken, tokDoc._id, "tokenHash", tokDoc.tokenHash, rawToken);
     return {
       isAdmin: false, cacheKey: tokDoc.tokenHash, tokenId: String(tokDoc._id), tokenPrefix: tokDoc.tokenPrefix,
       ownerId: String(tokDoc.ownerId), nodeId: tokDoc.nodeId,
@@ -727,6 +1051,7 @@ async function fetchPrincipalFromDb(candidateHashes) {
   }
   const nodeDoc = await Node.findOne({ masterPasswordHash: { $in: hashes }, revoked: false }).lean();
   if (nodeDoc) {
+    nodeDoc.masterPasswordHash = await maybeUpgradeLegacyHash(Node, nodeDoc._id, "masterPasswordHash", nodeDoc.masterPasswordHash, rawToken);
     return {
       isAdmin: true, cacheKey: nodeDoc.masterPasswordHash, tokenPrefix: nodeDoc.masterPasswordHint || "MASTER",
       ownerId: String(nodeDoc.ownerId), nodeId: nodeDoc.nodeId, name: "admin", role: "admin",
@@ -916,7 +1241,7 @@ function cancelPendingRequestOnNode(nodeId, ownerId, reqId) {
   const rec = getActiveNodeForOwner(nodeId, ownerId); if (!rec) return;
   const p = rec.pending.get(reqId);
   if (p) { clearTimeout(p.timer); releasePendingBytes(rec, p); rec.pending.delete(reqId); p.reject(Object.assign(new Error("Client disconnected; cancelled"), { statusCode: 499 })); }
-  try { if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "cancel_req", reqId })); } catch {}
+  sendAgentControlFrame(rec, { type: "cancel_req", reqId });
 }
 
 function inferOpType(m) {
@@ -940,6 +1265,14 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
   const o = opts || {};
   const consistency = String(o.consistency || "strong").toLowerCase();
   const db = Number(messageObj.db || 0);
+  // DB Registry: route by DB entity assignment at request time so the same
+  // token URI follows the DB across live switches / node deletion. Only
+  // gateway redis commands take this path (dashboard admin ops stay
+  // node-scoped); a fenced/unassigned DB throws 503 from the resolver.
+  if (dbRegistryResolver && (messageObj.type === "redis_cmd" || messageObj.type === "redis_pipeline") && !messageObj._registryBypass) {
+    const routed = await dbRegistryResolver(ownerId, nodeId, db);
+    if (routed && routed.nodeId) nodeId = routed.nodeId;
+  }
   const cacheNodeId = resolveEffectiveNodeId(nodeId, ownerId);
   const invalidateScope = (keys) => {
     const scopes = new Set([nodeId, cacheNodeId, ...listLogicalNodesRoutedTo(cacheNodeId, ownerId)]);
@@ -1073,7 +1406,9 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
 
     const reqId = "req_" + randomHex(8);
     if (typeof onReqId === "function") onReqId(reqId);
-    const effectiveTimeout = Number(timeoutMs || 5000);
+    // v10.5 (round 007): NaN/non-numeric/<=0 timeout must never become a
+    // 1ms setTimeout false AGENT_TIMEOUT; legitimate 200ms-120s kept exact.
+    const effectiveTimeout = clampGatewayTimeoutMs(timeoutMs, 5000, 200, 120000);
     const cleanMsg = Object.assign({}, messageObj); delete cleanMsg._directNode;
     const epInfo = getAuthoritativeNodeEpoch(directOnly ? nodeId : resolveEffectiveNodeId(nodeId, ownerId));
     const attachedEpoch = cleanMsg.epoch !== undefined ? cleanMsg.epoch : epInfo.epoch;
@@ -1092,7 +1427,7 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
       releasePendingBytes(rec, entry);
       const rtt = Number((performance.now() - tHubSend).toFixed(2));
       recordNodeMetric(nodeId, { ok: false, failureKind: "timeout", opType, hubProcessingMs: hubPreSendMs, hubAgentRttMs: rtt, correlationId });
-      try { if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "cancel_req", reqId, correlationId })); } catch {}
+      sendAgentControlFrame(rec, { type: "cancel_req", reqId, correlationId });
       recordErrorLog({ ownerId, nodeId, correlationId, source: "agent", statusCode: 504, code: "AGENT_TIMEOUT", message: "Edge node request timed out (" + effectiveTimeout + "ms)" });
       reject(Object.assign(new Error("Edge node request timed out (" + effectiveTimeout + "ms)"), { statusCode: 504 }));
     }, effectiveTimeout);
@@ -1390,7 +1725,7 @@ async function gracefulShutdownRelay() {
   for (const [, ws] of clientSocketsByConnId.entries()) {
     try {
       const jitter = 500 + Math.floor(Math.random() * 4500);
-      if (ws.readyState === 1) ws.send(JSON.stringify({ type: "reconnect", afterMs: jitter, reason: "Hub restarting" }));
+      sendWsJsonWithTelemetry(ws, ws.tokenMeta, { type: "reconnect", afterMs: jitter, reason: "Hub restarting" });
     } catch {}
   }
   // v5.6: Bounded drain wait for in-flight requests
@@ -1408,7 +1743,7 @@ async function gracefulShutdownRelay() {
     rec.intentionalDisconnect = true;
     try {
       const jitter = 800 + Math.floor(Math.random() * 5000);
-      if (rec.ws.readyState === 1) rec.ws.send(JSON.stringify({ type: "reconnect", afterMs: jitter, reason: "Hub restarting" }));
+      sendAgentControlFrame(rec, { type: "reconnect", afterMs: jitter, reason: "Hub restarting" });
       rec.ws.close(1001, "Hub shutting down");
     } catch {}
     cleanupNodeRecord(rec, "Hub shutting down");
@@ -1446,11 +1781,14 @@ function attachWebSockets(httpServer) {
       try {
         const nodeDoc = await Node.findOne({ nodeId }).lean();
         if (socketClosed || socket.destroyed) return;
-        const secretOk = Boolean(nodeDoc && safeEqual(sha256(nodeSecret), nodeDoc.nodeSecretHash));
+        const secretOk = Boolean(nodeDoc && getCandidateTokenHashes(nodeSecret).some((h) => safeEqual(h, nodeDoc.nodeSecretHash)));
         const isGithubRunner = Boolean(nodeDoc && nodeDoc.runtimeType === "github");
         const deviceOk = Boolean(nodeDoc && (nodeDoc.deviceId === deviceId || isGithubRunner));
-        const retiredByRotation = Boolean(nodeDoc && nodeDoc.cloudMeta && nodeDoc.cloudMeta.retiredByBlueGreen);
-        const blockedByRevoke = Boolean(nodeDoc && nodeDoc.revoked && (!isGithubRunner || retiredByRotation));
+        // Revoked means revoked for every runtime: a GitHub runner holding
+        // the node secret must not reconnect and un-revoke itself. The
+        // legitimate runner-reconnect flow never sets revoked (disconnect
+        // keeps revoked:false), so this does not break rotation.
+        const blockedByRevoke = Boolean(nodeDoc && nodeDoc.revoked);
         if (!nodeDoc || !secretOk || !deviceOk || blockedByRevoke) {
           agentWss.handleUpgrade(req, socket, head, (ws) => {
             ws.on("error", () => {});
@@ -1458,8 +1796,14 @@ function attachWebSockets(httpServer) {
           });
           return;
         }
-        if (isGithubRunner && (nodeDoc.revoked || nodeDoc.deviceId !== deviceId)) {
-          Node.updateOne({ nodeId: nodeDoc.nodeId }, { $set: { revoked: false, deviceId } }).catch(() => {});
+        if (isGithubRunner && nodeDoc.deviceId !== deviceId) {
+          Node.updateOne({ nodeId: nodeDoc.nodeId, revoked: false }, { $set: { deviceId } }).catch(() => {});
+        }
+        if (isLegacyTokenHash(nodeDoc.nodeSecretHash)) {
+          Node.updateOne(
+            { nodeId: nodeDoc.nodeId, nodeSecretHash: nodeDoc.nodeSecretHash },
+            { $set: { nodeSecretHash: hmacTokenHash(nodeSecret) } }
+          ).catch(() => {});
         }
         agentWss.handleUpgrade(req, socket, head, (ws) => {
           ws.on("error", () => {});
@@ -1562,6 +1906,15 @@ function attachWebSockets(httpServer) {
     ws.on("message", (raw) => {
       record.missedPongs = 0; record.healthy = true; record.lastHeartbeatAt = new Date().toISOString();
       let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
+      // Non-response frame flood cap: telemetry/audit/hello frames trigger
+      // broadcast + alert evaluation, so a compromised node cannot spin
+      // hub CPU with them. Response frames are bounded by pending requests.
+      if (msg.type !== "response") {
+        const fNow = Date.now();
+        if (!record._frameWindow || fNow - record._frameWindow.start >= 60000) record._frameWindow = { start: fNow, count: 0 };
+        record._frameWindow.count++;
+        if (record._frameWindow.count > 600) return;
+      }
 
       if (msg.type === "hub_pong") {
         if (record.pingSentAtMs !== null) {
@@ -1715,13 +2068,32 @@ function attachWebSockets(httpServer) {
   clientWss.on("connection", (ws) => {
     try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
     const meta = ws.tokenMeta;
+    // v10.5 (round 007) + v10.6 (round 008): every client frame (incl.
+    // invalid-JSON / 429 early returns) goes through the shared
+    // sendWsJsonWithTelemetry helper, the single meta.bytesOut writer
+    // also used by server-initiated disconnect/revoke/notice frames.
+    const sendClientFrame = (ws, meta, obj) => {
+      return sendWsJsonWithTelemetry(ws, meta, obj);
+    };
     ws.on("message", async (raw) => {
       const rawStr = raw.toString("utf8");
       meta.bytesIn = (meta.bytesIn || 0) + Buffer.byteLength(rawStr, "utf8");
-      let msg; try { msg = JSON.parse(rawStr); } catch { return ws.send(JSON.stringify({ id: null, ok: false, error: "Invalid JSON" })); }
+      // Frame-flood guard: ping/cancel/invalid-JSON frames bypass the token
+      // rate limiter, so cap raw frames per socket per minute.
+      const frameNow = Date.now();
+      if (!meta._frameWindow || frameNow - meta._frameWindow.start >= 60000) meta._frameWindow = { start: frameNow, count: 0, bad: 0, pings: 0 };
+      meta._frameWindow.count++;
+      if (meta._frameWindow.count > 3000) { try { ws.close(4429, "Frame rate limit exceeded"); } catch {} return; }
+      let msg; try { msg = JSON.parse(rawStr); } catch {
+        meta._frameWindow.bad++;
+        if (meta._frameWindow.bad > 60) { try { ws.close(4400, "Too many invalid frames"); } catch {} return; }
+        return sendClientFrame(ws, meta, { id: null, ok: false, error: "Invalid JSON" });
+      }
       const { id, correlationId, idempotencyKey, consistency, type, cmd, pipeline, atomic, timeoutMs, clientTs } = msg || {};
       meta.lastActivityAt = new Date().toISOString();
       if (type === "ping") {
+        meta._frameWindow.pings++;
+        if (meta._frameWindow.pings > 240) return;
         const nowTs = Date.now();
         meta.pingCount = (meta.pingCount || 0) + 1;
         meta.lastPingAt = new Date(nowTs).toISOString();
@@ -1732,9 +2104,7 @@ function attachWebSockets(httpServer) {
           meta.pingHistory.unshift({ ts: meta.lastPingAt, ms: oneWayMs });
           if (meta.pingHistory.length > 16) meta.pingHistory.length = 16;
         }
-        const pongFrame = JSON.stringify({ id, ok: true, type: "pong", serverTs: nowTs, receivedPingMs: meta.lastWsPingMs });
-        meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(pongFrame, "utf8");
-        return ws.send(pongFrame);
+        return sendClientFrame(ws, meta, { id, ok: true, type: "pong", serverTs: nowTs, receivedPingMs: meta.lastWsPingMs });
       }
       if (type === "cancel_req" && id) {
         if (meta.clientToAgentReqId && meta.clientToAgentReqId.has(String(id))) {
@@ -1745,8 +2115,9 @@ function attachWebSockets(httpServer) {
         return;
       }
 
-      if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin)) { meta.errorCount++; return ws.send(JSON.stringify({ id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" })); }
-      if (meta.inFlight >= 64) { meta.errorCount++; return ws.send(JSON.stringify({ id, correlationId, ok: false, code: 429, error: "Client WS concurrency limit reached" })); }
+      const frameCost = Array.isArray(pipeline) && pipeline.length ? Math.min(pipeline.length, MAX_GATEWAY_PIPELINE_COMMANDS) : 1;
+      if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin, null, frameCost)) { meta.errorCount++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" }); }
+      if (meta.inFlight >= 64) { meta.errorCount++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Client WS concurrency limit reached" }); }
 
       meta.inFlight++; meta.reqCount++;
       if (!meta.clientToAgentReqId) meta.clientToAgentReqId = new Map();
@@ -1760,25 +2131,32 @@ function attachWebSockets(httpServer) {
 
       try {
         if (Array.isArray(pipeline) && pipeline.length) {
+          if (pipeline.length > MAX_GATEWAY_PIPELINE_COMMANDS) throw Object.assign(new Error("Pipeline exceeds max " + MAX_GATEWAY_PIPELINE_COMMANDS + " commands"), { statusCode: 400 });
           for (const item of pipeline) {
+            if (!isValidRedisCommandArray(item)) throw Object.assign(new Error("Pipeline commands must be non-empty arrays of plain strings or finite numbers"), { statusCode: 400 });
+            if (isReadonlyForbidden(meta.principal, item)) throw Object.assign(new Error("Readonly token cannot run mutating commands"), { statusCode: 403 });
             if (!checkKeyPrefixScope(meta.principal, item)) throw Object.assign(new Error("Pipeline violates token keyPrefix policy or invalid args"), { statusCode: 403 });
             const rng = checkCommandRangeSafety(item); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
           }
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
             type: "redis_pipeline", correlationId, db: meta.db, commands: pipeline, atomic: Boolean(atomic), role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
-          }, { consistency, timeoutMs: Math.min(30000, Number(timeoutMs || 8000)), onReqId: trackReq });
+          }, { consistency, timeoutMs: clampGatewayTimeoutMs(timeoutMs, 8000, 1000, 30000), onReqId: trackReq });
 
           const out = idempotencyKey
             ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
-          if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId: out.correlationId, ok: true, results: out.results, succeeded: out.succeeded, failed: out.failed, partialFailure: out.partialFailure, idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings }));
+          sendClientFrame(ws, meta, { id, correlationId: out.correlationId, ok: true, results: out.results, succeeded: out.succeeded, failed: out.failed, partialFailure: out.partialFailure, idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings });
           return;
         }
 
         if (Array.isArray(cmd) && cmd.length) {
-          const cu = String(cmd[0]).toUpperCase();
+          // v10.5 (round 007): validate shape before ANY branching
+          // (PUBLISH/PUBSUB included) so nested objects/arrays or an
+          // empty command head never reach publishToScope unvalidated.
+          if (!isValidRedisCommandArray(cmd)) throw Object.assign(new Error("Command must be a non-empty array of plain strings or finite numbers"), { statusCode: 400 });
+          const cu = String(cmd[0]).trim().toUpperCase();
           if (cu === "SUBSCRIBE" || cu === "UNSUBSCRIBE" || cu === "PSUBSCRIBE" || cu === "PUNSUBSCRIBE" || cu === "PUBLISH" || cu === "PUBSUB") {
             meta.lastCmd = cu;
             let psResult = null;
@@ -1794,39 +2172,32 @@ function attachWebSockets(httpServer) {
             }
             const ms = Number((performance.now() - t0).toFixed(2));
             meta.recentRtts.push(ms); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
-            if (ws.readyState === 1) {
-              const respStr = JSON.stringify({ id, correlationId, ok: true, result: psResult, ms, timings: { hub_processing_ms: ms, hub_agent_rtt_ms: 0, agent_processing_ms: 0, redis_ms: 0 } });
-              meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
-              ws.send(respStr);
-            }
+            sendClientFrame(ws, meta, { id, correlationId, ok: true, result: psResult, ms, timings: { hub_processing_ms: ms, hub_agent_rtt_ms: 0, agent_processing_ms: 0, redis_ms: 0 } });
             return;
           }
           meta.lastCmd = cu;
           if (cu === "GET" || cu === "MGET") meta.getCount++; else if (cu === "SET" || cu === "MSET" || cu === "SETEX") meta.setCount++;
+          if (isReadonlyForbidden(meta.principal, cmd)) throw Object.assign(new Error("Readonly token cannot run mutating commands"), { statusCode: 403 });
           if (!checkKeyPrefixScope(meta.principal, cmd)) throw Object.assign(new Error("Command violates token keyPrefix policy or invalid args"), { statusCode: 403 });
           const rng = checkCommandRangeSafety(cmd); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
 
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
             type: "redis_cmd", correlationId, db: meta.db, cmd, role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
-          }, { consistency, timeoutMs: Math.min(15000, Number(timeoutMs || 4000)), onReqId: trackReq });
+          }, { consistency, timeoutMs: clampGatewayTimeoutMs(timeoutMs, 4000, 500, 15000), onReqId: trackReq });
 
           const out = idempotencyKey
             ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), cmd, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
-          if (ws.readyState === 1) {
-            const respStr = JSON.stringify({ id, correlationId: out.correlationId, ok: true, result: out.result, cached: Boolean(out.cached), idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings });
-            meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
-            ws.send(respStr);
-          }
+          sendClientFrame(ws, meta, { id, correlationId: out.correlationId, ok: true, result: out.result, cached: Boolean(out.cached), idempotentReplay: out.idempotentReplay, ms: out.ms, timings: out.timings });
           return;
         }
         meta.errorCount++;
-        if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, error: 'Send {"id":1,"cmd":["GET","key"]}' }));
+        sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 400, error: 'Send {"id":1,"cmd":["GET","key"]}' });
       } catch (err) {
         meta.errorCount++;
-        if (ws.readyState === 1) ws.send(JSON.stringify({ id, correlationId, ok: false, code: err.statusCode || 500, errCode: err.code || "REDRELAY_REQUEST_FAILED", error: err.message }));
+        sendClientFrame(ws, meta, { id, correlationId, ok: false, code: err.statusCode || 500, errCode: err.code || "REDRELAY_REQUEST_FAILED", error: err.message });
       } finally { meta.inFlight--; if (trackedReqId) meta.pendingAgentReqIds.delete(trackedReqId); if (id !== undefined && id !== null && meta.clientToAgentReqId) meta.clientToAgentReqId.delete(String(id)); }
     });
 
@@ -1864,6 +2235,12 @@ function attachWebSockets(httpServer) {
     for (const [k, v] of agentAuthThrottleByIp.entries()) if (now > v.resetAt) agentAuthThrottleByIp.delete(k);
     for (const [k, v] of tokenRateBuckets.entries()) if (now - v.lastRefillMs > 600000) tokenRateBuckets.delete(k);
     for (const [nid, b] of nodeMetricsMap.entries()) if (!activeNodes.has(nid) && now - b.lastTouchedMs > 3600000) nodeMetricsMap.delete(nid);
+    for (const [nid, times] of nodeReconnectHistory.entries()) {
+      const kept = (times || []).filter((t) => now - t < 5 * 60 * 1000);
+      if (kept.length) nodeReconnectHistory.set(nid, kept); else nodeReconnectHistory.delete(nid);
+    }
+    for (const [h] of tokenHashAliases.entries()) if (!authCache.has(h) && !clientSocketsByTokenHash.has(h)) tokenHashAliases.delete(h);
+    if (wsTicketStore.size > 10000) { for (const k of Array.from(wsTicketStore.keys()).slice(0, wsTicketStore.size - 10000)) wsTicketStore.delete(k); }
 
     // Flush batched token usage counts every 5 minutes (cuts Mongo writes by >95%!)
     if (tickCount % 5 === 0 && tokenUsageBuffer.size > 0) {
@@ -1882,7 +2259,7 @@ function attachWebSockets(httpServer) {
       if (!fresh) { revokeTokenSessions(tokHash, "Token revoked", 4401); continue; }
       for (const ws of Array.from(sockSet)) {
         const m = ws.tokenMeta;
-        if (m && (fresh.role !== m.role || (!fresh.isAdmin && !fresh.allowedDbs.includes(m.db)))) {
+        if (m && (fresh.role !== m.role || (!fresh.isAdmin && !fresh.allowedDbs.includes(m.db)) || (!fresh.isAdmin && !isIpAllowedForToken(m.ip, fresh.allowedIps)))) {
           try { ws.close(4408, "Token permissions changed"); } catch {}
           untrackClientSocket(ws);
         } else if (m) {
@@ -1903,12 +2280,13 @@ function attachWebSockets(httpServer) {
 module.exports = {
   activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
   listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
-  resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety,
-  areAllArgsPrimitives, keyMatchesPrefixStrict, parseSetTtlMs,
+  resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety, isMutatingCommand, isReadonlyForbidden,
+  areAllArgsPrimitives, isValidRedisCommandArray, extractCommandKeys, sendWsJsonWithTelemetry, sendAgentControlFrame, keyMatchesPrefixStrict, parseSetTtlMs,
+  MAX_GATEWAY_PIPELINE_COMMANDS, parseStrictDbIndex, clampGatewayTimeoutMs, validateAgentSettingsPatch,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
   recordNodeMetric, getLatencyStats, resetMetricsForTest, clearNodeAlertMetrics, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState, setCloudKeepAliveOptions, listCloudPingStatesForOwner, clampCloudPingIntervalMs,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch
+  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch, setDbRegistryResolver, getDbRegistryResolver
 };

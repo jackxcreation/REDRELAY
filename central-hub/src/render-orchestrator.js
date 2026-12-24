@@ -1,12 +1,13 @@
 "use strict";
 
-const { Node, CloudCredential, AuditLog } = require("./models");
-const { encryptSecret, decryptSecret, maskSecretHint, assertSafeWebhookUrl } = require("./utils/crypto");
+const { Node, CloudCredential, AuditLog, User } = require("./models");
+const { encryptSecret, decryptSecret, maskSecretHint, assertSafeWebhookUrl, hmacTokenHash, randomHex } = require("./utils/crypto");
+const { isPlausibleRenderApiKey, isValidServiceId, buildCreateServicePayload, normalizeOwners, normalizeService, renderApi } = require("./render-connect");
 const { recordAuditLog } = require("./db-logger");
 const { mergeFailoverConfig, captureNodeSnapshot } = require("./failover");
 const {
   activeNodes, sendToNode, getLatencyStats, listClientConnections, getNodeFailoverRoute,
-  validateRenderKeepAliveUrl, registerCloudKeepAlive, pingRenderNodeNow,
+  validateRenderKeepAliveUrl, registerCloudKeepAlive, pingRenderNodeNow, disconnectNode,
   getCloudPingState, setCloudKeepAliveOptions, clampCloudPingIntervalMs
 } = require("./relay");
 
@@ -150,7 +151,7 @@ function attachRenderRoutes(app, deps) {
         CloudCredential.find({ ownerId: req.user._id, provider: "render", status: { $ne: "revoked" } }).sort({ createdAt: -1 }).lean(),
         AuditLog.find({
           ownerId: req.user._id,
-          action: { $in: ["render_auto_paired", "render_keepalive_updated", "render_deploy_hook_saved", "render_redeploy_triggered", "render_memory_tuned", "render_failover_attached", "scoped_cloud_cred_created", "scoped_cloud_cred_rotation_started", "scoped_cloud_cred_revoked"] }
+          action: { $in: ["render_auto_paired", "render_connect_provisioned", "render_connect_wake", "render_connect_disconnected", "render_keepalive_updated", "render_deploy_hook_saved", "render_redeploy_triggered", "render_memory_tuned", "render_failover_attached", "scoped_cloud_cred_created", "scoped_cloud_cred_rotation_started", "scoped_cloud_cred_revoked"] }
         }).sort({ timestamp: -1 }).limit(20).lean().catch(() => [])
       ]);
 
@@ -377,7 +378,7 @@ function attachRenderRoutes(app, deps) {
 
       await Node.updateOne(
         { nodeId: n.nodeId, ownerId: req.user._id },
-        { $set: { "cloudMeta.deployHookUrlEnc": encryptSecret(safeHook), "cloudMeta.deployHookHint": hint } }
+        { $set: { "cloudMeta.deployHookUrlEnc": encryptSecret(safeHook, "render-deploy-hook"), "cloudMeta.deployHookHint": hint } }
       );
       recordAuditLog({ ownerId: req.user._id, nodeId: n.nodeId, category: "CONFIG", action: "render_deploy_hook_saved", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Saved encrypted Render Deploy Hook for " + n.nodeName });
       res.json({ ok: true, hasDeployHook: true, deployHookHint: hint });
@@ -392,7 +393,7 @@ function attachRenderRoutes(app, deps) {
       const enc = n.cloudMeta && n.cloudMeta.deployHookUrlEnc;
       if (!enc) return res.status(400).json({ ok: false, error: "No Render Deploy Hook configured for this node. Save it first in Container Tuning." });
 
-      const hookUrl = await validateRenderDeployHookUrl(decryptSecret(enc));
+      const hookUrl = await validateRenderDeployHookUrl(decryptSecret(enc, "render-deploy-hook"));
       const hookRes = await fetch(hookUrl, {
         method: "POST",
         redirect: "error",
@@ -488,7 +489,248 @@ function attachRenderRoutes(app, deps) {
     } catch (err) { safeError(res, err, "Failed to tune Render Redis memory"); }
   });
 
-  // 8. Live Render Blueprint Generator (render.yaml, Dockerfile, package.json & Env Vars)
+  // 8. RENDER CONNECT — paste API key, hub provisions the cloud node itself.
+  // The key is stored AES-GCM encrypted, never returned, never logged, and
+  // never placed in the created service's env (only the scoped rrc_ key is).
+  const connectAttempts = new Map(); // userId -> [timestamps] (rate limit)
+  function connectRateLimited(userId) {
+    const now = Date.now();
+    const arr = (connectAttempts.get(String(userId)) || []).filter((t) => now - t < 10 * 60 * 1000);
+    arr.push(now);
+    connectAttempts.set(String(userId), arr);
+    return arr.length > 10;
+  }
+  async function loadRenderIntegration(userId) {
+    const u = await User.findById(userId).select("renderIntegration").lean();
+    return (u && u.renderIntegration) || { connected: false };
+  }
+  function publicConnectStatus(ri, extra) {
+    return Object.assign({
+      connected: Boolean(ri && ri.connected),
+      apiKeyHint: (ri && ri.apiKeyHint) || "",
+      workspaceId: (ri && ri.workspaceId) || "",
+      workspaceName: (ri && ri.workspaceName) || "",
+      serviceId: (ri && ri.serviceId) || "",
+      serviceName: (ri && ri.serviceName) || "",
+      serviceUrl: (ri && ri.serviceUrl) || "",
+      region: (ri && ri.region) || "",
+      plan: (ri && ri.plan) || "",
+      connectedAt: (ri && ri.connectedAt) || null
+    }, extra || {});
+  }
+
+  app.get("/api/render/connect/status", requireAuth, async (req, res) => {
+    try {
+      const ri = await loadRenderIntegration(req.user._id);
+      let node = null;
+      if (ri.serviceId) {
+        const doc = await Node.findOne({ ownerId: req.user._id, deviceId: "render_" + ri.serviceId, revoked: false }).lean();
+        if (doc) {
+          const live = activeNodes.get(doc.nodeId);
+          node = {
+            nodeId: doc.nodeId,
+            nodeName: doc.nodeName,
+            online: Boolean(live && live.ws && live.ws.readyState === 1),
+            lastSeenAt: doc.lastSeenAt || null
+          };
+        }
+      }
+      let service = null;
+      if (ri.connected && ri.apiKeyEnc && ri.serviceId && req.query.refresh === "1") {
+        try {
+          const body = await renderApi(null, decryptSecret(ri.apiKeyEnc, "render-api-key"), "GET", "/services/" + encodeURIComponent(ri.serviceId));
+          service = normalizeService(body);
+          const deploys = await renderApi(null, decryptSecret(ri.apiKeyEnc, "render-api-key"), "GET",
+            "/services/" + encodeURIComponent(ri.serviceId) + "/deploys?limit=1").catch(() => null);
+          const first = Array.isArray(deploys) && deploys[0] ? (deploys[0].deploy || deploys[0]) : null;
+          if (first) service.deployStatus = String(first.status || "");
+        } catch (e) {
+          service = { id: ri.serviceId, error: e.message };
+        }
+      }
+      res.json({ ok: true, connect: publicConnectStatus(ri), node, service });
+    } catch (err) { safeError(res, err, "Failed to load Render Connect status"); }
+  });
+
+  // Validate a pasted key and list its workspaces. Nothing is stored yet.
+  app.post("/api/render/connect/validate", requireAuth, async (req, res) => {
+    try {
+      if (connectRateLimited(req.user._id)) return res.status(429).json({ ok: false, error: "Too many Render connect attempts. Wait a few minutes." });
+      const apiKey = String((req.body && req.body.apiKey) || "").trim();
+      if (!isPlausibleRenderApiKey(apiKey)) return res.status(400).json({ ok: false, error: "Paste a valid Render API key (Render Dashboard -> Account Settings -> API Keys)." });
+      const owners = normalizeOwners(await renderApi(null, apiKey, "GET", "/owners?limit=20"));
+      if (!owners.length) return res.status(400).json({ ok: false, error: "This API key has no accessible Render workspace." });
+      res.json({ ok: true, workspaces: owners });
+    } catch (err) { safeError(res, err, "Render API key validation failed"); }
+  });
+
+  // One-click provision: validate key -> scoped rrc_ credential -> create the
+  // Render web service with hub URL + cloud key env -> store key encrypted.
+  // The agent then auto-pairs via the existing /api/cloud/bootstrap flow.
+  app.post("/api/render/connect/provision", requireAuth, async (req, res) => {
+    let createdCred = null;
+    try {
+      if (connectRateLimited(req.user._id)) return res.status(429).json({ ok: false, error: "Too many Render connect attempts. Wait a few minutes." });
+      const body = req.body || {};
+      const existing = await loadRenderIntegration(req.user._id);
+      if (existing.connected && existing.serviceId && body.replace !== true) {
+        return res.status(409).json({ ok: false, error: "A Render cloud node is already connected (" + existing.serviceName + "). Disconnect it first, or send replace:true." });
+      }
+      const apiKey = String(body.apiKey || "").trim();
+      if (!isPlausibleRenderApiKey(apiKey)) return res.status(400).json({ ok: false, error: "Paste a valid Render API key first." });
+
+      const owners = normalizeOwners(await renderApi(null, apiKey, "GET", "/owners?limit=20"));
+      if (!owners.length) return res.status(400).json({ ok: false, error: "This API key has no accessible Render workspace." });
+      const wantedOwner = String(body.ownerId || "").trim();
+      const workspace = wantedOwner ? owners.find((o) => o.id === wantedOwner) : owners[0];
+      if (!workspace) return res.status(400).json({ ok: false, error: "Selected workspace is not accessible with this API key." });
+
+      const serviceName = sanitizeServiceSlug(body.serviceName || ("redrelay-" + String(req.user.username || "node")));
+      const region = sanitizeRegion(body.region);
+      const plan = sanitizePlan(body.plan);
+
+      // Scoped bootstrap credential the new service will pair with.
+      const rawCloudKey = "rrc_" + randomHex(24);
+      createdCred = await CloudCredential.create({
+        credId: "cc_" + randomHex(8),
+        ownerId: req.user._id,
+        provider: "render",
+        serviceName,
+        allowedServiceId: "",
+        secretHash: hmacTokenHash(rawCloudKey),
+        secretHint: maskSecretHint(rawCloudKey),
+        generation: 1,
+        status: "active",
+        expiresAt: null
+      });
+
+      const payload = buildCreateServicePayload({
+        ownerId: workspace.id,
+        serviceName,
+        region,
+        plan,
+        hubUrl: getBaseUrl(req),
+        cloudKey: rawCloudKey,
+        agentVersion: process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.4",
+        repo: process.env.REDRELAY_RENDER_NODE_REPO || undefined,
+        branch: process.env.REDRELAY_RENDER_NODE_BRANCH || undefined
+      });
+      const created = normalizeService(await renderApi(null, apiKey, "POST", "/services", payload));
+      if (!isValidServiceId(created.id)) throw Object.assign(new Error("Render did not return a valid service id."), { statusCode: 502 });
+
+      // Lock the scoped credential to the service Render actually created.
+      await CloudCredential.updateOne({ _id: createdCred._id }, { $set: { allowedServiceId: created.id } });
+
+      const ri = {
+        connected: true,
+        apiKeyEnc: encryptSecret(apiKey, "render-api-key"),
+        apiKeyHint: maskSecretHint(apiKey),
+        workspaceId: workspace.id,
+        workspaceName: workspace.name,
+        serviceId: created.id,
+        serviceName: created.name || serviceName,
+        serviceUrl: created.url || ("https://" + serviceName + ".onrender.com"),
+        region,
+        plan,
+        credId: createdCred.credId,
+        lastDeployId: created.deployId || "",
+        connectedAt: new Date().toISOString()
+      };
+      await User.updateOne({ _id: req.user._id }, { $set: { renderIntegration: ri } });
+      recordAuditLog({
+        ownerId: req.user._id, category: "DEVICE", action: "render_connect_provisioned",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Render Connect created service " + ri.serviceName + " (" + ri.serviceId + ", " + region + "/" + plan + ") in workspace " + workspace.name
+      });
+      res.json({
+        ok: true,
+        connect: publicConnectStatus(ri),
+        deployId: ri.lastDeployId,
+        message: "Render service created. First deploy takes a few minutes; the node auto-pairs when it boots. Free plan sleeps after 15 min idle and wakes on ping (~1 min)."
+      });
+    } catch (err) {
+      if (createdCred) {
+        await CloudCredential.updateOne({ _id: createdCred._id }, { $set: { status: "revoked" } }).catch(() => {});
+      }
+      safeError(res, err, "Render Connect provisioning failed");
+    }
+  });
+
+  // Wake the (possibly sleeping/suspended) service via the existing HTTPS ping.
+  app.post("/api/render/connect/wake", requireAuth, async (req, res) => {
+    try {
+      const ri = await loadRenderIntegration(req.user._id);
+      if (!ri.connected || !ri.serviceId) return res.status(400).json({ ok: false, error: "No Render cloud node connected yet." });
+      if (ri.apiKeyEnc) {
+        // Resume is a no-op error if not suspended; ignore that case.
+        await renderApi(null, decryptSecret(ri.apiKeyEnc, "render-api-key"), "POST",
+          "/services/" + encodeURIComponent(ri.serviceId) + "/resume").catch(() => null);
+      }
+      const doc = await Node.findOne({ ownerId: req.user._id, deviceId: "render_" + ri.serviceId, revoked: false }).lean();
+      let ping = null;
+      if (doc) {
+        const cm = doc.cloudMeta || {};
+        const keepAliveUrl = cm.keepAliveUrl || (ri.serviceUrl ? ri.serviceUrl.replace(/\/+$/, "") + "/_redrelay/ping" : "");
+        if (keepAliveUrl && !getCloudPingState(doc.nodeId)) {
+          const safeUrl = await validateRenderKeepAliveUrl(keepAliveUrl).catch(() => "");
+          if (safeUrl) registerCloudKeepAlive(doc.nodeId, req.user._id, safeUrl, "render", { intervalMs: cm.pingIntervalMs, paused: Boolean(cm.keepAlivePaused) });
+        }
+        ping = await pingRenderNodeNow(doc.nodeId, req.user._id).catch((e) => ({ ok: false, error: e.message }));
+      } else if (ri.serviceUrl) {
+        // Node has not paired yet (first deploy): a plain HTTPS hit wakes
+        // Render. Validate the stored serviceUrl first (exact onrender.com
+        // ping URL) so a poisoned integration row cannot SSRF the hub.
+        const safeWakeUrl = await validateRenderKeepAliveUrl(ri.serviceUrl.replace(/\/+$/, "") + "/_redrelay/ping").catch(() => "");
+        const wakeRes = !safeWakeUrl ? { ok: false, status: 0 } : await fetch(safeWakeUrl, {
+          method: "GET", redirect: "error",
+          headers: { "User-Agent": "RedRelay-Hub-RenderConnect/1.0" },
+          signal: AbortSignal.timeout(65000)
+        }).catch((e) => ({ ok: false, status: 0, error: e.message }));
+        ping = { ok: Boolean(wakeRes && wakeRes.ok), statusCode: wakeRes ? wakeRes.status : 0 };
+      }
+      recordAuditLog({
+        ownerId: req.user._id, nodeId: doc ? doc.nodeId : undefined, category: "DEVICE", action: "render_connect_wake",
+        level: "info", actor: req.user.username, ip: extractClientIp(req),
+        message: "Wake ping sent to Render service " + ri.serviceName + " (" + ri.serviceId + ")"
+      });
+      res.json({ ok: true, ping, message: "Wake ping sent. A sleeping free service takes about a minute to boot and re-pair." });
+    } catch (err) { safeError(res, err, "Render wake failed"); }
+  });
+
+  // Disconnect: optionally delete the Render service, revoke node + credential,
+  // and forget the stored API key.
+  app.post("/api/render/connect/disconnect", requireAuth, async (req, res) => {
+    try {
+      const ri = await loadRenderIntegration(req.user._id);
+      if (!ri.connected) return res.status(400).json({ ok: false, error: "No Render cloud node connected." });
+      const deleteService = !(req.body && req.body.deleteService === false);
+      let serviceDeleted = false;
+      if (deleteService && ri.apiKeyEnc && ri.serviceId) {
+        await renderApi(null, decryptSecret(ri.apiKeyEnc, "render-api-key"), "DELETE",
+          "/services/" + encodeURIComponent(ri.serviceId));
+        serviceDeleted = true;
+      }
+      const doc = ri.serviceId
+        ? await Node.findOne({ ownerId: req.user._id, deviceId: "render_" + ri.serviceId }).lean()
+        : null;
+      if (doc) {
+        disconnectNode(doc.nodeId, 4401, "Render Connect disconnected");
+        await Node.updateOne({ nodeId: doc.nodeId, ownerId: req.user._id }, { $set: { revoked: true, status: "offline" } });
+      }
+      if (ri.credId) {
+        await CloudCredential.updateOne({ credId: ri.credId, ownerId: req.user._id }, { $set: { status: "revoked", pendingSecretHash: null } });
+      }
+      await User.updateOne({ _id: req.user._id }, { $set: { renderIntegration: { connected: false } } });
+      recordAuditLog({
+        ownerId: req.user._id, nodeId: doc ? doc.nodeId : undefined, category: "DEVICE", action: "render_connect_disconnected",
+        level: "warn", actor: req.user.username, ip: extractClientIp(req),
+        message: "Disconnected Render Connect service " + (ri.serviceName || "") + " (" + (ri.serviceId || "") + "), serviceDeleted=" + serviceDeleted + ", API key forgotten"
+      });
+      res.json({ ok: true, serviceDeleted, message: serviceDeleted ? "Render service deleted and API key forgotten." : "Disconnected and API key forgotten. The Render service still exists in your Render account." });
+    } catch (err) { safeError(res, err, "Render disconnect failed"); }
+  });
+
+  // 9. Live Render Blueprint Generator (render.yaml, Dockerfile, package.json & Env Vars)
   app.get("/api/render/blueprint", requireAuth, (req, res) => {
     try {
       const bp = buildRenderBlueprint({

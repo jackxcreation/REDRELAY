@@ -113,7 +113,14 @@ async function copyText(txt) {
   }
 }
 
-function openModal(id) { $(id).classList.remove("hidden"); }
+const RR_MODAL_LAZY_BUNDLES = { linkGuideModal: "guide", newTokenModal: "dbs", newDbModal: "dbs" };
+function openModal(id) {
+  $(id).classList.remove("hidden");
+  const lazyKey = RR_MODAL_LAZY_BUNDLES[id];
+  if (lazyKey && typeof window.ensureRedRelayTabAssets === "function") {
+    window.ensureRedRelayTabAssets(lazyKey).catch(() => {});
+  }
+}
 function closeModal(id) { $(id).classList.add("hidden"); }
 
 function revealTokenOnce(tokenStr, connectionUri, envLine) {
@@ -586,7 +593,9 @@ function renderGroupSubnav(activeTab) {
   ).join("");
 }
 
+let rrTabSwitchSeq = 0;
 function switchTab(tab) {
+  const switchSeq = ++rrTabSwitchSeq;
   state.tab = tab;
   const grp = findGroupForTab(tab);
   document.querySelectorAll("#navMenu button").forEach((b) => {
@@ -601,12 +610,38 @@ function switchTab(tab) {
     $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile" || tab === "support");
   }
   $("sidebar").classList.remove("open");
+  if (typeof window.ensureRedRelayTabAssets === "function"
+      && typeof window.isRedRelayTabAssetsLoaded === "function"
+      && !window.isRedRelayTabAssetsLoaded(tab)) {
+    window.ensureRedRelayTabAssets(tab).then(() => {
+      if (switchSeq === rrTabSwitchSeq && state.tab === tab) loadTab(tab);
+    }).catch(() => {
+      if (switchSeq === rrTabSwitchSeq && state.tab === tab) {
+        toast("Could not load " + tab + " workspace. Check connection and tap the tab again.", true);
+        loadTabNow(tab);
+      }
+    });
+    return;
+  }
   loadTab(tab);
 }
 
+// Lazy bundles: direct loadTab callers wait for tab assets, then run once.
+const rrLoadTabPending = new Set();
 function loadTab(tab) {
+  const ready = typeof window.isRedRelayTabAssetsLoaded !== "function"
+    || window.isRedRelayTabAssetsLoaded(tab);
+  if (ready) { loadTabNow(tab); return; }
   renderTopbarAndViews();
-  // Tabs that work even before linking a first device (0-node onboarding!)
+  if (rrLoadTabPending.has(tab)) return;
+  rrLoadTabPending.add(tab);
+  const done = () => { rrLoadTabPending.delete(tab); if (state.tab === tab) loadTabNow(tab); };
+  window.ensureRedRelayTabAssets(tab).then(done).catch(done);
+}
+
+function loadTabNow(tab) {
+  renderTopbarAndViews();
+  // 0-node tabs first
   if (tab === "guide" && typeof window.renderSetupGuidesTab === "function") { window.renderSetupGuidesTab(); return; }
   if (tab === "profile" && typeof window.loadProfileHubTab === "function") { window.loadProfileHubTab(); return; }
   if (tab === "support" && typeof window.loadSupportHubTab === "function") { window.loadSupportHubTab(); return; }
@@ -616,6 +651,7 @@ function loadTab(tab) {
   if (tab === "settings" && !state.activeNodeId) { loadSettings(); return; }
   if (tab === "overview" && !state.activeNodeId) { refreshOverviewLive(); return; }
   if (tab === "devices" && !state.activeNodeId) { renderDevicesGrid(); return; }
+  if (tab==="dbs"&&!state.activeNodeId){loadDbsAndTokens();return;}
   if (!state.activeNodeId) return;
   if (tab === "overview") refreshOverviewLive();
   else if (tab === "perf") loadPerfCenter();

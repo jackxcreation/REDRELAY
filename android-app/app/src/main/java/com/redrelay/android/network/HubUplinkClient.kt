@@ -1,0 +1,878 @@
+package com.redrelay.android.network
+
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
+import com.redrelay.android.core.AuditLogger
+import com.redrelay.android.core.CommandSecurityGuard
+import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.GuardException
+import com.redrelay.android.core.RedRelayConfig
+import com.redrelay.android.redis.RedisManager
+import com.redrelay.android.telemetry.TelemetryCollector
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class UplinkUiStatus(
+    val connected: Boolean = false,
+    val linked: Boolean = false,
+    val nodeId: String? = null,
+    val ownerUsername: String? = null,
+    val hubUrl: String = ConfigManager.DEFAULT_HUB_URL,
+    val lastHubMsgAt: String? = null,
+    val lastError: String? = null
+)
+
+data class PairInitResult(
+    val pairingId: String,
+    val pairCode: String,
+    val pollSecret: String,
+    val verifyUrl: String
+)
+
+/**
+ * Hub <-> agent frame contract, mirroring the working Node agent
+ * (redrelay/src/uplink.js) and hub relay (central-hub/src/relay.js):
+ * hub sends {type:"redis_cmd"|"redis_pipeline"|"admin_op"|"control",
+ * reqId, correlationId, timeoutMs, epoch, db, cmd:[...]} and waits for
+ * {type:"response", reqId, correlationId, ok, data:{result,...}} or
+ * {type:"response", reqId, correlationId, ok:false, code, error}.
+ * A frame with a reqId must ALWAYS get a response frame back; silently
+ * dropping one surfaces at the hub as a 5000ms AGENT_TIMEOUT.
+ */
+internal object HubFrameContract {
+    val KNOWN_TYPES = setOf("redis_cmd", "redis_pipeline", "admin_op", "control")
+
+    fun reqIdOf(msg: Map<String, Any?>): String? = msg["reqId"]?.toString()?.takeIf { it.isNotBlank() }
+
+    fun correlationIdOf(msg: Map<String, Any?>): String? =
+        msg["correlationId"]?.toString()?.takeIf { it.isNotBlank() } ?: reqIdOf(msg)
+
+    fun cmdOf(msg: Map<String, Any?>): List<String> =
+        (msg["cmd"] as? List<*>)?.map { it?.toString() ?: "" } ?: emptyList()
+
+    fun isKnownType(type: String?): Boolean = type in KNOWN_TYPES
+
+    fun responseFrame(reqId: String, correlationId: String?, data: Any?): Map<String, Any?> =
+        mapOf(
+            "type" to "response", "reqId" to reqId, "correlationId" to correlationId,
+            "ok" to true, "lifecycle" to "responded", "data" to data
+        )
+
+    fun errorFrame(reqId: String, correlationId: String?, code: Int, errCode: String?, error: String): Map<String, Any?> =
+        mapOf(
+            "type" to "response", "reqId" to reqId, "correlationId" to correlationId,
+            "ok" to false, "code" to code, "errCode" to errCode,
+            "lifecycle" to "failed", "error" to error
+        )
+
+    /**
+     * The hub deadline starts before the frame reaches the phone, so an
+     * agent-side timeout equal to timeoutMs can only reply after the hub
+     * has already timed out. Keep a margin so a stalled command returns
+     * a real 504 response frame instead of a silent hub timeout.
+     */
+    fun effectiveTimeoutMs(timeoutMs: Long): Long =
+        if (timeoutMs > 800L) (timeoutMs - 400L).coerceAtLeast(400L) else timeoutMs
+}
+
+internal object UplinkHealthContract {
+    const val HEARTBEAT_INTERVAL_MS = 25_000L
+    const val PROBE_IDLE_THRESHOLD_MS = 60_000L
+    const val ZOMBIE_IDLE_THRESHOLD_MS = 180_000L
+
+    /**
+     * OkHttp handles WebSocket PING/PONG control frames internally without invoking onMessage(),
+     * so an idle connection to Central Hub receives zero inbound text frames while remaining healthy.
+     * Never reset an idle socket solely due to inbound quietness when outbound heartbeats succeed.
+     */
+    fun shouldTriggerZombieReset(
+        connected: Boolean,
+        lastInboundFrameMs: Long,
+        @Suppress("UNUSED_PARAMETER") lastOutboundOkMs: Long,
+        heartbeatSentOk: Boolean,
+        nowMs: Long
+    ): Boolean {
+        if (!connected || lastInboundFrameMs <= 0L) return false
+        if (heartbeatSentOk) return false
+        val idleMs = nowMs - lastInboundFrameMs
+        return idleMs > ZOMBIE_IDLE_THRESHOLD_MS
+    }
+}
+
+class HubUplinkClient(
+    private val scope: CoroutineScope,
+    private val configManager: ConfigManager,
+    private val redisManager: RedisManager,
+    private val telemetryCollector: TelemetryCollector,
+    private val auditLogger: AuditLogger
+) {
+    private val gson = Gson()
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private val _status = MutableStateFlow(UplinkUiStatus())
+    val status: StateFlow<UplinkUiStatus> = _status.asStateFlow()
+
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var stopping = false
+    private val connecting = AtomicBoolean(false)
+    private val wsLock = Any()
+    @Volatile private var reconnectDelayMs = 1500L
+    @Volatile private var openedAtMs = 0L
+    @Volatile private var lastInboundFrameMs = 0L
+    @Volatile private var lastOutboundOkMs = 0L
+    private var reconnectJob: Job? = null
+    private var telemetryJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private val activeRequests = ConcurrentHashMap<String, Job>()
+
+    // Cached on connect / config patch so the per-frame hot path never
+    // calls configManager.load() (file read + 6 AndroidKeystore unseals
+    // under one synchronized lock). That load, repeated per hub frame
+    // plus per embedded-engine command, serialized concurrent console
+    // PING/admin frames past the hub's 5000ms deadline.
+    @Volatile private var cachedMaxResponseBytes: Int = 4 * 1024 * 1024
+
+    init {
+        val cfgRes = runCatching { configManager.load() }
+        val cfg = cfgRes.getOrNull()
+        _status.value = UplinkUiStatus(
+            connected = false,
+            linked = cfg?.linked ?: false,
+            nodeId = cfg?.nodeId,
+            ownerUsername = cfg?.ownerUsername,
+            hubUrl = cfg?.hubUrl ?: ConfigManager.DEFAULT_HUB_URL,
+            lastError = cfgRes.exceptionOrNull()?.message
+        )
+        auditLogger.livePushListener = { line ->
+            if (_status.value.connected) {
+                sendJson(mapOf("type" to "audit_event", "line" to line))
+            }
+        }
+    }
+
+    fun getWsEndpoint(cfg: RedRelayConfig): String =
+        resolveWsEndpoint(cfg.hubUrl, cfg.wsUrl)
+
+    companion object {
+        /**
+         * A hub-supplied wsUrl is only honoured when it is wss:// (ws:// for
+         * loopback dev only) on the exact hub host AND effective port, with
+         * no user-info/fragment. Previously only the host was compared, so
+         * ws://<hub-host> silently downgraded the node-secret header to
+         * cleartext and a different port on the same host was trusted.
+         */
+        internal fun resolveWsEndpoint(hubUrl: String, wsUrl: String?): String {
+            val cleanHub = ConfigManager.validateHubUrl(hubUrl)
+            val hub = URI(cleanHub)
+            if (!wsUrl.isNullOrBlank()) {
+                val candidate = runCatching { URI(wsUrl.trim()) }.getOrNull()
+                if (candidate != null) {
+                    val scheme = candidate.scheme?.lowercase().orEmpty()
+                    val host = candidate.host?.lowercase().orEmpty()
+                    val isLocal = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2"
+                    fun effectivePort(u: URI, secure: Boolean): Int =
+                        if (u.port != -1) u.port else if (secure) 443 else 80
+                    val hubSecure = hub.scheme.equals("https", ignoreCase = true)
+                    val wsSecure = scheme == "wss"
+                    val schemeOk = wsSecure || (scheme == "ws" && isLocal)
+                    if (schemeOk &&
+                        host == hub.host?.lowercase() &&
+                        effectivePort(candidate, wsSecure) == effectivePort(hub, hubSecure) &&
+                        candidate.rawUserInfo.isNullOrBlank() &&
+                        candidate.rawFragment.isNullOrBlank()
+                    ) {
+                        return wsUrl.trim()
+                    }
+                }
+            }
+            return cleanHub.replaceFirst(Regex("^http", RegexOption.IGNORE_CASE), "ws") + "/_agent/uplink"
+        }
+    }
+
+    fun start() {
+        stopping = false
+        connect()
+    }
+
+    fun ensureConnected() {
+        if (stopping) return
+        val cfg = runCatching { configManager.loadCached() }.getOrNull()
+        if (cfg?.operatingMode == ConfigManager.MODE_CONTROLLER_ONLY) return
+        if (ws == null && !connecting.get()) {
+            connect()
+        }
+    }
+
+    /**
+     * Recovers both dropped sockets and half-open NAT/carrier zombie WebSockets where
+     * Android Doze or 5G carrier switches silently froze inbound traffic.
+     */
+    fun ensureHealthyOrReconnect() {
+        if (stopping) return
+        val cfg = runCatching { configManager.loadCached() }.getOrNull() ?: return
+        if (!cfg.linked || cfg.operatingMode == ConfigManager.MODE_CONTROLLER_ONLY) return
+
+        val curSocket = ws
+        if (curSocket == null) {
+            if (!connecting.get()) {
+                reconnectJob?.cancel()
+                reconnectDelayMs = 500L
+                connect()
+            }
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val lastIn = lastInboundFrameMs
+        if (_status.value.connected && lastIn > 0L) {
+            val idleMs = now - lastIn
+            if (idleMs > UplinkHealthContract.PROBE_IDLE_THRESHOLD_MS) {
+                val hbOk = sendJson(mapOf("type" to "agent_heartbeat", "ts" to now))
+                if (UplinkHealthContract.shouldTriggerZombieReset(
+                        connected = true,
+                        lastInboundFrameMs = lastIn,
+                        lastOutboundOkMs = lastOutboundOkMs,
+                        heartbeatSentOk = hbOk,
+                        nowMs = now
+                    )
+                ) {
+                    auditLogger.write("[UPLINK_ZOMBIE] Inbound idle ${idleMs / 1000}s and heartbeat send failed; resetting WebSocket")
+                    synchronized(wsLock) {
+                        if (ws === curSocket) {
+                            ws = null
+                            connecting.set(false)
+                        }
+                    }
+                    runCatching { curSocket.cancel() }
+                    updateStatus(connected = false, lastError = "Stale socket reset; reconnecting...")
+                    reconnectDelayMs = 500L
+                    connect()
+                }
+            }
+        }
+    }
+
+    fun reconnectOnNetworkChange() {
+        if (stopping) return
+        val cfg = runCatching { configManager.loadCached() }.getOrNull()
+        if (cfg?.operatingMode == ConfigManager.MODE_CONTROLLER_ONLY) return
+        reconnectJob?.cancel()
+        reconnectDelayMs = 500L
+        if (_status.value.connected && ws != null) {
+            scope.launch(Dispatchers.IO) { pushTelemetry() }
+        } else if (!connecting.get()) {
+            ws = null
+            connect()
+        }
+    }
+
+    fun stop() {
+        stopping = true
+        connecting.set(false)
+        reconnectJob?.cancel()
+        telemetryJob?.cancel()
+        heartbeatJob?.cancel()
+        activeRequests.values.forEach { it.cancel() }
+        activeRequests.clear()
+        runCatching { telemetryCollector.persistUsage(force = true) }
+        val toClose: WebSocket?
+        synchronized(wsLock) {
+            toClose = ws
+            ws = null
+        }
+        try { toClose?.close(1000, "Agent shutting down") } catch (_: Exception) {}
+        updateStatus(connected = false)
+    }
+
+    private fun updateStatus(connected: Boolean? = null, lastError: String? = _status.value.lastError, lastMsgAt: String? = _status.value.lastHubMsgAt) {
+        val cfg = runCatching { configManager.loadCached() }.getOrNull()
+        _status.value = UplinkUiStatus(
+            connected = connected ?: _status.value.connected,
+            linked = cfg?.linked ?: _status.value.linked,
+            nodeId = cfg?.nodeId ?: _status.value.nodeId,
+            ownerUsername = cfg?.ownerUsername ?: _status.value.ownerUsername,
+            hubUrl = cfg?.hubUrl ?: _status.value.hubUrl,
+            lastHubMsgAt = lastMsgAt,
+            lastError = lastError
+        )
+    }
+
+    fun sendJson(obj: Any): Boolean {
+        val socket = ws ?: return false
+        val encoded = gson.toJson(obj)
+        telemetryCollector.recordAgentTraffic(0L, encoded.toByteArray(Charsets.UTF_8).size.toLong())
+        val ok = socket.send(encoded)
+        if (ok) lastOutboundOkMs = System.currentTimeMillis()
+        return ok
+    }
+
+    fun connect() {
+        if (stopping) return
+        val cfg = try {
+            configManager.load()
+        } catch (t: Throwable) {
+            updateStatus(connected = false, lastError = t.message ?: "Secret vault unavailable")
+            return
+        }
+        if (!cfg.linked || cfg.nodeId.isNullOrBlank() || cfg.nodeSecret.isNullOrBlank()) {
+            updateStatus(connected = false, lastError = "Device not linked yet. Pair with Hub below.")
+            return
+        }
+        val url = try {
+            getWsEndpoint(cfg)
+        } catch (e: Exception) {
+            updateStatus(connected = false, lastError = e.message)
+            return
+        }
+        synchronized(wsLock) {
+            if (ws != null || !connecting.compareAndSet(false, true)) return
+        }
+
+        val req = Request.Builder()
+            .url(url)
+            .header("x-node-id", cfg.nodeId!!)
+            .header("x-node-secret", cfg.nodeSecret!!)
+            .header("x-device-id", cfg.deviceId)
+            .header("x-agent-version", ConfigManager.AGENT_VERSION)
+            .header("x-runtime-type", "android")
+            .build()
+
+        updateStatus(lastError = null)
+        val created = httpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                connecting.set(false)
+                if (stopping || webSocket !== ws) {
+                    webSocket.close(1000, "stopping")
+                    return
+                }
+                openedAtMs = System.currentTimeMillis()
+                lastInboundFrameMs = openedAtMs
+                val curCfg = try {
+                    configManager.load()
+                } catch (t: Throwable) {
+                    updateStatus(connected = false, lastError = t.message ?: "Config load failed")
+                    webSocket.close(1011, "vault error")
+                    return
+                }
+                cachedMaxResponseBytes = curCfg.maxResponseBytes
+                val profile = if (curCfg.telemetry.deviceInfo) {
+                    telemetryCollector.buildDeviceProfile(curCfg)
+                } else {
+                    mapOf("redacted" to true, "deviceName" to curCfg.deviceName, "agentVersion" to ConfigManager.AGENT_VERSION)
+                }
+                sendJson(
+                    mapOf(
+                        "type" to "agent_hello",
+                        "nodeId" to curCfg.nodeId,
+                        "deviceId" to curCfg.deviceId,
+                        "deviceName" to curCfg.deviceName,
+                        "agentVersion" to ConfigManager.AGENT_VERSION,
+                        "runtimeType" to "android",
+                        "profile" to profile,
+                        "fencingEpoch" to curCfg.fencingEpoch,
+                        "writeFenced" to curCfg.writeFenced
+                    )
+                )
+                updateStatus(connected = true, lastError = null, lastMsgAt = java.time.Instant.now().toString())
+                auditLogger.write("[UPLINK_OPEN] Connected to $url")
+                startHeartbeatLoop()
+                startTelemetryLoop()
+                scope.launch(Dispatchers.IO) { pushTelemetry() }
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== ws) return
+                lastInboundFrameMs = System.currentTimeMillis()
+                if (text.length > 2 * 1024 * 1024) {
+                    auditLogger.write("[UPLINK_DROP] Oversized hub frame (${text.length} chars) dropped")
+                    return
+                }
+                telemetryCollector.recordAgentTraffic(text.toByteArray(Charsets.UTF_8).size.toLong(), 0L)
+                // Lightweight status touch only: updateStatus() reloads the
+                // sealed config (Keystore unseals) and must never run on
+                // OkHttp's reader thread per inbound frame.
+                _status.value = _status.value.copy(lastHubMsgAt = java.time.Instant.now().toString())
+                val type = object : TypeToken<Map<String, Any?>>() {}.type
+                val msg: Map<String, Any?> = try {
+                    gson.fromJson(text, type) ?: return
+                } catch (_: Exception) {
+                    return
+                }
+                val reqId = msg["reqId"]?.toString()
+                if (msg["type"]?.toString() == "cancel_req" && !reqId.isNullOrBlank()) {
+                    activeRequests.remove(reqId)?.cancel(CancellationException("Cancelled by Hub"))
+                    auditLogger.write("[CANCEL_OK] reqId=$reqId")
+                    return
+                }
+                if (!reqId.isNullOrBlank() && activeRequests.size >= 128) {
+                    sendJson(
+                        HubFrameContract.errorFrame(
+                            reqId, HubFrameContract.correlationIdOf(msg), 429, null,
+                            "Agent busy: too many concurrent hub requests. Retry shortly."
+                        )
+                    )
+                    return
+                }
+                val job = scope.launch(Dispatchers.IO) {
+                    try {
+                        handleHubMessage(msg)
+                    } finally {
+                        if (!reqId.isNullOrBlank()) activeRequests.remove(reqId)
+                    }
+                }
+                if (!reqId.isNullOrBlank()) activeRequests[reqId] = job
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                handleDisconnect(webSocket, code, reason)
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val code = response?.code ?: 0
+                handleDisconnect(webSocket, code, t.message ?: "WebSocket failure")
+            }
+        })
+        synchronized(wsLock) {
+            if (stopping) {
+                connecting.set(false)
+                created.close(1000, "stopping")
+            } else {
+                ws = created
+            }
+        }
+    }
+
+    private fun handleDisconnect(socket: WebSocket, code: Int, reason: String) {
+        synchronized(wsLock) {
+            if (ws != null && socket !== ws) return
+            ws = null
+            connecting.set(false)
+        }
+        telemetryJob?.cancel()
+        heartbeatJob?.cancel()
+        activeRequests.values.forEach { it.cancel() }
+        activeRequests.clear()
+        updateStatus(connected = false, lastError = "Disconnected ($code${if (reason.isNotBlank()) ": $reason" else ""})")
+        if (openedAtMs > 0 && System.currentTimeMillis() - openedAtMs >= 15_000L) {
+            reconnectDelayMs = 1500L
+        }
+        if (code == 4410 || ((code == 4401 || code == 4403) && reason.contains(Regex("revoked|unlinked", RegexOption.IGNORE_CASE)))) {
+            runCatching {
+                val cfg = configManager.load()
+                cfg.linked = false
+                cfg.nodeSecret = null
+                configManager.save(cfg)
+            }
+            auditLogger.write("[REVOKED] Hub revoked node ($code: $reason)")
+            updateStatus(connected = false)
+            return
+        }
+        if (code == 4401 || code == 4403) {
+            reconnectDelayMs = 60_000L
+        }
+        scheduleReconnect()
+    }
+
+    private fun scheduleReconnect() {
+        if (stopping) return
+        reconnectJob?.cancel()
+        val delayMs = reconnectDelayMs + (0..700).random()
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(15_000L)
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            delay(delayMs)
+            connect()
+        }
+    }
+
+    private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch(Dispatchers.IO) {
+            while (isActive && !stopping) {
+                delay(UplinkHealthContract.HEARTBEAT_INTERVAL_MS)
+                if (_status.value.connected) {
+                    sendJson(mapOf("type" to "agent_heartbeat", "ts" to System.currentTimeMillis()))
+                }
+            }
+        }
+    }
+
+    private fun startTelemetryLoop() {
+        telemetryJob?.cancel()
+        val cfg = configManager.loadCached(maxAgeMs = 15_000L)
+        val interval = cfg.telemetryIntervalMs.coerceAtLeast(15_000L)
+        telemetryJob = scope.launch(Dispatchers.IO) {
+            while (isActive && !stopping) {
+                delay(interval)
+                pushTelemetry()
+            }
+        }
+    }
+
+    suspend fun pushTelemetry(): Map<String, Any?>? {
+        if (!_status.value.connected) return null
+        val cfg = configManager.loadCached(maxAgeMs = 15_000L)
+        val hw = telemetryCollector.collect(cfg).toMutableMap()
+        val redis = try { redisManager.getRedisSummary() } catch (_: Exception) { null }
+        val redisHealthy = redis != null || redisManager.isLocalPingOk()
+        hw["redisHealthy"] = redisHealthy
+        sendJson(
+            mapOf(
+                "type" to "telemetry",
+                "nodeId" to cfg.nodeId,
+                "hardware" to hw,
+                "redis" to redis,
+                "redisHealthy" to redisHealthy
+            )
+        )
+        return mapOf("hardware" to hw, "redis" to redis, "redisHealthy" to redisHealthy)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun handleHubMessage(msg: Map<String, Any?>) {
+        val type = msg["type"]?.toString() ?: return
+        val reqId = HubFrameContract.reqIdOf(msg)
+        val correlationId = HubFrameContract.correlationIdOf(msg)
+
+        if (type == "reconnect") {
+            val wait = ((msg["afterMs"] as? Number)?.toLong() ?: 2000L).coerceIn(500L, 15_000L)
+            reconnectDelayMs = wait
+            return
+        }
+        if (type == "hub_ping") {
+            sendJson(mapOf("type" to "hub_pong", "pingId" to msg["pingId"], "ts" to msg["ts"]))
+            return
+        }
+        if (type == "ping") {
+            sendJson(mapOf("type" to "pong", "reqId" to reqId, "correlationId" to correlationId, "ts" to System.currentTimeMillis()))
+            return
+        }
+
+        // No configManager.load() here: it sat outside the try below, so a
+        // vault/load failure silently dropped the frame (hub 5000ms
+        // timeout), and its Keystore unseals serialized every command.
+        // Admin/config branches load fresh config inside the try.
+        fun replyOk(data: Any?) {
+            val rid = reqId ?: return
+            val encoded = gson.toJson(HubFrameContract.responseFrame(rid, correlationId, data))
+            val bytes = encoded.toByteArray(Charsets.UTF_8).size
+            val cap = cachedMaxResponseBytes
+            if (bytes > cap) {
+                sendJson(
+                    HubFrameContract.errorFrame(
+                        rid, correlationId, 413, null,
+                        "Response payload (${bytes}B) exceeds uplink cap (${cap}B). Use SCAN/LRANGE pagination."
+                    )
+                )
+            } else {
+                telemetryCollector.recordAgentTraffic(0L, bytes.toLong())
+                val sent = ws?.send(encoded) ?: false
+                if (sent) lastOutboundOkMs = System.currentTimeMillis()
+                else auditLogger.write("[RESP_SEND_FAIL] reqId=$rid type=$type socket closed or queue full")
+            }
+        }
+
+        fun replyErr(err: Throwable) {
+            if (err is CancellationException && err !is TimeoutCancellationException) return
+            val rid = reqId ?: return
+            val ge = err as? GuardException
+            val code = if (err is TimeoutCancellationException) 504 else (ge?.statusCode ?: 500)
+            sendJson(
+                HubFrameContract.errorFrame(
+                    rid, correlationId, code, ge?.errCode,
+                    err.message ?: "Agent execution error"
+                )
+            )
+        }
+
+        try {
+            val timeoutMs = ((msg["timeoutMs"] as? Number)?.toLong() ?: 30_000L).coerceIn(500L, 120_000L)
+            withTimeout(HubFrameContract.effectiveTimeoutMs(timeoutMs)) {
+                val db = (msg["db"] as? Number)?.toInt() ?: 0
+                val role = msg["role"]?.toString() ?: "readwrite"
+                val sourceTag = msg["sourceTag"]?.toString() ?: "hub"
+                val isCli = msg["isConsoleCli"] == true
+                val epoch = (msg["epoch"] as? Number)?.toInt()
+                val reqEpoch = msg["requireEpoch"] == true
+                val allowFenced = msg["allowWhenFenced"] == true
+
+                when (type) {
+                    "redis_cmd" -> {
+                        val cmd = HubFrameContract.cmdOf(msg)
+                        replyOk(redisManager.execCommand(db, cmd, role, sourceTag, isCli, epoch, reqEpoch, allowFenced))
+                    }
+                    "redis_pipeline" -> {
+                        val cmds = (msg["commands"] as? List<*>)?.map { row ->
+                            (row as? List<*>)?.map { it?.toString() ?: "" } ?: emptyList()
+                        } ?: emptyList()
+                        val atomic = msg["atomic"] == true
+                        replyOk(redisManager.execPipeline(db, cmds, role, sourceTag, isCli, atomic, epoch, reqEpoch, allowFenced))
+                    }
+                    "admin_op" -> {
+                        val op = msg["op"]?.toString().orEmpty()
+                        val payload = (msg["payload"] as? Map<String, Any?>) ?: emptyMap()
+                        when (op) {
+                            "audit_list" -> replyOk(mapOf("logs" to auditLogger.getRing()))
+                            "audit_clear" -> { auditLogger.clear(); auditLogger.write("[AUDIT_CLEAR] Cleared"); replyOk(mapOf("cleared" to true)) }
+                            "telemetry_now" -> replyOk(pushTelemetry())
+                            "telemetry_privacy" -> {
+                                val cfg = configManager.load()
+                                (payload["deviceInfo"] as? Boolean)?.let { cfg.telemetry.deviceInfo = it }
+                                (payload["battery"] as? Boolean)?.let { cfg.telemetry.battery = it }
+                                (payload["network"] as? Boolean)?.let { cfg.telemetry.network = it }
+                                (payload["networkDetails"] as? Boolean)?.let { cfg.telemetry.networkDetails = it }
+                                (payload["gps"] as? Boolean)?.let { cfg.telemetry.gps = it }
+                                configManager.save(cfg)
+                                replyOk(mapOf("telemetry" to cfg.telemetry))
+                                pushTelemetry()
+                            }
+                            "power_override" -> {
+                                val cfg = configManager.load()
+                                val raw = payload["override"]?.toString()?.trim() ?: "auto"
+                                val mode = if (raw in ConfigManager.VALID_POWER_MODES) raw else "auto"
+                                cfg.powerOverride = mode
+                                configManager.save(cfg)
+                                CommandSecurityGuard.updateGuardPolicy(if (mode == "auto") "performance" else mode, null, mode, cfg.thermalHardCutoffC)
+                                replyOk(mapOf("powerOverride" to mode))
+                                pushTelemetry()
+                            }
+                            "agent_config_get" -> replyOk(mapOf("settings" to getSafeConfigSnapshot(configManager.loadCached(maxAgeMs = 15_000L))))
+                            "agent_config_update" -> replyOk(applyConfigPatch(configManager.load(), payload))
+                            else -> replyOk(redisManager.handleAdminOp(op, payload, epoch, reqEpoch, allowFenced))
+                        }
+                    }
+                    "control" -> {
+                        when (msg["action"]?.toString()) {
+                            "set_epoch" -> replyOk(redisManager.setFencingEpochEnforced((msg["epoch"] as? Number)?.toInt(), msg["fenced"] as? Boolean))
+                            "restart_redis" -> {
+                                redisManager.stopServer()
+                                redisManager.startServer()
+                                replyOk(mapOf("restarted" to true))
+                                pushTelemetry()
+                            }
+                            "graceful_disconnect", "github_retire" -> {
+                                replyOk(mapOf("disconnecting" to true))
+                                ws?.close(1000, "Requested by Hub")
+                            }
+                            else -> throw GuardException("Unsupported control action: ${msg["action"]}", 400)
+                        }
+                    }
+                    // Never silently drop a reqId frame: an unanswered frame
+                    // is indistinguishable from a dead node at the hub.
+                    else -> throw GuardException("Unsupported hub frame type: $type", 400)
+                }
+            }
+        } catch (err: Throwable) {
+            replyErr(err)
+        }
+    }
+
+    private fun getSafeConfigSnapshot(c: RedRelayConfig): Map<String, Any?> = mapOf(
+        "redisMaxMemory" to c.redisMaxMemory,
+        "redisEvictionPolicy" to c.redisEvictionPolicy,
+        "aofEnabled" to c.aofEnabled,
+        "maxPipelineSize" to c.maxPipelineSize,
+        "maxResponseBytes" to c.maxResponseBytes,
+        "redisUseUnixSocket" to c.redisUseUnixSocket,
+        "redisBackend" to c.redisBackend,
+        "auditLogWrites" to c.auditLogWrites,
+        "auditLogReads" to c.auditLogReads,
+        "powerOverride" to c.powerOverride,
+        "thermalEcoOn" to c.thermalEcoOn,
+        "thermalEcoOff" to c.thermalEcoOff,
+        "thermalThrottleOn" to c.thermalThrottleOn,
+        "thermalThrottleOff" to c.thermalThrottleOff,
+        "thermalHardCutoffC" to c.thermalHardCutoffC,
+        "telemetryIntervalMs" to c.telemetryIntervalMs,
+        "gpsIntervalMs" to c.gpsIntervalMs,
+        "backupIntervalMin" to c.backupIntervalMin,
+        "backupRetentionCount" to c.backupRetentionCount,
+        "backupEncrypt" to c.backupEncrypt,
+        "backupKeyId" to c.backupKeyId,
+        "telemetry" to c.telemetry,
+        "offsiteBackup" to mapOf(
+            "enabled" to c.offsiteBackup.enabled,
+            "endpoint" to c.offsiteBackup.endpoint,
+            "bucket" to c.offsiteBackup.bucket,
+            "region" to c.offsiteBackup.region,
+            "prefix" to c.offsiteBackup.prefix,
+            "accessKeyId" to c.offsiteBackup.accessKeyId,
+            "hasSecret" to c.offsiteBackup.secretAccessKey.isNotBlank()
+        )
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    private fun applyConfigPatch(c: RedRelayConfig, p: Map<String, Any?>): Map<String, Any?> {
+        val applied = mutableListOf<String>()
+        var loopDirty = false
+        var guardDirty = false
+        val admin = runCatching { redisManager.getAdminClient(0) }.getOrNull()
+
+        (p["redisMaxMemory"] as? String)?.trim()?.lowercase()?.let { mm ->
+            if (!Regex("^\\d+(mb|gb|m|g|kb|k)$").matches(mm)) throw GuardException("Invalid redisMaxMemory format", 400)
+            runCatching { admin?.call("CONFIG", "SET", "maxmemory", mm) }
+            c.redisMaxMemory = mm
+            applied.add("redisMaxMemory")
+        }
+        (p["redisEvictionPolicy"] as? String)?.trim()?.let { pol ->
+            if (pol !in ConfigManager.VALID_EVICTION_POLICIES) throw GuardException("Invalid eviction policy: $pol", 400)
+            runCatching { admin?.call("CONFIG", "SET", "maxmemory-policy", pol) }
+            c.redisEvictionPolicy = pol
+            applied.add("redisEvictionPolicy")
+        }
+        (p["aofEnabled"] as? Boolean)?.let { aof ->
+            runCatching { admin?.call("CONFIG", "SET", "appendonly", if (aof) "yes" else "no") }
+            c.aofEnabled = aof
+            applied.add("aofEnabled")
+        }
+        (p["maxPipelineSize"] as? Number)?.toInt()?.let { n ->
+            if (n !in 10..500) throw GuardException("maxPipelineSize must be 10..500", 400)
+            c.maxPipelineSize = n; applied.add("maxPipelineSize")
+        }
+        (p["maxResponseBytes"] as? Number)?.toInt()?.let { n ->
+            if (n !in 262_144..(6 * 1024 * 1024)) throw GuardException("maxResponseBytes must be 256KB..6MB", 400)
+            c.maxResponseBytes = n; applied.add("maxResponseBytes")
+        }
+        (p["redisUseUnixSocket"] as? Boolean)?.let { c.redisUseUnixSocket = it; applied.add("redisUseUnixSocket") }
+        (p["auditLogWrites"] as? Boolean)?.let { c.auditLogWrites = it; applied.add("auditLogWrites") }
+        (p["auditLogReads"] as? Boolean)?.let { c.auditLogReads = it; applied.add("auditLogReads") }
+        (p["powerOverride"] as? String)?.trim()?.let { mode ->
+            if (mode !in ConfigManager.VALID_POWER_MODES) throw GuardException("Invalid powerOverride", 400)
+            c.powerOverride = mode; guardDirty = true; applied.add("powerOverride")
+        }
+        (p["thermalEcoOn"] as? Number)?.toInt()?.coerceIn(30, 65)?.let {
+            c.thermalEcoOn = it; c.thermalEcoOff = maxOf(28, it - 3); applied.add("thermalEcoOn")
+        }
+        (p["thermalThrottleOn"] as? Number)?.toInt()?.coerceIn(32, 75)?.let {
+            c.thermalThrottleOn = it; c.thermalThrottleOff = maxOf(30, it - 4); applied.add("thermalThrottleOn")
+        }
+        (p["thermalHardCutoffC"] as? Number)?.toInt()?.coerceIn(36, 85)?.let {
+            c.thermalHardCutoffC = it; guardDirty = true; applied.add("thermalHardCutoffC")
+        }
+        (p["telemetryIntervalMs"] as? Number)?.toLong()?.let { n ->
+            if (n !in 5000L..300_000L) throw GuardException("telemetryIntervalMs must be 5000..300000ms", 400)
+            if (n != c.telemetryIntervalMs) loopDirty = true
+            c.telemetryIntervalMs = n; applied.add("telemetryIntervalMs")
+        }
+        (p["gpsIntervalMs"] as? Number)?.toLong()?.coerceIn(30_000L, 3_600_000L)?.let {
+            c.gpsIntervalMs = it; applied.add("gpsIntervalMs")
+        }
+        (p["backupIntervalMin"] as? Number)?.toInt()?.coerceIn(5, 1440)?.let {
+            c.backupIntervalMin = it; applied.add("backupIntervalMin")
+        }
+        (p["backupRetentionCount"] as? Number)?.toInt()?.coerceIn(1, 50)?.let {
+            c.backupRetentionCount = it; applied.add("backupRetentionCount")
+        }
+        (p["backupEncrypt"] as? Boolean)?.let { c.backupEncrypt = it; applied.add("backupEncrypt") }
+
+        (p["offsiteBackup"] as? Map<String, Any?>)?.let { ob ->
+            val ep = ob["endpoint"]?.toString()?.trim()?.take(260) ?: c.offsiteBackup.endpoint
+            if (ep.isNotEmpty() && !ep.startsWith("https://", ignoreCase = true)) {
+                throw GuardException("Offsite S3 endpoint must use https://", 400)
+            }
+            c.offsiteBackup.enabled = (ob["enabled"] as? Boolean) ?: c.offsiteBackup.enabled
+            c.offsiteBackup.endpoint = ep
+            ob["bucket"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.bucket = it }
+            ob["region"]?.toString()?.trim()?.take(48)?.let { c.offsiteBackup.region = it }
+            ob["prefix"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.prefix = it }
+            ob["accessKeyId"]?.toString()?.trim()?.take(160)?.let { c.offsiteBackup.accessKeyId = it }
+            ob["secretAccessKey"]?.toString()?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { c.offsiteBackup.secretAccessKey = it }
+            applied.add("offsiteBackup")
+        }
+
+        configManager.save(c)
+        cachedMaxResponseBytes = c.maxResponseBytes
+        if (guardDirty) {
+            val mode = c.powerOverride
+            CommandSecurityGuard.updateGuardPolicy(if (mode == "auto") "performance" else mode, null, mode, c.thermalHardCutoffC)
+        }
+        if (loopDirty && _status.value.connected) startTelemetryLoop()
+        auditLogger.write("[SETTINGS_SYNC] Updated: ${applied.joinToString(", ").ifEmpty { "none" }}")
+        return mapOf("updated" to true, "appliedFields" to applied, "restartRequired" to false, "settings" to getSafeConfigSnapshot(c))
+    }
+
+    fun initPairing(): PairInitResult {
+        val cfg = configManager.load()
+        val hub = ConfigManager.validateHubUrl(cfg.hubUrl)
+        val profile = telemetryCollector.buildDeviceProfile(cfg)
+        val hw = telemetryCollector.collect(cfg)
+        val payload = gson.toJson(
+            mapOf(
+                "deviceId" to cfg.deviceId,
+                "deviceName" to cfg.deviceName,
+                "profile" to profile,
+                "initialTelemetry" to hw
+            )
+        )
+        val req = Request.Builder()
+            .url("$hub/api/pair/init")
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
+            if (!resp.isSuccessful || map["ok"] != true) {
+                throw IllegalStateException(map["error"]?.toString() ?: "Hub pairing failed HTTP ${resp.code}")
+            }
+            val code = map["pairCode"]?.toString().orEmpty()
+            val pairingId = map["pairingId"]?.toString().orEmpty()
+            val secret = map["pollSecret"]?.toString().orEmpty()
+            val verifyUrl = map["verifyUrl"]?.toString() ?: "$hub/pair?code=$code"
+            return PairInitResult(pairingId, code, secret, verifyUrl)
+        }
+    }
+
+    fun pollPairing(pair: PairInitResult): String {
+        val cfg = configManager.load()
+        val hub = ConfigManager.validateHubUrl(cfg.hubUrl)
+        val req = Request.Builder()
+            .url("$hub/api/pair/poll/${pair.pairingId}?secret=${pair.pollSecret}")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
+            if (!resp.isSuccessful || map["ok"] != true) return "pending"
+            val status = map["status"]?.toString() ?: "pending"
+            if (status == "approved" && map["nodeId"] != null && map["nodeSecret"] != null) {
+                cfg.linked = true
+                cfg.nodeId = map["nodeId"].toString()
+                cfg.nodeSecret = map["nodeSecret"].toString()
+                cfg.ownerUsername = map["ownerUsername"]?.toString() ?: "user"
+                map["nodeName"]?.toString()?.takeIf { it.isNotBlank() }?.let { cfg.deviceName = it }
+                cfg.wsUrl = map["wsUrl"]?.toString()
+                configManager.save(cfg)
+                cachedMaxResponseBytes = cfg.maxResponseBytes
+                auditLogger.write("[PAIR_APPROVED] Linked as ${cfg.nodeId} (@${cfg.ownerUsername})")
+                updateStatus()
+            }
+            return status
+        }
+    }
+}

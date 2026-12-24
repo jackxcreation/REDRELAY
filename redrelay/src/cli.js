@@ -24,7 +24,15 @@ function stopDaemon() {
   console.log(C.c + "Stopping RedRelay daemon (PID: " + pid + ")..." + C.n);
   try { process.kill(pid, "SIGTERM"); } catch {}
   for (let i = 0; i < 20; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); if (!isDaemonRunning()) break; }
-  if (isDaemonRunning()) { try { process.kill(pid, "SIGKILL"); } catch {} }
+  if (isDaemonRunning()) {
+    try { process.kill(pid, "SIGKILL"); } catch {}
+    for (let i = 0; i < 8; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); if (!isDaemonRunning()) break; }
+  }
+  if (isDaemonRunning()) {
+    console.log(C.r + "RedRelay daemon (PID: " + pid + ") did not stop; PID file kept." + C.n);
+    process.exitCode = 1;
+    return;
+  }
   try { fs.unlinkSync(PID_FILE); } catch {}
   console.log(C.g + "RedRelay stopped cleanly." + C.n);
 }
@@ -46,6 +54,23 @@ async function unlinkDevice() {
 
 async function handleBackupCli(args) {
   const sub = args[0] || "create";
+  // Validate BEFORE touching config/Redis: an unknown subcommand used to
+  // fall through and silently create a backup.
+  if (!["create", "list", "verify", "restore"].includes(sub)) {
+    console.log(C.r + "Usage: redrelay backup [create|list|verify <backupId>|restore <backupId>]" + C.n);
+    process.exitCode = 1;
+    return;
+  }
+  if ((sub === "verify" || sub === "restore") && !args[1]) {
+    console.log(C.r + "Usage: redrelay backup " + sub + " <backupId>" + C.n);
+    process.exitCode = 1;
+    return;
+  }
+  if ((sub === "create" || sub === "list") && args[1] !== undefined) {
+    console.log(C.r + "Usage: redrelay backup " + sub + " (no extra arguments)" + C.n);
+    process.exitCode = 1;
+    return;
+  }
   const rm = new RedisManager(loadConfig());
   try {
     if (sub === "list") {
@@ -60,7 +85,6 @@ async function handleBackupCli(args) {
       console.log(C.g + "Backup verified OK: " + res.id + " (" + fmtBytes(res.rawSizeBytes) + ", sha256=" + res.sha256.slice(0, 12) + "...)" + C.n); return;
     }
     if (sub === "restore") {
-      if (!args[1]) { console.log(C.r + "Usage: redrelay backup restore <backupId>" + C.n); process.exit(1); }
       await rm.attachToRunningServer();
       const res = await rm.backupMgr.restoreBackup(args[1]);
       console.log(C.g + "Backup restored cleanly: " + res.backupId + " (pre-restore copy: " + (res.preRestoreSnapshot || "none") + ")" + C.n); return;
@@ -210,10 +234,24 @@ function redactConfigForDisplay(cfg) {
 }
 
 function handleConfig(args) {
-  const cfg = loadConfig(), sub = args[0] || "show";
+  const sub = args[0] || "show";
+  if (sub !== "show" && sub !== "set") {
+    console.log("Usage: redrelay config show | redrelay config set <key> <value>");
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "set" && (!args[1] || args[2] === undefined || args.length > 3)) {
+    console.log("Usage: redrelay config set <key> <value>");
+    process.exitCode = 1;
+    return;
+  }
+  const cfg = loadConfig();
   if (sub === "show") { console.log(JSON.stringify(redactConfigForDisplay(cfg), null, 2)); return; }
-  if (sub === "set" && args[1] && args[2] !== undefined) {
-    const key = args[1], validated = validateConfigPatch(key, args[2]);
+  if (sub === "set") {
+    let validated;
+    try { validated = validateConfigPatch(args[1], args[2]); }
+    catch (err) { console.log(C.r + err.message + C.n); process.exitCode = 1; return; }
+    const key = args[1];
     if (["gps", "deviceInfo", "battery", "network", "networkDetails"].includes(key)) {
       if (!cfg.telemetry) cfg.telemetry = { deviceInfo: true, battery: true, network: true, networkDetails: false, gps: false };
       cfg.telemetry[key] = validated;
@@ -222,7 +260,6 @@ function handleConfig(args) {
     console.log(C.g + "Updated " + key + " = " + validated + ". Run: redrelay restart" + C.n);
     return;
   }
-  console.log("Usage: redrelay config show | redrelay config set <key> <value>");
 }
 
 function printHelp() {
@@ -241,6 +278,7 @@ function printHelp() {
 async function runCli(argv) {
   const cmd = argv[0] || "help", rest = argv.slice(1);
   const hubIdx = rest.indexOf("--hub"), hubArg = hubIdx >= 0 ? rest[hubIdx + 1] : null;
+  if (hubIdx >= 0 && !hubArg) { console.log(C.r + "Usage: --hub <url>" + C.n); process.exitCode = 1; return; }
   switch (cmd) {
     case "setup": if (githubPlatform.isGithubEnv()) { console.log("GitHub Actions detected — run: npx redrelay start"); return; } if (renderPlatform.isRenderEnv()) return renderPlatform.prepareBuild(); return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear"), forceNonFdroid: rest.includes("--force") });
     case "start": { if (githubPlatform.isGithubEnv()) return githubPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); if (renderPlatform.isRenderEnv()) return renderPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
@@ -250,9 +288,24 @@ async function runCli(argv) {
     case "stats": return showStats();
     case "link": { const cfg = loadConfig(); if (hubArg) { cfg.hubUrl = validateConfigPatch("hubUrl", hubArg); cfg.wsUrl = null; saveConfig(cfg); } const r = await runBrowserPairing(cfg); if (r.status === "approved") { stopDaemon(); console.log(C.g + "Connected (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
     case "unlink": return unlinkDevice();
-    case "logs": return tailLogs(rest[0]);
+    case "logs": {
+      const which = rest[0] || "agent";
+      if (!["agent", "daemon", "audit", "redis"].includes(which)) {
+        console.log(C.r + "Usage: redrelay logs [agent|redis|audit]" + C.n);
+        process.exitCode = 1;
+        return;
+      }
+      return tailLogs(which);
+    }
     case "backup": return handleBackupCli(rest);
-    case "bench": { const rm = new RedisManager(loadConfig()); try { await rm.attachToRunningServer(); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops: Number(rest[0] || 150) }); console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); } finally { rm.closeClients(); } return; }
+    case "bench": {
+      const ops = rest[0] === undefined ? 150 : (/^\d+$/.test(rest[0]) ? Number(rest[0]) : NaN);
+      if (!Number.isInteger(ops) || ops < 1 || ops > 10000) {
+        console.log(C.r + "Usage: redrelay bench [ops 1-10000]" + C.n);
+        process.exitCode = 1;
+        return;
+      }
+      const rm = new RedisManager(loadConfig()); try { await rm.attachToRunningServer(); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops }); console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); } finally { rm.closeClients(); } return; }
     case "doctor": return runDoctor(rest);
     case "config": return handleConfig(rest);
     case "update": { const res = spawnSync("npm", ["install", "-g", "redrelay@latest"], { stdio: "inherit", env: { ...process.env, REDRELAY_SKIP_POSTINSTALL: "1" } }); if (res.status === 0 && isDaemonRunning()) { stopDaemon(); console.log(C.g + "Updated & restarted (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
@@ -260,6 +313,6 @@ async function runCli(argv) {
   }
 }
 
-module.exports = { runCli, redactConfigForDisplay };
+module.exports = { runCli, redactConfigForDisplay, handleBackupCli, handleConfig };
 
 

@@ -13,6 +13,19 @@
 
   const esc = (s) => (typeof window.esc === "function" ? window.esc(s) : String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"));
 
+  // Mirror of server sanitizeGithubRepoName (github-orchestrator.js v9.9).
+  function validateGithubRepoNameClient(raw) {
+    const value = String(raw == null ? "" : raw).trim();
+    if (!value) return { ok: false, value: "", error: "Repository name is required." };
+    if (value.length > 100) return { ok: false, value: "", error: "Repository name must be 100 characters or fewer." };
+    if (value === "." || value === "..") return { ok: false, value: "", error: "Repository name cannot be '.' or '..'." };
+    if (value.startsWith(".") || value.endsWith(".")) return { ok: false, value: "", error: "Repository name cannot start or end with a dot." };
+    if (value.includes("..")) return { ok: false, value: "", error: "Repository name cannot contain consecutive dots." };
+    if (/\.git$/i.test(value)) return { ok: false, value: "", error: "Repository name cannot end with '.git'." };
+    if (!/^[a-zA-Z0-9._-]+$/.test(value)) return { ok: false, value: "", error: "Repository name may only contain letters, numbers, dots, hyphens and underscores." };
+    return { ok: true, value, error: "" };
+  }
+
   function fmtDur(sec) {
     const s = Math.max(0, Math.round(Number(sec || 0)));
     if (s < 60) return s + "s";
@@ -86,16 +99,18 @@
             '<button type="button" class="btn btn-amber btn-sm" id="rrGhPauseBtn">⏸ Pause Auto</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrGhReconcileBtn">⟲ Reconcile API</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrGhForceAttachBtn" title="Clear stale runner pointer & attach any live GitHub runner">⚡ Reattach Runner</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhSyncYamlBtn">⇅ Sync YAML v4</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrGhSyncYamlBtn">⇅ Sync YAML v5</button>' +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrGhRefreshAllBtn" title="Refresh All" aria-label="Refresh GitHub Panel">↻</button>' +
           "</div>" +
         "</div>" +
       "</div>" +
 
       '<div id="rrGhPermBanner" class="rr-gh-perm-banner hidden"></div>' +
+      '<div id="rrGhPolicyWarnBanner" class="v5-gh-warn mb-10"><strong>Backup &amp; Maintenance Policy:</strong> Use GitHub-hosted runners (<code>ubuntu-latest</code>) only for <strong>temporary emergency failover</strong> or <strong>short scheduled maintenance windows</strong>. Continuous 24/7 chaining can trigger GitHub ToS restrictions or account bans. For 24/7 permanent backup, use Render, a VPS, a second phone, or a <code>self-hosted</code> runner.</div>' +
 
       '<div class="rr-gh-subtabs" role="tablist" aria-label="GitHub Panel Sections">' +
         '<button type="button" class="rr-gh-subtab active" data-gh-sub="deck">Command Deck</button>' +
+        '<button type="button" class="rr-gh-subtab" data-gh-sub="schedule">Schedule &amp; Caps <span class="rr-gh-cnt" id="rrGhCntSched">0</span></button>' +
         '<button type="button" class="rr-gh-subtab" data-gh-sub="history">Run History <span class="rr-gh-cnt" id="rrGhCntRuns">0</span></button>' +
         '<button type="button" class="rr-gh-subtab" data-gh-sub="data">Live Data Browser</button>' +
         '<button type="button" class="rr-gh-subtab" data-gh-sub="bridge">Bridge &amp; DLQ <span class="rr-gh-cnt" id="rrGhCntDlq">0</span></button>' +
@@ -190,6 +205,32 @@
         "</div>" +
       "</div>" +
 
+      '<div data-gh-pane="schedule" id="rrGhSchedPane" class="hidden">' +
+        '<div class="rr-gh-kpi-grid mb-14">' +
+          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Operating Mode</div><div class="rr-gh-kpi-val" id="rrGhSchModeVal">BACKUP-ONLY</div><div class="rr-gh-kpi-sub">Safe ToS guard</div></div>' +
+          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Runs Today (24h)</div><div class="rr-gh-kpi-val mono" id="rrGhSchQuotaVal">0 / 3</div><div class="rr-gh-kpi-sub">Daily safety cap</div></div>' +
+          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Max Backup Window</div><div class="rr-gh-kpi-val mono" id="rrGhSchMaxWinVal">60 min</div><div class="rr-gh-kpi-sub">Auto-stop on return</div></div>' +
+          '<div class="rr-gh-kpi"><div class="rr-gh-kpi-lbl">Runner Target</div><div class="rr-gh-kpi-val mono" id="rrGhSchTargetVal">ubuntu-latest</div><div class="rr-gh-kpi-sub">Hosted or self-hosted</div></div>' +
+        "</div>" +
+        '<div class="grid grid-2 mb-14">' +
+          '<div class="card">' +
+            '<div class="card-title"><span>Schedule Temporary Backup / Maintenance Window</span><span class="badge b-cyan">PLANNED STANDBY</span></div>' +
+            '<div class="muted text-xs mb-10">Schedule a short GitHub standby window before restarting/updating your Termux phone or primary server. It auto-stops once primary returns.</div>' +
+            '<div class="field"><label>Window Label</label><input id="rrGhSchLabelIn" placeholder="e.g. Phone update maintenance" maxlength="80" /></div>' +
+            '<div class="grid grid-2" style="gap:10px;">' +
+              '<div class="field"><label>Start Date &amp; Time</label><input id="rrGhSchStartIn" type="datetime-local" /></div>' +
+              '<div class="field"><label>Duration (mins)</label><select id="rrGhSchDurSel"><option value="15">15 min</option><option value="30">30 min</option><option value="45" selected>45 min</option><option value="60">60 min</option><option value="90">90 min</option><option value="120">120 min</option></select></div>' +
+            "</div>" +
+            '<div class="field"><label>Optional Node to Protect (Failover Target)</label><select id="rrGhSchNodeSel"><option value="">Canonical GitHub Standby Only</option></select></div>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrGhAddSchedBtn">+ Schedule Backup Window</button>' +
+          "</div>" +
+          '<div class="card">' +
+            '<div class="card-title"><span>Upcoming &amp; Recent Maintenance Windows</span><span class="badge b-purple" id="rrGhSchListBadge">0</span></div>' +
+            '<div id="rrGhSchListMount" class="muted text-xs">No maintenance windows scheduled yet.</div>' +
+          "</div>" +
+        "</div>" +
+      "</div>" +
+
       '<div data-gh-pane="settings" class="hidden">' +
         '<div class="v5-gh-warn"><strong>Safety Note:</strong> Always connect a <strong>dedicated secondary GitHub account</strong> (never your primary work/personal account). Automated runners on free GitHub accounts can trigger platform restrictions if run continuously 24x7.</div>' +
         '<div class="grid grid-2 mb-14">' +
@@ -222,13 +263,20 @@
               '<div class="field"><label>Max Runtime (mins)</label><input id="rrGhMaxRtIn" type="number" min="30" max="340" value="240" /></div>' +
             "</div>" +
             '<div class="field"><label>Rotation Lead Time (seconds before exit)</label><input id="rrGhLeadSecIn" type="number" min="60" max="900" value="180" /></div>' +
+            '<div class="grid grid-3" style="gap:8px;">' +
+              '<div class="field"><label>Daily Run Cap</label><input id="rrGhDailyLimIn" type="number" min="1" max="12" value="3" /></div>' +
+              '<div class="field"><label>Max Backup Min</label><input id="rrGhMaxWinIn" type="number" min="15" max="180" value="60" /></div>' +
+              '<div class="field"><label>Runner Target</label><select id="rrGhTargetSel"><option value="ubuntu-latest">GitHub Hosted</option><option value="self-hosted">Self-Hosted (0 Min)</option></select></div>' +
+            "</div>" +
           "</div>" +
         "</div>" +
         '<div class="grid grid-2">' +
           '<div class="card">' +
             '<div class="card-title"><span>Automation &amp; Failover Policy Toggles</span><span class="badge b-green">LIVE POLICY</span></div>' +
             '<div class="rr-toggle-list">' +
-              switchToggleHtml("rrGhTogAutoRot", "Auto Blue-Green Rotation", "Launch replacement slot ahead of planned exit with random jitter.", true, "ROTATE", "b-cyan") +
+              switchToggleHtml("rrGhTogBackupOnly", "Backup-Only Safe Mode (Recommended)", "Prevents continuous 24/7 chaining & caps each hosted backup run to protect your GitHub account.", true, "SAFE", "b-green") +
+              switchToggleHtml("rrGhTogAutoStop", "Auto-Stop Runner on Primary Return", "Automatically cancels temporary GitHub backup run after primary node completes failback.", true, "AUTO-STOP", "b-cyan") +
+              switchToggleHtml("rrGhTogAutoRot", "Auto Blue-Green Rotation (24/7 — High Ban Risk)", "Only runs when Backup-Only Mode is OFF or Runner Target is Self-Hosted.", false, "ROTATE", "b-amber") +
               switchToggleHtml("rrGhTogBridge", "Zero-Error Durable MongoDB Bridge", "Journal live writes to MongoDB during runner changeover gaps.", false, "ZERO-LOSS", "b-green") +
               switchToggleHtml("rrGhTogBackup", "Emergency Failover Backup", "Auto-boot GitHub runner if Phone & Render standbys go offline.", false, "HA", "b-purple") +
               switchToggleHtml("rrGhTogPaused", "Pause All Automation", "Temporarily halt auto-rotation and emergency runner dispatches.", false, "PAUSE", "b-amber") +
@@ -317,6 +365,99 @@
     });
     if (activeSubTab === "bridge") loadBridgeOps();
     if (activeSubTab === "repo") loadYamlPreview();
+    if (activeSubTab === "schedule") renderSchedulesPane();
+  }
+
+  function renderSchedulesPane() {
+    const gh = (statusCache && statusCache.github) || {};
+    const list = Array.isArray(gh.scheduledWindows) ? gh.scheduledWindows : [];
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setT("rrGhCntSched", String(list.filter((x) => x.status === "scheduled" && x.enabled).length));
+    setT("rrGhSchListBadge", String(list.length));
+    setT("rrGhSchModeVal", gh.backupOnlyMode !== false ? "BACKUP-ONLY" : "CONTINUOUS");
+    setT("rrGhSchQuotaVal", Number(gh.dailyRunsUsed || 0) + " / " + Number(gh.dailyRunLimit || 3));
+    setT("rrGhSchMaxWinVal", Number(gh.maxBackupWindowMin || 60) + " min");
+    setT("rrGhSchTargetVal", gh.runnerTarget || "ubuntu-latest");
+
+    const nSel = document.getElementById("rrGhSchNodeSel");
+    if (nSel && window.state && Array.isArray(window.state.nodes)) {
+      const prev = nSel.value;
+      const opts = ['<option value="">Canonical GitHub Standby Only</option>'];
+      window.state.nodes.filter((n) => n.runtimeType !== "github").forEach((n) => {
+        opts.push('<option value="' + esc(n.nodeId) + '">' + esc(n.nodeName) + " (" + esc(n.runtimeType || "edge") + ")</option>");
+      });
+      nSel.innerHTML = opts.join("");
+      if (prev) nSel.value = prev;
+    }
+
+    const mount = document.getElementById("rrGhSchListMount");
+    if (mount) {
+      if (!list.length) {
+        mount.innerHTML = '<div class="muted text-xs">No maintenance windows scheduled yet.</div>';
+      } else {
+        mount.innerHTML = list.map((w) =>
+          '<div class="card mb-8" style="padding:10px 12px;">' +
+            '<div class="flex justify-between items-center gap-6 wrap">' +
+              '<strong>' + esc(w.label) + '</strong>' +
+              '<span class="badge ' + (w.status === "completed" ? "b-green" : w.status === "failed" ? "b-red" : "b-cyan") + '">' + esc(String(w.status || "scheduled").toUpperCase()) + '</span>' +
+            '</div>' +
+            '<div class="mono muted text-xs mt-4">' + esc(new Date(w.startAt).toLocaleString()) + ' · ' + Number(w.durationMin || 45) + ' min' + (w.enabled ? "" : " · PAUSED") + (w.lastError ? (" · " + esc(w.lastError)) : "") + '</div>' +
+            '<div class="flex gap-6 mt-6">' +
+              (w.status === "scheduled" ? ('<button type="button" class="btn btn-ghost btn-xs" data-gh-sched-tog="' + esc(w.id) + '">' + (w.enabled ? "Pause" : "Resume") + '</button>') : "") +
+              '<button type="button" class="btn btn-danger btn-xs" data-gh-sched-del="' + esc(w.id) + '">Delete</button>' +
+            '</div>' +
+          '</div>'
+        ).join("");
+      }
+    }
+
+    const pane = document.getElementById("rrGhSchedPane");
+    if (pane && !pane.dataset.schedBound) {
+      pane.dataset.schedBound = "1";
+      pane.addEventListener("click", async (e) => {
+        if (e.target && e.target.id === "rrGhAddSchedBtn") {
+          const startVal = (document.getElementById("rrGhSchStartIn").value || "").trim();
+          if (!startVal) return window.toast("Pick a start date and time first", { type: "warning" });
+          const btn = document.getElementById("rrGhAddSchedBtn");
+          btn.disabled = true;
+          try {
+            await window.api("/api/github/schedules", {
+              method: "POST",
+              body: {
+                label: (document.getElementById("rrGhSchLabelIn").value || "").trim(),
+                startAt: new Date(startVal).toISOString(),
+                durationMin: Number(document.getElementById("rrGhSchDurSel").value || 45),
+                targetNodeId: document.getElementById("rrGhSchNodeSel").value || ""
+              }
+            });
+            document.getElementById("rrGhSchLabelIn").value = "";
+            window.toast("Maintenance backup window scheduled!", { type: "success" });
+            await refreshAllGithubData();
+            renderSchedulesPane();
+          } catch (err) { window.toast(err.message, { type: "error" }); }
+          finally { btn.disabled = false; }
+          return;
+        }
+        const tog = e.target.closest("[data-gh-sched-tog]");
+        if (tog) {
+          try {
+            await window.api("/api/github/schedules/" + encodeURIComponent(tog.getAttribute("data-gh-sched-tog")) + "/toggle", { method: "POST" });
+            await refreshAllGithubData();
+            renderSchedulesPane();
+          } catch (err) { window.toast(err.message, { type: "error" }); }
+          return;
+        }
+        const del = e.target.closest("[data-gh-sched-del]");
+        if (del) {
+          try {
+            await window.api("/api/github/schedules/" + encodeURIComponent(del.getAttribute("data-gh-sched-del")), { method: "DELETE" });
+            window.toast("Scheduled window removed", { type: "info" });
+            await refreshAllGithubData();
+            renderSchedulesPane();
+          } catch (err) { window.toast(err.message, { type: "error" }); }
+        }
+      });
+    }
   }
 
   function renderSlotsMatrix() {
@@ -444,7 +585,12 @@
     }
     const rateBadge = document.getElementById("rrGhHeroRateBadge");
     if (rateBadge) {
-      rateBadge.textContent = gh.rateLimitBackoffUntil ? "RATE LIMITED" : ("YAML v" + (gh.workflowTemplateVersion || 0) + " / v" + ((statusCache && statusCache.latestTemplateVersion) || 4));
+      rateBadge.textContent = gh.rateLimitBackoffUntil ? "RATE LIMITED" : ("YAML v" + (gh.workflowTemplateVersion || 0) + " / v" + ((statusCache && statusCache.latestTemplateVersion) || 5));
+    }
+
+    const syncBtn = document.getElementById("rrGhSyncYamlBtn");
+    if (syncBtn && !syncBtn.dataset.drift) {
+      syncBtn.textContent = "Sync YAML v" + ((statusCache && statusCache.latestTemplateVersion) || 5);
     }
 
     const navBadge = document.getElementById("navGhActiveBadge");
@@ -526,12 +672,18 @@
     setVal("rrGhMinRtIn", gh.minRuntimeMin || 45);
     setVal("rrGhMaxRtIn", gh.maxRuntimeMin || 240);
     setVal("rrGhLeadSecIn", gh.rotationLeadSec || 180);
+    setVal("rrGhDailyLimIn", gh.dailyRunLimit || 3);
+    setVal("rrGhMaxWinIn", gh.maxBackupWindowMin || 60);
+    setVal("rrGhTargetSel", gh.runnerTarget || "ubuntu-latest");
+    setChk("rrGhTogBackupOnly", gh.backupOnlyMode !== false);
+    setChk("rrGhTogAutoStop", gh.autoStopOnPrimaryReturn !== false);
     setChk("rrGhTogAutoRot", gh.autoRotate !== false);
     setChk("rrGhTogBridge", Boolean(gh.bridgeEnabled));
     setChk("rrGhTogBackup", Boolean(gh.useAsBackup));
     setChk("rrGhTogPaused", Boolean(gh.paused));
     setChk("rrGhTogAlertFail", gh.alertOnFailure !== false);
     setChk("rrGhTogAutoClean", Boolean(gh.autoCleanupFailedRuns));
+    renderSchedulesPane();
 
     const bBadge = document.getElementById("rrGhBridgeSavedBadge");
     if (bBadge) {
@@ -628,6 +780,25 @@
         box.innerHTML = (r.checks || []).map((c) =>
           '<div class="rr-gh-check-row"><span>' + (c.ok ? "✅ " : "⚠️ ") + esc(c.label) + '</span><strong class="mono" style="color:' + (c.ok ? "var(--green)" : "var(--amber)") + ';">' + esc(c.detail) + "</strong></div>"
         ).join("");
+        if (r.workflowDrifted) {
+          const reasons = Array.isArray(r.driftReasons) ? r.driftReasons : [];
+          box.innerHTML += '<div class="alert alert-err mt-8"><strong>Workflow drift detected</strong>' +
+            (reasons.length ? (": " + esc(reasons.join(", "))) : "") +
+            '. Click Sync YAML v' + esc(String(r.latestTemplateVersion || 5)) + ' to repair.</div>';
+          const driftSyncBtn = document.getElementById("rrGhSyncYamlBtn");
+          if (driftSyncBtn) {
+            driftSyncBtn.dataset.drift = "1";
+            driftSyncBtn.classList.add("btn-amber");
+            driftSyncBtn.textContent = "Sync YAML v" + (r.latestTemplateVersion || 5) + " (drift)";
+          }
+        } else {
+          const okSyncBtn = document.getElementById("rrGhSyncYamlBtn");
+          if (okSyncBtn) {
+            delete okSyncBtn.dataset.drift;
+            okSyncBtn.classList.remove("btn-amber");
+            okSyncBtn.textContent = "Sync YAML v" + (r.latestTemplateVersion || 5);
+          }
+        }
         if (r.rateLimit) {
           const pct = Math.round((r.rateLimit.remaining / Math.max(1, r.rateLimit.limit)) * 100);
           box.innerHTML += '<div class="mt-8"><div class="flex justify-between text-xs muted mono"><span>Core API Quota</span><span>' + r.rateLimit.remaining + " / " + r.rateLimit.limit + '</span></div><div class="bar-bg" style="margin-top:5px;"><div class="bar-fill" style="width:' + pct + '%"></div></div></div>';
@@ -932,17 +1103,28 @@
     });
     on("rrGhSaveAllBtn", "click", async () => {
       const btn = document.getElementById("rrGhSaveAllBtn");
+      const repoCheck = validateGithubRepoNameClient(document.getElementById("rrGhRepoIn").value);
+      if (!repoCheck.ok) {
+        window.toast(repoCheck.error, { type: "error" });
+        document.getElementById("rrGhRepoIn").focus();
+        return;
+      }
       btn.disabled = true; btn.textContent = "Saving...";
       try {
         await window.api("/api/github/settings", {
           method: "POST",
           body: {
-            repoName: document.getElementById("rrGhRepoIn").value.trim(),
+            repoName: repoCheck.value,
             preferredProfile: document.getElementById("rrGhProfileSel").value,
             runnerMemoryOverride: document.getElementById("rrGhMemSel").value,
             minRuntimeMin: Number(document.getElementById("rrGhMinRtIn").value || 45),
             maxRuntimeMin: Number(document.getElementById("rrGhMaxRtIn").value || 240),
             rotationLeadSec: Number(document.getElementById("rrGhLeadSecIn").value || 180),
+            backupOnlyMode: Boolean(document.getElementById("rrGhTogBackupOnly") && document.getElementById("rrGhTogBackupOnly").checked),
+            autoStopOnPrimaryReturn: Boolean(document.getElementById("rrGhTogAutoStop") && document.getElementById("rrGhTogAutoStop").checked),
+            dailyRunLimit: Number((document.getElementById("rrGhDailyLimIn") && document.getElementById("rrGhDailyLimIn").value) || 3),
+            maxBackupWindowMin: Number((document.getElementById("rrGhMaxWinIn") && document.getElementById("rrGhMaxWinIn").value) || 60),
+            runnerTarget: (document.getElementById("rrGhTargetSel") && document.getElementById("rrGhTargetSel").value) || "ubuntu-latest",
             autoRotate: Boolean(document.getElementById("rrGhTogAutoRot").checked),
             bridgeEnabled: Boolean(document.getElementById("rrGhTogBridge").checked),
             useAsBackup: Boolean(document.getElementById("rrGhTogBackup").checked),

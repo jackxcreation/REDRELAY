@@ -6,7 +6,7 @@ const {
 } = require("./models");
 const crypto = require("crypto");
 const {
-  encryptSecret, decryptSecret, maskSecretHint, sha256, safeEqual,
+  encryptSecret, decryptSecret, maskSecretHint, sha256, safeEqual, hmacTokenHash,
   assertSafeWebhookUrl, signWebhookPayload
 } = require("./utils/crypto");
 const { recordAuditLog } = require("./db-logger");
@@ -58,6 +58,10 @@ function sanitizeSafeUrl(raw) {
   try {
     const u = new URL(s);
     if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    // v10.8 (round 010): never store/show a profile URL carrying
+    // embedded credentials (https://user:pass@host) -- it would leak
+    // the password into the profile, exports and logs.
+    if (u.username || u.password) return "";
     return u.toString();
   } catch {
     return "";
@@ -437,7 +441,7 @@ function attachProfileRoutes(app, deps) {
 
       const clean = sanitizeTelegramInput(b);
       const prevTg = curInteg.telegram || {};
-      const tokenEnc = clean.botToken ? encryptSecret(clean.botToken) : prevTg.botTokenEnc;
+      const tokenEnc = clean.botToken ? encryptSecret(clean.botToken, "telegram-bot-token") : prevTg.botTokenEnc;
       const tokenHint = clean.botToken ? maskSecretHint(clean.botToken) : (prevTg.tokenHint || "");
       const chatId = clean.chatId || prevTg.chatId || "";
       if (!tokenEnc || !chatId) {
@@ -571,7 +575,7 @@ function attachProfileRoutes(app, deps) {
 
       if (rawUrl) {
         await assertSafeWebhookUrl(rawUrl);
-        urlEnc = encryptSecret(rawUrl);
+        urlEnc = encryptSecret(rawUrl, "webhook-url");
         const u = new URL(rawUrl);
         urlHint = u.protocol + "//" + u.host + "/•••" + rawUrl.slice(-6);
         provider = /discord\.com|discordapp\.com/i.test(u.host) ? "discord" : /hooks\.slack\.com/i.test(u.host) ? "slack" : "custom";
@@ -605,7 +609,7 @@ function attachProfileRoutes(app, deps) {
       const userDoc = await User.findById(req.user._id);
       const wh = userDoc && userDoc.integrations && userDoc.integrations.webhook;
       if (!wh || !wh.connected || !wh.urlEnc) return res.status(400).json({ ok: false, error: "Configure a webhook URL first" });
-      const rawUrl = decryptSecret(wh.urlEnc);
+      const rawUrl = decryptSecret(wh.urlEnc, "webhook-url");
       if (!rawUrl) return res.status(400).json({ ok: false, error: "Could not decrypt webhook URL" });
       await assertSafeWebhookUrl(rawUrl);
 
@@ -666,7 +670,7 @@ function attachProfileRoutes(app, deps) {
 
       const otpCode = String(crypto.randomInt(100000, 1000000));
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      const codeHash = sha256("rr_email_otp:" + String(userDoc._id) + ":" + rawEmail + ":" + otpCode);
+      const codeHash = hmacTokenHash("rr_email_otp:" + String(userDoc._id) + ":" + rawEmail + ":" + otpCode);
 
       userDoc.emailVerification = {
         pendingEmail: rawEmail,
@@ -730,13 +734,18 @@ function attachProfileRoutes(app, deps) {
         return res.status(429).json({ ok: false, error: "Too many incorrect attempts. Request a new verification code." });
       }
 
-      const expectedHash = sha256("rr_email_otp:" + String(userDoc._id) + ":" + ver.pendingEmail + ":" + code);
-      if (!safeEqual(expectedHash, String(ver.codeHash))) {
-        ver.attempts = Number(ver.attempts || 0) + 1;
-        userDoc.emailVerification = ver;
-        userDoc.markModified("emailVerification");
-        await userDoc.save();
-        return res.status(400).json({ ok: false, error: "Invalid verification code (" + (5 - ver.attempts) + " attempt(s) left)" });
+      // Atomic attempt claim (parallel guesses cannot all pass <5) and
+      // HMAC code hash with legacy sha256 accepted until consumed.
+      const claimed = await User.findOneAndUpdate(
+        { _id: userDoc._id, "emailVerification.codeHash": ver.codeHash, "emailVerification.attempts": { $lt: 5 } },
+        { $inc: { "emailVerification.attempts": 1 } }, { new: true }
+      ).lean();
+      if (!claimed) return res.status(429).json({ ok: false, error: "Too many incorrect attempts. Request a new verification code." });
+      const attemptsNow = Number(claimed.emailVerification && claimed.emailVerification.attempts || 5);
+      const expectedHmac = hmacTokenHash("rr_email_otp:" + String(userDoc._id) + ":" + ver.pendingEmail + ":" + code);
+      const expectedLegacy = sha256("rr_email_otp:" + String(userDoc._id) + ":" + ver.pendingEmail + ":" + code);
+      if (!safeEqual(expectedHmac, String(ver.codeHash)) && !safeEqual(expectedLegacy, String(ver.codeHash))) {
+        return res.status(400).json({ ok: false, error: "Invalid verification code (" + Math.max(0, 5 - attemptsNow) + " attempt(s) left)" });
       }
 
       if (ver.pendingEmail !== userDoc.email) {
@@ -941,6 +950,7 @@ module.exports = {
   AVATAR_THEMES,
   UPCOMING_CONNECTORS,
   parseUserAgentSummary,
+  sanitizeSafeUrl,
   sanitizeProfileMeta,
   sanitizeProfilePrefs,
   sanitizeTelegramInput,

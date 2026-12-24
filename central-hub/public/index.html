@@ -6,22 +6,9 @@
 <title>REDRELAY — Central Hub Console</title>
 <link rel="stylesheet" href="/redrelay-v5.css" />
 <link rel="stylesheet" href="/redrelay-glass.css" />
-<link rel="stylesheet" href="/redrelay-github.css" />
-<link rel="stylesheet" href="/redrelay-render.css" />
-<link rel="stylesheet" href="/redrelay-logs.css" />
-<link rel="stylesheet" href="/redrelay-reliability.css" />
-<link rel="stylesheet" href="/redrelay-cli.css" />
-<link rel="stylesheet" href="/redrelay-browser.css" />
-<link rel="stylesheet" href="/redrelay-tokens.css" />
-<link rel="stylesheet" href="/redrelay-db-apps.css" />
-<link rel="stylesheet" href="/redrelay-fleet.css" />
-<link rel="stylesheet" href="/redrelay-perf.css" />
 <link rel="stylesheet" href="/redrelay-overview.css" />
-<link rel="stylesheet" href="/redrelay-profile.css" />
 <link rel="stylesheet" href="/redrelay-polish.css" />
 <link rel="stylesheet" href="/redrelay-v55-fx.css" />
-<link rel="stylesheet" href="/redrelay-sponsor.css" />
-<link rel="stylesheet" href="/redrelay-support.css" />
 <!-- RR_FAVICON_START -->
 <meta name="robots" content="noindex, nofollow" />
 <meta name="theme-color" content="#ff405e" />
@@ -613,6 +600,7 @@
 
     <!-- ==================== TAB 3: DATABASES (0-31) & jrt_ TOKENS ==================== -->
     <section id="tab-dbs" class="hidden">
+      <div id="rrDbRegistryMount"></div>
       <div class="flex justify-between items-center wrap gap-8 mb-14">
         <div class="chips" id="dbFilterChips">
           <button type="button" class="chip active" data-dbfilter="configured">Active / Configured</button>
@@ -1191,31 +1179,58 @@ await redis.set("hello", "world", "EX", 3600);</div>
 
 <div id="toastStack" class="toast-stack" role="status" aria-live="polite" aria-atomic="true"></div>
 
+  <!-- Lazy asset manifest: heavy per-tab CSS/JS, fetched on first tab/modal open
+       by redrelay-loader.js (window.ensureRedRelayTabAssets). Zero bytes at boot. -->
+  <div id="rrLazyManifest" hidden aria-hidden="true">
+    <span data-rr-tab="github" data-lazy-href="/redrelay-github.css"></span>
+    <span data-rr-tab="github" data-lazy-src="/redrelay-github.js"></span>
+    <span data-rr-tab="render" data-lazy-href="/redrelay-render.css"></span>
+    <span data-rr-tab="render" data-lazy-src="/redrelay-render.js"></span>
+    <span data-rr-tab="logs" data-lazy-href="/redrelay-logs.css"></span>
+    <span data-rr-tab="logs" data-lazy-src="/redrelay-logs.js"></span>
+    <span data-rr-tab="alerts" data-lazy-href="/redrelay-reliability.css"></span>
+    <span data-rr-tab="alerts" data-lazy-src="/redrelay-reliability.js"></span>
+    <span data-rr-tab="backups" data-lazy-href="/redrelay-reliability.css"></span>
+    <span data-rr-tab="backups" data-lazy-src="/redrelay-reliability.js"></span>
+    <span data-rr-tab="cli" data-lazy-href="/redrelay-cli.css"></span>
+    <span data-rr-tab="cli" data-lazy-src="/redrelay-cli.js"></span>
+    <span data-rr-tab="browser" data-lazy-href="/redrelay-browser.css"></span>
+    <span data-rr-tab="browser" data-lazy-src="/redrelay-browser.js"></span>
+    <span data-rr-tab="dbs" data-lazy-href="/redrelay-tokens.css"></span>
+    <span data-rr-tab="dbs" data-lazy-href="/redrelay-db-apps.css"></span>
+    <span data-rr-tab="dbs" data-lazy-src="/redrelay-tokens.js"></span>
+    <span data-rr-tab="dbs" data-lazy-src="/redrelay-db-apps.js"></span>
+    <span data-rr-tab="dbs" data-lazy-src="/redrelay-recipes.js"></span>
+    <span data-rr-tab="dbs" data-lazy-href="/redrelay-db-registry.css"></span>
+    <span data-rr-tab="dbs" data-lazy-src="/redrelay-db-registry.js"></span>
+    <span data-rr-tab="apps" data-lazy-href="/redrelay-tokens.css"></span>
+    <span data-rr-tab="apps" data-lazy-href="/redrelay-db-apps.css"></span>
+    <span data-rr-tab="apps" data-lazy-src="/redrelay-tokens.js"></span>
+    <span data-rr-tab="apps" data-lazy-src="/redrelay-db-apps.js"></span>
+    <span data-rr-tab="devices" data-lazy-href="/redrelay-fleet.css"></span>
+    <span data-rr-tab="devices" data-lazy-src="/redrelay-fleet.js"></span>
+    <span data-rr-tab="perf" data-lazy-href="/redrelay-perf.css"></span>
+    <span data-rr-tab="perf" data-lazy-src="/redrelay-perf.js"></span>
+    <span data-rr-tab="settings" data-lazy-src="/redrelay-settings.js"></span>
+    <span data-rr-tab="guide" data-lazy-src="/redrelay-guide.js"></span>
+    <span data-rr-tab="guide" data-lazy-src="/redrelay-recipes.js"></span>
+    <span data-rr-tab="profile" data-lazy-href="/redrelay-profile.css"></span>
+    <span data-rr-tab="profile" data-lazy-src="/redrelay-profile.js"></span>
+    <span data-rr-tab="support" data-lazy-href="/redrelay-support.css"></span>
+    <span data-rr-tab="support" data-lazy-src="/redrelay-support.js"></span>
+    <span data-rr-tab="sponsor" data-lazy-href="/redrelay-sponsor.css"></span>
+    <span data-rr-tab="sponsor" data-lazy-src="/redrelay-qr.js"></span>
+    <span data-rr-tab="sponsor" data-lazy-src="/redrelay-sponsor.js"></span>
+  </div>
   <script src="/redrelay-core.js" defer></script>
+  <script src="/redrelay-loader.js" defer></script>
   <script src="/redrelay-v5.js" defer></script>
-  <script src="/redrelay-guide.js" defer></script>
   <script src="/redrelay-glass.js" defer></script>
-  <script src="/redrelay-settings.js" defer></script>
   <script src="/redrelay-byo-mongo.js" defer></script>
-  <script src="/redrelay-github.js" defer></script>
-  <script src="/redrelay-render.js" defer></script>
-  <script src="/redrelay-logs.js" defer></script>
-  <script src="/redrelay-reliability.js" defer></script>
-  <script src="/redrelay-cli.js" defer></script>
-  <script src="/redrelay-browser.js" defer></script>
-  <script src="/redrelay-tokens.js" defer></script>
-  <script src="/redrelay-db-apps.js" defer></script>
-  <script src="/redrelay-fleet.js" defer></script>
-  <script src="/redrelay-perf.js" defer></script>
   <script src="/redrelay-overview.js" defer></script>
-  <script src="/redrelay-profile.js" defer></script>
   <script src="/redrelay-polish.js" defer></script>
   <script src="/redrelay-v55-fx.js" defer></script>
   <script src="/redrelay-switch.js" defer></script>
-  <script src="/redrelay-qr.js" defer></script>
-  <script src="/redrelay-sponsor.js" defer></script>
-  <script src="/redrelay-support.js" defer></script>
-  <script src="/redrelay-recipes.js" defer></script>
   <script src="/redrelay-account-self.js" defer></script>
   <script src="/redrelay-console-ext.js" defer></script>
 </body>

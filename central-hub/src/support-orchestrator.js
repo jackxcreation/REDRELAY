@@ -23,9 +23,86 @@ const ALLOWED_MIMES = new Map([
   ["application/json", "log"]
 ]);
 
+// v10.5 (round 007): attachment serving defense-in-depth. The DB row is
+// never trusted at serve time: MIME must be on the allow-list or the
+// file is forced to a download, and the filename is stripped of every
+// header-breaking character before it reaches Content-Disposition.
+function sanitizeAttachmentFilename(raw) {
+  const safe = String(raw || "file")
+    .replace(/[\u0000-\u001f\u007f"\\/;]/g, "_")
+    .trim()
+    .slice(0, 120);
+  return safe && !/^\.+$/.test(safe) ? safe : "file";
+}
+
+function resolveAttachmentServeHeaders(att) {
+  const mime = String((att && att.mimeType) || "").trim().toLowerCase().split(";")[0].trim();
+  const kind = ALLOWED_MIMES.has(mime) ? ALLOWED_MIMES.get(mime) : null;
+  const filename = sanitizeAttachmentFilename(att && att.filename);
+  if (!kind) return { contentType: "application/octet-stream", disposition: "attachment", filename };
+  return {
+    contentType: mime,
+    disposition: (kind === "image" || kind === "video") ? "inline" : "attachment",
+    filename
+  };
+}
+
+// v10.6 (round 008): upload-side magic-byte verification. The declared
+// mimeType is client-controlled, so parseAttachments must prove the bytes
+// match it -- HTML/script or an executable renamed to image/png is
+// rejected here instead of being stored and later served inline.
+// Pure + exported for unit tests. Returns { ok: true } or
+// { ok: false, error }.
+function verifyAttachmentBufferMatchesMime(mime, buf) {
+  const m = String(mime || "").trim().toLowerCase().split(";")[0].trim();
+  const b = Buffer.isBuffer(buf) ? buf
+    : (buf instanceof Uint8Array ? Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength) : null);
+  if (!b || !b.length) return { ok: false, error: "empty attachment buffer" };
+  const startsWithBytes = (bytes) =>
+    b.length >= bytes.length && bytes.every((v, i) => b[i] === v);
+  const asciiAt = (start, len) =>
+    b.length >= start + len ? b.toString("ascii", start, start + len) : "";
+  switch (m) {
+    case "image/png":
+      return startsWithBytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        ? { ok: true } : { ok: false, error: "missing PNG signature" };
+    case "image/jpeg":
+      return startsWithBytes([0xff, 0xd8, 0xff])
+        ? { ok: true } : { ok: false, error: "missing JPEG SOI marker" };
+    case "image/gif":
+      return (asciiAt(0, 6) === "GIF87a" || asciiAt(0, 6) === "GIF89a")
+        ? { ok: true } : { ok: false, error: "missing GIF header" };
+    case "image/webp":
+      return (asciiAt(0, 4) === "RIFF" && asciiAt(8, 4) === "WEBP")
+        ? { ok: true } : { ok: false, error: "missing RIFF/WEBP header" };
+    case "video/mp4":
+      // ISO BMFF: 4-byte box size, then the "ftyp" box type at offset 4.
+      return asciiAt(4, 4) === "ftyp"
+        ? { ok: true } : { ok: false, error: "missing MP4 ftyp box" };
+    case "video/webm":
+      return startsWithBytes([0x1a, 0x45, 0xdf, 0xa3])
+        ? { ok: true } : { ok: false, error: "missing WebM EBML header" };
+    case "text/plain":
+      // Binary blobs (incl. UTF-16 text) carry NUL bytes; plain logs don't.
+      return b.includes(0)
+        ? { ok: false, error: "NUL byte in text/plain attachment" } : { ok: true };
+    case "application/json": {
+      if (b.includes(0)) return { ok: false, error: "NUL byte in application/json attachment" };
+      try { JSON.parse(b.toString("utf8")); return { ok: true }; }
+      catch { return { ok: false, error: "application/json attachment is not valid JSON" }; }
+    }
+    default:
+      return { ok: false, error: "unsupported attachment mime: " + (m || "unknown") };
+  }
+}
+
 const MAX_ATTACHMENTS_PER_TICKET = 3;
 const MAX_SINGLE_ATT_BYTES = Math.round(2.5 * 1024 * 1024); // 2.5 MB max single clip/screenshot
 const MAX_TOTAL_ATT_BYTES = Math.round(3.5 * 1024 * 1024);  // 3.5 MB total per ticket (Atlas 512MB safe)
+// v10.7 (round 009): longest legitimate base64 for one attachment.
+// Anything longer is rejected before Buffer.from allocates a buffer
+// that would only fail the 2.5 MB size check afterwards.
+const MAX_SINGLE_ATT_BASE64_CHARS = Math.ceil(MAX_SINGLE_ATT_BYTES * 4 / 3) + 64;
 const TICKET_TTL_DAYS = Math.max(7, Math.min(365, Number(process.env.SUPPORT_TICKET_TTL_DAYS || 60)));
 
 let _warnedNoSupportAdminAllowlist = false;
@@ -69,10 +146,42 @@ function cleanExternalUrl(raw) {
   try {
     const u = new URL(s);
     if (u.protocol !== "https:" && u.protocol !== "http:") return "";
+    // v10.7 (round 009): never store/show a URL carrying embedded
+    // credentials (https://user:pass@host) -- it leaks the password
+    // into tickets, notifications and logs.
+    if (u.username || u.password) return "";
     return u.toString();
   } catch {
     return "";
   }
+}
+
+// v10.7 (round 009): strict base64 decoding for attachments.
+// Buffer.from(x, "base64") silently ignores invalid characters, so
+// "not!valid!base64" or bad padding used to decode to junk bytes
+// instead of a clean 400. Pure + exported for unit tests. Returns
+// { ok: true, buffer } or { ok: false, error, statusCode }.
+function decodeStrictBase64Attachment(rawInput) {
+  const invalid = { ok: false, error: "Invalid base64 attachment encoding", statusCode: 400 };
+  if (typeof rawInput !== "string") return invalid;
+  const rawB64 = rawInput.replace(/^data:[^,]*;base64,/i, "");
+  // Memory guard before any decode allocation: allow the base64 cap
+  // plus CRLF line-wrapping slack, reject everything bigger as 413.
+  const wrapSlack = Math.ceil(MAX_SINGLE_ATT_BASE64_CHARS / 76) * 2 + 64;
+  if (rawB64.length > MAX_SINGLE_ATT_BASE64_CHARS + wrapSlack) {
+    return { ok: false, error: "Attachment exceeds 2.5 MB limit", statusCode: 413 };
+  }
+  const cleaned = rawB64.replace(/\s+/g, "");
+  if (cleaned.length > MAX_SINGLE_ATT_BASE64_CHARS) {
+    return { ok: false, error: "Attachment exceeds 2.5 MB limit", statusCode: 413 };
+  }
+  if (!cleaned || cleaned.length % 4 !== 0) return invalid;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) return invalid;
+  const buf = Buffer.from(cleaned, "base64");
+  // Canonical round-trip: catches non-canonical padding/trailing bits
+  // that the alphabet check alone would let through.
+  if (!buf.length || buf.toString("base64") !== cleaned) return invalid;
+  return { ok: true, buffer: buf };
 }
 
 function parseAttachments(rawList) {
@@ -90,16 +199,30 @@ function parseAttachments(rawList) {
     if (!kind) {
       throw Object.assign(new Error("Unsupported attachment type: " + (mime || "unknown") + " (allowed: PNG, JPG, WEBP, GIF, MP4, WEBM, TXT, JSON)"), { statusCode: 400 });
     }
-    const rawB64 = String(item.dataBase64 || "").replace(/^data:[^;]+;base64,/i, "").trim();
-    if (!rawB64) continue;
-    const buf = Buffer.from(rawB64, "base64");
-    if (!buf.length) continue;
+    const rawInput = typeof item.dataBase64 === "string" ? item.dataBase64 : "";
+    // Preserve the old skip-empty behaviour; anything non-empty must
+    // now decode strictly (400) or fit the size cap (413).
+    if (!rawInput.replace(/^data:[^,]*;base64,/i, "").replace(/\s+/g, "")) continue;
+    const decoded = decodeStrictBase64Attachment(rawInput);
+    if (!decoded.ok) {
+      if (decoded.statusCode === 413) {
+        throw Object.assign(new Error("File '" + cleanStr(item.filename || "file", 48) + "' exceeds 2.5 MB limit. For long videos, paste a Google Drive / Loom / YouTube link."), { statusCode: 413 });
+      }
+      throw Object.assign(new Error("Invalid base64 attachment encoding"), { statusCode: 400 });
+    }
+    const buf = decoded.buffer;
     if (buf.length > MAX_SINGLE_ATT_BYTES) {
       throw Object.assign(new Error("File '" + cleanStr(item.filename || "file", 48) + "' exceeds 2.5 MB limit. For long videos, paste a Google Drive / Loom / YouTube link."), { statusCode: 413 });
     }
     totalBytes += buf.length;
     if (totalBytes > MAX_TOTAL_ATT_BYTES) {
       throw Object.assign(new Error("Total attachments exceed 3.5 MB limit per ticket."), { statusCode: 413 });
+    }
+    // v10.6 (round 008): never trust the declared MIME -- verify the
+    // actual bytes (magic header / NUL / JSON validity) before storing.
+    const magic = verifyAttachmentBufferMatchesMime(mime, buf);
+    if (!magic.ok) {
+      throw Object.assign(new Error("Unsupported or spoofed attachment content for " + mime), { statusCode: 400 });
     }
     const safeName = cleanStr(item.filename || ("attachment_" + (parsed.length + 1)), 80).replace(/[^\w.\- ()]/g, "_");
     parsed.push({
@@ -454,11 +577,12 @@ function attachSupportRoutes(app, deps) {
       if (!att || !att.data) return res.status(404).json({ ok: false, error: "Attachment not found or already purged" });
 
       const rawBuf = Buffer.isBuffer(att.data) ? att.data : (att.data.buffer ? Buffer.from(att.data.buffer) : Buffer.from(att.data));
-      res.setHeader("Content-Type", att.mimeType || "application/octet-stream");
+      const serve = resolveAttachmentServeHeaders(att);
+      res.setHeader("Content-Type", serve.contentType);
       res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       res.setHeader("Cache-Control", "private, max-age=300");
-      const disp = (att.kind === "image" || att.kind === "video") ? "inline" : "attachment";
-      res.setHeader("Content-Disposition", disp + '; filename="' + String(att.filename || "file").replace(/"/g, "") + '"');
+      res.setHeader("Content-Disposition", serve.disposition + '; filename="' + serve.filename + '"');
       res.send(rawBuf);
     } catch (err) { safeError(res, err, "Failed to load attachment"); }
   });
@@ -674,6 +798,15 @@ function attachSupportRoutes(app, deps) {
 module.exports = {
   isSupportAdmin,
   attachSupportRoutes,
+  sanitizeAttachmentFilename,
+  resolveAttachmentServeHeaders,
+  verifyAttachmentBufferMatchesMime,
+  decodeStrictBase64Attachment,
+  cleanExternalUrl,
+  parseAttachments,
+  MAX_SINGLE_ATT_BYTES,
+  MAX_SINGLE_ATT_BASE64_CHARS,
+  ALLOWED_MIMES,
   ALLOWED_CATEGORIES,
   ALLOWED_STATUSES
 };

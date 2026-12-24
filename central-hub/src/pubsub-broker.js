@@ -220,6 +220,7 @@ function publishToScope(ownerId, nodeId, principal, rawChannel, rawMessage) {
     const bytes = Buffer.byteLength(frame, "utf8");
     for (const ws of Array.from(chSet)) {
       if (!ws || ws.readyState !== 1) { cleanupSocketSubscriptions(ws); continue; }
+      if ((ws.bufferedAmount || 0) > 8 * 1024 * 1024) { try { ws.close(4413, "Slow consumer"); } catch {} continue; }
       try { ws.send(frame); if (ws.tokenMeta) ws.tokenMeta.bytesOut = (ws.tokenMeta.bytesOut || 0) + bytes; delivered++; } catch {}
     }
   }
@@ -229,6 +230,7 @@ function publishToScope(ownerId, nodeId, principal, rawChannel, rawMessage) {
     const bytes = Buffer.byteLength(frame, "utf8");
     for (const ws of Array.from(pSet)) {
       if (!ws || ws.readyState !== 1) { cleanupSocketSubscriptions(ws); continue; }
+      if ((ws.bufferedAmount || 0) > 8 * 1024 * 1024) { try { ws.close(4413, "Slow consumer"); } catch {} continue; }
       try { ws.send(frame); if (ws.tokenMeta) ws.tokenMeta.bytesOut = (ws.tokenMeta.bytesOut || 0) + bytes; delivered++; } catch {}
     }
   }

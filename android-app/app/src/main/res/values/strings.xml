@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">RedRelay</string>
+    <string name="service_channel_name">RedRelay Edge Node</string>
+    <string name="service_channel_desc">Local Redis Edge Node server and persistent Central Hub reverse WebSocket tunnel</string>
+</resources>

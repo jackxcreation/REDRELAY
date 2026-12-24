@@ -157,10 +157,19 @@ function getDeviceProfile(forceRefresh) {
 }
 
 function validateHubUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw new Error("Invalid hubUrl format. Must be a valid HTTPS URL.");
+  }
   let u;
-  try { u = new URL(String(rawUrl || "").trim()); }
+  try { u = new URL(rawUrl.trim()); }
   catch { throw new Error("Invalid hubUrl format. Must be a valid HTTPS URL."); }
-  const isLocal = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "::1";
+  if (!u.hostname) throw new Error("Invalid hubUrl format. Must be a valid HTTPS URL.");
+  if (u.username || u.password) {
+    throw new Error("hubUrl must not contain embedded credentials.");
+  }
+  // Node keeps IPv6 brackets in hostname ("[::1]"); strip them before comparing.
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
   const allowInsecure = process.env.REDRELAY_ALLOW_INSECURE_HTTP === "1";
   if (u.protocol !== "https:" && !(u.protocol === "http:" && (isLocal || allowInsecure))) {
     throw new Error("Insecure hubUrl blocked! Production hubUrl must use https:// (only localhost allows http://).");
@@ -170,66 +179,69 @@ function validateHubUrl(rawUrl) {
 
 function parseBoolStrict(rawValue, fieldName) {
   if (typeof rawValue === "boolean") return rawValue;
-  const s = String(rawValue).toLowerCase();
+  if (typeof rawValue !== "string" && typeof rawValue !== "number") {
+    throw new Error(fieldName + " must be true or false.");
+  }
+  const s = String(rawValue).trim().toLowerCase();
   if (s === "true" || s === "1") return true;
   if (s === "false" || s === "0") return false;
   throw new Error(fieldName + " must be true or false.");
 }
 
+// Strict integer for config values: rejects booleans (Number(true) === 1),
+ // empty strings (Number("") === 0), null/arrays/objects, NaN and fractions.
+function parseStrictInt(rawValue, fieldName, min, max) {
+  let n;
+  if (typeof rawValue === "number") n = rawValue;
+  else if (typeof rawValue === "string" && /^[+-]?\d+$/.test(rawValue.trim())) n = Number(rawValue.trim());
+  else throw new Error(fieldName + " must be an integer between " + min + " and " + max + ".");
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(fieldName + " must be an integer between " + min + " and " + max + ".");
+  }
+  return n;
+}
+
 function validateConfigPatch(key, rawValue) {
   if (key === "hubUrl") return validateHubUrl(rawValue);
   if (key === "deviceName") {
-    const clean = String(rawValue || "").trim().slice(0, 48);
+    if (typeof rawValue !== "string") throw new Error("deviceName must be a string.");
+    const clean = rawValue.trim().slice(0, 48);
     if (clean.length < 2) throw new Error("deviceName must be at least 2 characters.");
     return clean;
   }
   if (key === "redisMaxMemory") {
-    const clean = String(rawValue || "").trim().toLowerCase();
+    if (typeof rawValue !== "string") throw new Error("redisMaxMemory must be a string.");
+    const clean = rawValue.trim().toLowerCase();
     if (!/^\d+(mb|gb|m|g|kb|k)$/.test(clean)) throw new Error("redisMaxMemory must match format like 256mb, 384mb, 512mb, 1gb.");
     return clean;
   }
   if (key === "redisEvictionPolicy") {
-    const clean = String(rawValue || "").trim();
+    if (typeof rawValue !== "string") throw new Error("redisEvictionPolicy must be a string.");
+    const clean = rawValue.trim();
     if (!VALID_EVICTION_POLICIES.has(clean)) throw new Error("Invalid eviction policy. Allowed: " + Array.from(VALID_EVICTION_POLICIES).join(", "));
     return clean;
   }
   if (key === "redisBackend") {
-    const clean = String(rawValue || "").trim().toLowerCase();
+    if (typeof rawValue !== "string") throw new Error("redisBackend must be a string.");
+    const clean = rawValue.trim().toLowerCase();
     if (!["auto", "native", "docker", "wsl", "external"].includes(clean)) {
       throw new Error("redisBackend must be auto, native, docker, wsl, or external.");
     }
     return clean;
   }
   if (key === "powerOverride") {
-    const clean = String(rawValue || "").trim();
+    if (typeof rawValue !== "string") throw new Error("powerOverride must be a string.");
+    const clean = rawValue.trim();
     if (!VALID_POWER_MODES.has(clean)) throw new Error("Invalid powerOverride. Allowed: " + Array.from(VALID_POWER_MODES).join(", "));
     return clean;
   }
-  if (key === "telemetryIntervalMs") {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 5000 || n > 300000) throw new Error("telemetryIntervalMs must be between 5000 and 300000.");
-    return Math.round(n);
-  }
-  if (key === "gpsIntervalMs") {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 30000 || n > 3600000) throw new Error("gpsIntervalMs must be between 30000 and 3600000.");
-    return Math.round(n);
-  }
-  if (key === "maxPipelineSize") {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 10 || n > 500) throw new Error("maxPipelineSize must be between 10 and 500.");
-    return Math.round(n);
-  }
-  if (key === "backupIntervalMin") {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 5 || n > 1440) throw new Error("backupIntervalMin must be between 5 and 1440.");
-    return Math.round(n);
-  }
-  if (key === "backupRetentionCount") {
-    const n = Number(rawValue);
-    if (!Number.isFinite(n) || n < 1 || n > 50) throw new Error("backupRetentionCount must be between 1 and 50.");
-    return Math.round(n);
-  }
+  if (key === "telemetryIntervalMs") return parseStrictInt(rawValue, "telemetryIntervalMs", 5000, 300000);
+  if (key === "gpsIntervalMs") return parseStrictInt(rawValue, "gpsIntervalMs", 30000, 3600000);
+  if (key === "maxPipelineSize") return parseStrictInt(rawValue, "maxPipelineSize", 10, 500);
+  if (key === "backupIntervalMin") return parseStrictInt(rawValue, "backupIntervalMin", 5, 1440);
+  if (key === "backupRetentionCount") return parseStrictInt(rawValue, "backupRetentionCount", 1, 50);
+  if (key === "thermalHardCutoffC") return parseStrictInt(rawValue, "thermalHardCutoffC", 36, 85);
+  if (key === "maxResponseBytes") return parseStrictInt(rawValue, "maxResponseBytes", 262144, 6 * 1024 * 1024);
   if (["gps", "deviceInfo", "battery", "network", "networkDetails", "aofEnabled", "backupEncrypt", "redisUseUnixSocket"].includes(key)) {
     return parseBoolStrict(rawValue, key);
   }
@@ -423,7 +435,7 @@ module.exports = {
   AGENT_LOG_FILE, REDIS_LOG_FILE, BOOT_DIR, BOOT_SCRIPT, DEFAULT_HUB_URL,
   AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, ensureDirs,
   isTermuxEnv, safeExec, safeExecAsync, getProp, getPropAsync,
-  initDeviceProfileAsync, getDeviceProfile, validateHubUrl, validateConfigPatch,
+  initDeviceProfileAsync, getDeviceProfile, validateHubUrl, validateConfigPatch, parseStrictInt,
   readJsonSafe, writeJsonAtomic, loadConfig, saveConfig, getIstDateKey,
   formatIstTimestamp, verifyProcessIdentity, isDaemonRunning,
   acquireDaemonLock, releaseDaemonLock

@@ -1,4 +1,4 @@
-node_modules/
+﻿node_modules/
 .env
 *.env
 *.log
@@ -16,3 +16,17 @@ gh-fix.txt
 project_full.txt
 project_full*.txt
 .v9*-backup-*
+android-app-backup-20261223-secperf
+# Android Gradle build outputs (never commit)
+android-app/**/build/
+android-app/.gradle/
+android-app/.idea/
+android-app/local.properties
+*.apk
+*.aab
+
+# Local AI agent skills folder
+.agents/
+
+__pycache__/
+*.pyc

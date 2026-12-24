@@ -23,7 +23,10 @@ class RedRelay:
         parse_redrelay_uri(final_url, allow_insecure=allow_insecure)
         self.base_url = final_url.rstrip("/")
         self.token = final_token
-        self.db = int(db if db is not None else parsed.get("db", 0))
+        raw_db = db if db is not None else parsed.get("db", 0)
+        if isinstance(raw_db, bool) or not isinstance(raw_db, int) or raw_db < 0 or raw_db > 31:
+            raise ValueError("Redis DB index must be between 0 and 31")
+        self.db = raw_db
         self.node_id = node_id if node_id is not None else parsed.get("node_id")
         self.app = (app or parsed.get("app") or "python")[:24]
         self.consistency = consistency or parsed.get("consistency") or "strong"
@@ -115,17 +118,27 @@ class RedRelay:
         if idempotency_key: extra["X-Idempotency-Key"] = str(idempotency_key)
         return self._post("", list(command), extra).get("result")
 
-    def pipeline(self, commands: Sequence[Sequence[Any]], *, atomic: bool = False) -> List[Any]:
-        return self._post("/pipeline", [list(c) for c in commands], {"X-Redis-Atomic": "true" if atomic else "false"}).get("results", [])
+    def pipeline(self, commands: Sequence[Sequence[Any]], *, atomic: bool = False, consistency: Optional[str] = None, idempotency_key: Optional[str] = None) -> List[Any]:
+        extra: Dict[str, str] = {"X-Redis-Atomic": "true" if atomic else "false"}
+        if consistency: extra["X-RedRelay-Consistency"] = consistency
+        if idempotency_key: extra["X-Idempotency-Key"] = str(idempotency_key)
+        return self._post("/pipeline", [list(c) for c in commands], extra).get("results", [])
 
-    def multi(self, commands: Sequence[Sequence[Any]]) -> List[Any]: return self.pipeline(commands, atomic=True)
+    def multi(self, commands: Sequence[Sequence[Any]], *, consistency: Optional[str] = None, idempotency_key: Optional[str] = None) -> List[Any]:
+        return self.pipeline(commands, atomic=True, consistency=consistency, idempotency_key=idempotency_key)
     def ping(self) -> str: return self.cmd(["PING"])
     def get(self, key: str) -> Optional[str]: return self.cmd(["GET", str(key)])
-    def set(self, key: str, value: Any, ex: Optional[int] = None, px: Optional[int] = None, nx: bool = False) -> Optional[str]:
+    def set(self, key: str, value: Any, ex: Optional[int] = None, px: Optional[int] = None, nx: bool = False, xx: bool = False) -> Optional[str]:
+        if nx and xx: raise ValueError("set() nx and xx are mutually exclusive")
+        if ex is not None and px is not None: raise ValueError("set() ex and px are mutually exclusive")
+        for name, val in (("ex", ex), ("px", px)):
+            if val is not None and (isinstance(val, bool) or not isinstance(val, int) or val <= 0):
+                raise ValueError(f"set() {name} must be a positive integer")
         args: List[Any] = ["SET", str(key), str(value)]
         if ex is not None: args.extend(["EX", int(ex)])
         if px is not None: args.extend(["PX", int(px)])
         if nx: args.append("NX")
+        if xx: args.append("XX")
         return self.cmd(args)
     def delete(self, *keys: str) -> int:
         if not keys: raise ValueError("delete() requires at least one key")
@@ -142,12 +155,18 @@ class RedRelay:
         if not keys: raise ValueError("mget() requires at least one key")
         return self.cmd(["MGET", *[str(k) for k in keys]])
     def mset(self, mapping: Dict[str, Any]) -> str:
+        if not mapping: raise ValueError("mset() requires at least one key-value pair")
         args: List[Any] = ["MSET"]
         for k, v in mapping.items(): args.extend([str(k), str(v)])
         return self.cmd(args)
     def hset(self, key: str, field: str, value: Any) -> int: return int(self.cmd(["HSET", str(key), str(field), str(value)]))
     def hget(self, key: str, field: str) -> Optional[str]: return self.cmd(["HGET", str(key), str(field)])
-    def hgetall(self, key: str) -> Any: return self.cmd(["HGETALL", str(key)])
+    def hgetall(self, key: str) -> Any:
+        result = self.cmd(["HGETALL", str(key)])
+        if isinstance(result, dict) or result is None: return result
+        if isinstance(result, list):
+            return {str(result[i]): (result[i + 1] if i + 1 < len(result) else "") for i in range(0, len(result), 2)}
+        return result
     def lpush(self, key: str, *values: Any) -> int:
         if not values: raise ValueError("lpush() requires at least one value")
         return int(self.cmd(["LPUSH", str(key), *[str(v) for v in values]]))

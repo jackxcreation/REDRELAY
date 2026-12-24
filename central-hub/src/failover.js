@@ -12,10 +12,10 @@ function packSnapshotRecords(jsonStr) {
     try {
       const gz = zlib.gzipSync(rawBuf, { level: 6 });
       const encoded = "gz:" + gz.toString("base64");
-      if (encoded.length < rawBuf.length) return encryptSecret(encoded);
+      if (encoded.length < rawBuf.length) return encryptSecret(encoded, "snapshot-records");
     } catch {}
   }
-  return encryptSecret(jsonStr);
+  return encryptSecret(jsonStr, "snapshot-records");
 }
 
 function unpackSnapshotRecords(decryptedStr) {
@@ -53,7 +53,9 @@ let emergencyBackupHandler = null;
 let githubRunnerOfflineHandler = null;
 
 function registerEmergencyBackupHandler(fn) { emergencyBackupHandler = typeof fn === "function" ? fn : null; }
+let failbackCompleteHandler = null;
 function registerGithubRunnerOfflineHandler(fn) { githubRunnerOfflineHandler = typeof fn === "function" ? fn : null; }
+function registerFailbackCompleteHandler(fn) { failbackCompleteHandler = typeof fn === "function" ? fn : null; }
 
 async function acquireDistributedLock(lockKey, ownerId, ttlMs, reason) {
   const holderId = "h_" + process.pid + "_" + randomHex(6);
@@ -614,7 +616,7 @@ async function restoreSnapshotToTarget(logicalNodeId, targetNodeId, ownerId, opt
 
     const decodedChunks = [];
     for (const ch of chunks) {
-      const rawDecrypted = decryptSecret(ch.encryptedRecords);
+      const rawDecrypted = decryptSecret(ch.encryptedRecords, "snapshot-records");
       const plain = rawDecrypted ? unpackSnapshotRecords(rawDecrypted) : null;
       if (!plain) {
         throw Object.assign(new Error("Snapshot decryption failed for DB " + sn.dbIndex + " chunk " + ch.chunkIndex), { statusCode: 500, snapshotState: "corrupt_snapshot" });
@@ -1103,6 +1105,9 @@ async function failbackNode({ logicalNodeId, ownerId, syncBackData, actor, ip })
     dispatchUserIntegrations(ownerId, fbAlertObj).catch(() => {});
     sendAdminOpsAlert(fbAlertObj).catch(() => {});
     sendAdminEmailAlert(fbAlertObj).catch(() => {});
+    if (failbackCompleteHandler) {
+      failbackCompleteHandler({ logicalNodeId, ownerId, standbyId, effStandbyId }).catch(() => {});
+    }
     return out;
   } finally {
     stopLockRenew();
@@ -1621,7 +1626,8 @@ module.exports = {
   initFailoverEngine,
   stopFailoverEngine,
   registerEmergencyBackupHandler,
-  registerGithubRunnerOfflineHandler
+  registerGithubRunnerOfflineHandler,
+  registerFailbackCompleteHandler
 };
 
 

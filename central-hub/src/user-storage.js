@@ -132,7 +132,7 @@ async function resolveSnapshotStorageForOwner(ownerId, opts) {
   }
 
   if (encUri) {
-    const plainUri = decryptSecret(encUri);
+    const plainUri = decryptSecret(encUri, "mongo-uri");
     if (plainUri) {
       const models = await getOrCreateByoModels(String(ownerId), plainUri);
       return Object.assign({}, models, { isByo: true, snapshotByteLimit: policy.byoMaxBytes });
@@ -180,7 +180,7 @@ function attachUserStorageRoutes(app, deps) {
       let rawUri = String((req.body && req.body.mongoUri) || "").trim();
       if (!rawUri) {
         const u = await User.findById(req.user._id).select("userStorage.mongoUriEnc").lean();
-        if (u && u.userStorage && u.userStorage.mongoUriEnc) rawUri = decryptSecret(u.userStorage.mongoUriEnc) || "";
+        if (u && u.userStorage && u.userStorage.mongoUriEnc) rawUri = decryptSecret(u.userStorage.mongoUriEnc, "mongo-uri") || "";
       }
       if (!rawUri) return res.status(400).json({ ok: false, error: "Paste your MongoDB Atlas URI (mongodb+srv://...) to test." });
       const out = await testByoMongoConnection(rawUri);
@@ -203,7 +203,7 @@ function attachUserStorageRoutes(app, deps) {
 
       if (rawUri) {
         const tested = await testByoMongoConnection(rawUri);
-        nextEnc = encryptSecret(rawUri);
+        nextEnc = encryptSecret(rawUri, "mongo-uri");
         nextHint = tested.hint;
         verifiedAt = new Date().toISOString();
         await closeByoConnection(req.user._id);

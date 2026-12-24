@@ -1,0 +1,77 @@
+name: RedRelay Android CI Gate
+
+on:
+  push:
+    branches: ["main", "release/**"]
+    paths:
+      - "android-app/**"
+      - ".github/workflows/android-ci.yml"
+  pull_request:
+    paths:
+      - "android-app/**"
+      - ".github/workflows/android-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-quality-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: android-app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android SDK (licenses & API 36 readiness)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-36 build-tools;36.0.0"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x ./gradlew
+
+      - name: Run JVM unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
+
+      - name: Run Android Lint (Debug & Release Vital)
+        run: ./gradlew :app:lintDebug :app:lintVitalAnalyzeRelease --stacktrace --console=plain
+
+      - name: Build Debug & AndroidTest APKs
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace --console=plain
+
+      - name: Build Release APK (unsigned when keystore is absent)
+        run: ./gradlew :app:assembleRelease --stacktrace --console=plain
+
+      - name: Upload Unit Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-and-lint-reports
+          path: |
+            android-app/app/build/reports/tests/
+            android-app/app/build/reports/lint-results-debug.*
+          retention-days: 14
+
+      - name: Upload Debug & Unsigned Release APKs
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: redrelay-android-apks
+          path: |
+            android-app/app/build/outputs/apk/debug/*.apk
+            android-app/app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 14

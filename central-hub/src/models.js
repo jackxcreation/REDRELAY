@@ -74,9 +74,20 @@ const UserSchema = new Schema({
       runnerMemoryOverride: "",
       rotationLeadSec: 180,
       alertOnFailure: true,
-      autoCleanupFailedRuns: false
+      autoCleanupFailedRuns: false,
+      backupOnlyMode: true,
+      autoStopOnPrimaryReturn: true,
+      dailyRunLimit: 3,
+      maxBackupWindowMin: 60,
+      runnerTarget: "ubuntu-latest",
+      scheduledWindows: []
     })
   },
+  // Render Connect (API-key provisioned cloud node). Shape:
+  // { connected, apiKeyEnc, apiKeyHint, workspaceId, workspaceName, serviceId,
+  //   serviceName, serviceUrl, region, plan, credId, lastDeployId, connectedAt }
+  // apiKeyEnc is AES-GCM encrypted (utils/crypto); never sent to the frontend.
+  renderIntegration: { type: Schema.Types.Mixed, default: () => ({ connected: false }) },
   profileMeta: { type: Schema.Types.Mixed, default: () => ({}) },
   integrations: { type: Schema.Types.Mixed, default: () => ({}) },
   preferences: { type: Schema.Types.Mixed, default: () => ({ defaultConsistency: "strong" }) },
@@ -564,6 +575,39 @@ const AdminVaultSessionSchema = new Schema({
   absoluteExpiresAt: { type: Date, required: true }
 }, { timestamps: true });
 
+// DB Registry: a DB is its own entity, assignable to any node. logicalIndex
+// is the Redis DB number (0-31) it occupies on its assigned node; several
+// entities may share a logicalIndex on different nodes. metadata carries
+// originNodeId / routedFromNodeIds so existing token URIs keep routing to
+// the DB after a live switch or node deletion.
+const DbRegistrySchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  name: { type: String, required: true, trim: true, maxlength: 64 },
+  logicalIndex: { type: Number, required: true, min: 0, max: 31 },
+  assignedNodeId: { type: String, default: null, index: true },
+  status: { type: String, enum: ["active", "transferring", "scheduled", "unassigned"], default: "unassigned", index: true },
+  keyCount: { type: Number, default: 0 },
+  metadata: { type: Schema.Types.Mixed, default: () => ({}) }
+}, { timestamps: true });
+DbRegistrySchema.index({ ownerId: 1, name: 1 }, { unique: true });
+DbRegistrySchema.index({ ownerId: 1, logicalIndex: 1 });
+DbRegistrySchema.index({ ownerId: 1, assignedNodeId: 1, logicalIndex: 1 });
+
+const DbSwitchScheduleSchema = new Schema({
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  dbIds: { type: [String], default: [] },
+  dbNames: { type: [String], default: [] },
+  fromNodeId: { type: String, default: null },
+  toNodeId: { type: String, required: true },
+  runAt: { type: Date, required: true },
+  status: { type: String, enum: ["pending", "running", "done", "failed", "cancelled"], default: "pending", index: true },
+  result: { type: Schema.Types.Mixed, default: null },
+  error: { type: String, default: null },
+  createdBy: { type: String, default: "user" }
+}, { timestamps: true });
+DbSwitchScheduleSchema.index({ status: 1, runAt: 1 });
+DbSwitchScheduleSchema.index({ ownerId: 1, createdAt: -1 });
+
 module.exports = {
   SponsorTip: mongoose.model("SponsorTip", SponsorTipSchema),
   User: mongoose.model("User", UserSchema),
@@ -590,7 +634,9 @@ module.exports = {
   DistributedLock: mongoose.model("DistributedLock", DistributedLockSchema),
   GithubWorkflowRun: mongoose.model("GithubWorkflowRun", GithubWorkflowRunSchema),
   PlatformSetting: mongoose.model("PlatformSetting", PlatformSettingSchema),
-  AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema)
+  AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema),
+  DbRegistry: mongoose.model("DbRegistry", DbRegistrySchema),
+  DbSwitchSchedule: mongoose.model("DbSwitchSchedule", DbSwitchScheduleSchema)
 };
 
 

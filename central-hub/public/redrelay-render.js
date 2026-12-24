@@ -67,6 +67,7 @@
             "<p>Monitor cgroup container memory, control 2m–14m keep-alive pings, rotate service-scoped <code>rrc_</code> credentials, pair HA failover standbys, trigger encrypted deploy hooks, and generate ready-to-deploy blueprints.</p>" +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
+            '<button type="button" class="btn btn-sm" id="rrRenJumpConnectBtn">☁ Connect Render (API Key)</button>' +
             '<button type="button" class="btn btn-sm" id="rrRenJumpBlueprintBtn">+ Deploy New Service</button>' +
             '<button type="button" class="btn btn-cyan btn-sm" id="rrRenPingAllBtn">⚡ Ping All Now</button>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrRenJumpCredsBtn">🔑 Scoped Keys</button>' +
@@ -78,6 +79,7 @@
       // 2. SUB-TAB NAVIGATION
       '<div class="rr-ren-subtabs" role="tablist" aria-label="Render Cloud Sections">' +
         '<button type="button" class="rr-ren-subtab active" data-ren-sub="fleet">Fleet Deck <span class="rr-ren-cnt ok" id="rrRenCntNodes">0</span></button>' +
+        '<button type="button" class="rr-ren-subtab" data-ren-sub="connect">☁ Connect (API Key)</button>' +
         '<button type="button" class="rr-ren-subtab" data-ren-sub="keepalive">Keep-Alive &amp; Health</button>' +
         '<button type="button" class="rr-ren-subtab" data-ren-sub="creds">Scoped Keys (rrc_) <span class="rr-ren-cnt" id="rrRenCntCreds">0</span></button>' +
         '<button type="button" class="rr-ren-subtab" data-ren-sub="blueprint">Deploy Blueprint</button>' +
@@ -108,6 +110,37 @@
         "</div>" +
         '<div class="rr-ren-arch-box"><img src="/assets/render-keepalive.svg" alt="Render Cloud 5-Minute Keep-Alive & HA Standby Architecture" loading="lazy" /></div>' +
       "</div>" +
+
+      // 3B. PANE CONNECT: API key -> hub provisions everything
+      '<div data-ren-pane="connect" class="hidden">' +
+        '<div class="grid grid-2 mb-14">' +
+          '<div class="card">' +
+            '<div class="card-title"><span>Connect Render — bas API key daalo</span><span class="badge b-green">HUB SAB KAREGA</span></div>' +
+            '<p class="muted text-sm">Phone nahi hai? Koi baat nahi. Apne Render account ki API key paste karo — hub khud tumhare Render par RedRelay node service banayega, install karega aur pair kar dega. Tumhe dashboard me kuch nahi karna.</p>' +
+            '<div class="field"><label>Render API Key (Dashboard → Account Settings → API Keys, Services read &amp; write)</label><input id="rrRenApiKeyIn" type="password" placeholder="rnd_..." autocomplete="new-password" /></div>' +
+            '<div class="field hidden" id="rrRenWorkspaceField"><label>Workspace</label><select id="rrRenWorkspaceSel"></select></div>' +
+            '<div class="grid grid-3" style="gap:10px;">' +
+              '<div class="field"><label>Node / Service Name</label><input id="rrRenConnectNameIn" placeholder="redrelay-cloud-node" /></div>' +
+              '<div class="field"><label>Region</label><select id="rrRenConnectRegionSel"><option value="singapore">Singapore (India ke paas)</option><option value="oregon">Oregon</option><option value="frankfurt">Frankfurt</option><option value="ohio">Ohio</option><option value="virginia">Virginia</option></select></div>' +
+              '<div class="field"><label>Plan</label><select id="rrRenConnectPlanSel"><option value="free">Free (15m idle = sleep)</option><option value="starter">Starter (hamesha on, paid)</option></select></div>' +
+            '</div>' +
+            '<div class="flex gap-8 wrap mt-8">' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectValidateBtn">1. Key Check Karo</button>' +
+              '<button type="button" class="btn btn-sm" id="rrRenConnectProvisionBtn">🚀 Connect &amp; Create My Cloud Node</button>' +
+            '</div>' +
+            '<div class="muted text-xs mt-8">Key encrypted store hoti hai, kabhi wapas nahi dikhti, aur created service ke andar kabhi nahi jaati. Disconnect par key bhool jati hai.</div>' +
+          '</div>' +
+          '<div class="card">' +
+            '<div class="card-title"><span>Mera Cloud Node</span><span class="badge b-purple">STATUS</span></div>' +
+            '<div id="rrRenConnectStatusBox" class="muted text-sm">Loading...</div>' +
+            '<div class="flex gap-8 wrap mt-12">' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectWakeBtn">⚡ Wake Node</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" id="rrRenConnectRefreshBtn">↻ Refresh Status</button>' +
+              '<button type="button" class="btn btn-danger btn-xs" id="rrRenConnectDisconnectBtn">Delete &amp; Disconnect</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
 
       // 4. PANE B: KEEP-ALIVE & HEALTH
       '<div data-ren-pane="keepalive" class="hidden">' +
@@ -256,6 +289,7 @@
       p.classList.toggle("hidden", p.getAttribute("data-ren-pane") !== activeSubTab);
     });
     if (activeSubTab === "blueprint") loadBlueprint();
+    if (activeSubTab === "connect") refreshConnectStatus(false);
     if (activeSubTab === "fleet") drawPingSparkline();
     if (typeof window.syncAllCustomSelects === "function") window.syncAllCustomSelects();
   }
@@ -606,6 +640,112 @@
     }
   }
 
+  // ---- Render Connect (API key -> hub provisions the node) ----
+  let connectCache = null;
+  let connectWorkspaces = [];
+
+  function renderConnectPane() {
+    const box = document.getElementById("rrRenConnectStatusBox");
+    if (!box) return;
+    const c = (connectCache && connectCache.connect) || {};
+    const node = connectCache && connectCache.node;
+    const svc = connectCache && connectCache.service;
+    if (!c.connected) {
+      box.innerHTML = '<div class="muted text-sm">Not connected yet. Paste your Render API key on the left — hub baaki sab karega: service banana, RedRelay install, node pair.</div>';
+      return;
+    }
+    const nodeState = node ? (node.online ? "ONLINE" : "OFFLINE / SLEEPING") : "WAITING FOR FIRST BOOT";
+    box.innerHTML =
+      '<div class="rr-ren-row"><div><strong>' + esc(c.serviceName) + '</strong><div class="muted text-xs mono">' + esc(c.serviceId) + " · " + esc(c.region) + " · " + esc(c.plan) + '</div></div>' +
+      '<span class="badge ' + (node && node.online ? "b-green" : "b-amber") + '">' + nodeState + "</span></div>" +
+      '<div class="muted text-sm mt-8">Workspace: ' + esc(c.workspaceName) + " · API key: " + esc(c.apiKeyHint) + " (encrypted, kabhi wapas nahi dikhti)</div>" +
+      (c.serviceUrl ? '<div class="muted text-sm">URL: <span class="mono">' + esc(c.serviceUrl) + "</span></div>" : "") +
+      (svc && svc.deployStatus ? '<div class="muted text-sm">Latest deploy: <strong>' + esc(svc.deployStatus) + "</strong></div>" : "") +
+      (svc && svc.error ? '<div class="muted text-sm">Render status check: ' + esc(svc.error) + "</div>" : "") +
+      '<div class="muted text-xs mt-8">Free plan sach: 15 min idle par service so jata hai, Wake dabane par ~1 min me jagta hai. Data snapshot se restore hota hai. Hamesha-on chahiye to Starter plan chuno.</div>';
+  }
+
+  async function refreshConnectStatus(withRefresh) {
+    try {
+      connectCache = await window.api("/api/render/connect/status" + (withRefresh ? "?refresh=1" : ""));
+      renderConnectPane();
+    } catch (err) {
+      const box = document.getElementById("rrRenConnectStatusBox");
+      if (box) box.innerHTML = '<div class="muted text-sm">Connect status load failed: ' + esc(err.message) + "</div>";
+    }
+  }
+
+  function bindConnectEvents() {
+    const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
+
+    on("rrRenConnectValidateBtn", "click", async () => {
+      const key = document.getElementById("rrRenApiKeyIn").value.trim();
+      if (!key) return window.toast("Pehle Render API key paste karo", { type: "warning" });
+      const btn = document.getElementById("rrRenConnectValidateBtn");
+      btn.disabled = true;
+      try {
+        const r = await window.api("/api/render/connect/validate", { method: "POST", body: { apiKey: key } });
+        connectWorkspaces = r.workspaces || [];
+        const sel = document.getElementById("rrRenWorkspaceSel");
+        sel.innerHTML = connectWorkspaces.map((w) => '<option value="' + esc(w.id) + '">' + esc(w.name) + "</option>").join("");
+        document.getElementById("rrRenWorkspaceField").classList.toggle("hidden", connectWorkspaces.length < 2);
+        window.toast("API key valid hai — workspace: " + (connectWorkspaces[0] ? connectWorkspaces[0].name : ""), { type: "success" });
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+      finally { btn.disabled = false; }
+    });
+
+    on("rrRenConnectProvisionBtn", "click", async () => {
+      const key = document.getElementById("rrRenApiKeyIn").value.trim();
+      if (!key) return window.toast("Pehle Render API key paste karo", { type: "warning" });
+      const btn = document.getElementById("rrRenConnectProvisionBtn");
+      btn.disabled = true;
+      btn.textContent = "Hub Render par node bana raha hai...";
+      try {
+        const r = await window.api("/api/render/connect/provision", {
+          method: "POST",
+          body: {
+            apiKey: key,
+            ownerId: document.getElementById("rrRenWorkspaceSel").value || undefined,
+            serviceName: document.getElementById("rrRenConnectNameIn").value.trim() || undefined,
+            region: document.getElementById("rrRenConnectRegionSel").value,
+            plan: document.getElementById("rrRenConnectPlanSel").value
+          }
+        });
+        document.getElementById("rrRenApiKeyIn").value = "";
+        window.toast(r.message || "Render node ban gaya!", { type: "success" });
+        await refreshConnectStatus(true);
+        refreshRenderOverview();
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+      finally { btn.disabled = false; btn.textContent = "🚀 Connect & Create My Cloud Node"; }
+    });
+
+    on("rrRenConnectWakeBtn", "click", async () => {
+      try {
+        const r = await window.api("/api/render/connect/wake", { method: "POST" });
+        window.toast(r.message || "Wake ping bhej diya", { type: "success" });
+        setTimeout(() => refreshConnectStatus(true), 15000);
+      } catch (err) { window.toast(err.message, { type: "error" }); }
+    });
+
+    on("rrRenConnectRefreshBtn", "click", () => refreshConnectStatus(true));
+
+    on("rrRenConnectDisconnectBtn", "click", () => {
+      return window.askConfirm({
+        title: "Disconnect Render Cloud Node?",
+        message: "Hub Render par ye service DELETE kar dega, node revoke hoga aur stored API key bhool jayegi. Ye wapas nahi hoga.",
+        btnText: "Delete & Disconnect",
+        onConfirm: async () => {
+          try {
+            const r = await window.api("/api/render/connect/disconnect", { method: "POST", body: { deleteService: true } });
+            window.toast(r.message || "Disconnected", { type: "warning" });
+            await refreshConnectStatus(false);
+            refreshRenderOverview();
+          } catch (err) { window.toast(err.message, { type: "error" }); }
+        }
+      });
+    });
+  }
+
   function bindEvents(tab) {
     tab.addEventListener("click", async (e) => {
       const sub = e.target.closest("[data-ren-sub]");
@@ -726,6 +866,8 @@
     const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
     on("rrRenRefreshBtn", "click", refreshRenderOverview);
     on("rrRenJumpBlueprintBtn", "click", () => switchSubTab("blueprint"));
+    on("rrRenJumpConnectBtn", "click", () => switchSubTab("connect"));
+    bindConnectEvents();
     on("rrRenJumpCredsBtn", "click", () => switchSubTab("creds"));
 
     on("rrRenPingAllBtn", "click", async () => {

@@ -105,7 +105,7 @@ async function withKeyLock(ctx, lockKey, fn) {
 }
 
 async function getBridgeModelForUser(ownerId, encryptedUri) {
-  const plainUri = decryptSecret(encryptedUri);
+  const plainUri = decryptSecret(encryptedUri, "mongo-uri");
   if (!plainUri) throw Object.assign(new Error("Invalid or missing Bridge MongoDB URI"), { statusCode: 400 });
   await assertSafeMongoUri(plainUri);
 
@@ -418,7 +418,7 @@ async function activateBridge({ logicalNodeId, ownerId, encryptedUri, policy, re
   if (seedFromSnapshot !== false) {
     // v6.1: Support both gzipped NodeSnapshotChunk and legacy inline encryptedRecords
     const decodeSnap = (enc) => {
-      const raw = decryptSecret(enc);
+      const raw = decryptSecret(enc, "snapshot-records");
       if (!raw) return null;
       if (raw.startsWith("gz:")) {
         try { return zlib.gunzipSync(Buffer.from(raw.slice(3), "base64")).toString("utf8"); } catch { return null; }

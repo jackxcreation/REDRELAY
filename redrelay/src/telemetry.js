@@ -24,6 +24,30 @@ function readTextSafe(filePath) {
   return "";
 }
 
+// Empty sysfs text must stay "unknown": Number("") === 0 would fake a 0%
+// battery / 0C reading, while a genuine "0" capacity must be kept.
+function parseBatteryPercentage(rawText) {
+  if (typeof rawText === "number") {
+    return Number.isInteger(rawText) && rawText >= 0 && rawText <= 100 ? rawText : null;
+  }
+  if (typeof rawText !== "string") return null;
+  const s = rawText.trim();
+  if (!/^\d+$/.test(s)) return null;
+  const cap = Number(s);
+  return cap >= 0 && cap <= 100 ? cap : null;
+}
+
+// sysfs battery/temp is in tenths of a degree C; empty/non-numeric -> null.
+function parseBatteryTempC(rawText) {
+  if (typeof rawText !== "string" && typeof rawText !== "number") return null;
+  const s = String(rawText).trim();
+  if (s === "") return null;
+  const rawT = Number(s);
+  if (!Number.isFinite(rawT)) return null;
+  const tempC = Number((rawT / 10).toFixed(1));
+  return tempC >= -50 && tempC <= 100 ? tempC : null;
+}
+
 const cache = {
   battery: { data: null, at: 0 },
   thermal: { data: null, at: 0 },
@@ -277,22 +301,21 @@ async function getBatteryOnly(force) {
         const plugged = String(b.plugged || "UNPLUGGED").toUpperCase();
         const charging = status === "CHARGING" || status === "FULL" || (plugged !== "UNPLUGGED" && plugged !== "UNKNOWN");
         battery = {
-          percentage: b.percentage !== undefined ? Number(b.percentage) : null,
+          percentage: parseBatteryPercentage(b.percentage),
           charging, plugged, status,
           health: String(b.health || "UNKNOWN").toUpperCase(),
-          tempC: b.temperature !== undefined ? Number(Number(b.temperature).toFixed(1)) : null,
+          tempC: (typeof b.temperature === "number" && Number.isFinite(b.temperature)) ? Number(b.temperature.toFixed(1)) : null,
           currentMa: b.current !== undefined ? Math.round(Number(b.current) / 1000) : null,
           voltageV: null, source: "termux-api"
         };
       } catch {}
     }
     if (battery.percentage === null) {
-      const cap = Number(readTextSafe("/sys/class/power_supply/battery/capacity"));
-      if (!isNaN(cap) && cap > 0) { battery.percentage = cap; battery.source = "sysfs"; }
+      const cap = parseBatteryPercentage(readTextSafe("/sys/class/power_supply/battery/capacity"));
+      if (cap !== null) { battery.percentage = cap; battery.source = "sysfs"; }
     }
     if (battery.tempC === null) {
-      const rawT = Number(readTextSafe("/sys/class/power_supply/battery/temp"));
-      if (rawT > 0) battery.tempC = Number((rawT / 10).toFixed(1));
+      battery.tempC = parseBatteryTempC(readTextSafe("/sys/class/power_supply/battery/temp"));
     }
     const voltUv = Number(readTextSafe("/sys/class/power_supply/battery/voltage_now"));
     if (voltUv > 100000) battery.voltageV = Number((voltUv / 1000000).toFixed(2));
@@ -316,9 +339,11 @@ async function getBatteryOnly(force) {
     battery = { percentage: m ? Number(m[1]) : null, charging, plugged: charging ? "AC" : "UNPLUGGED", status: charging ? "CHARGING" : "DISCHARGING", health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "macos_pmset" };
   } else {
     // Linux laptop or desktop
-    const cap = Number(readTextSafe("/sys/class/power_supply/BAT0/capacity") || readTextSafe("/sys/class/power_supply/BAT1/capacity"));
+    // A genuine BAT0 "0" must not fall through to BAT1; only unknown does.
+    let cap = parseBatteryPercentage(readTextSafe("/sys/class/power_supply/BAT0/capacity"));
+    if (cap === null) cap = parseBatteryPercentage(readTextSafe("/sys/class/power_supply/BAT1/capacity"));
     const st = readTextSafe("/sys/class/power_supply/BAT0/status") || readTextSafe("/sys/class/power_supply/BAT1/status");
-    if (!isNaN(cap) && cap > 0) {
+    if (cap !== null) {
       const charging = /charging|full/i.test(st);
       battery = { percentage: cap, charging, plugged: charging ? "AC" : "UNPLUGGED", status: (st || "UNKNOWN").toUpperCase(), health: "GOOD", tempC: null, currentMa: null, voltageV: null, source: "linux_sysfs" };
     } else {
@@ -631,4 +656,4 @@ async function collectTelemetry(opts) {
   try { return await task; } finally { if (inFlightCollection === task) inFlightCollection = null; }
 }
 
-module.exports = { collectTelemetry, recordAgentTraffic, persistUsage, getThermalSnapshot, computeEffectiveThermalC };
+module.exports = { collectTelemetry, recordAgentTraffic, persistUsage, getThermalSnapshot, computeEffectiveThermalC, parseBatteryPercentage, parseBatteryTempC };

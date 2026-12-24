@@ -278,7 +278,7 @@ async function sendUserTelegramAlert(userOrOwnerId, alertSpec, opts) {
     let customBotToken = null;
     if (mode !== "official") {
       if (!tg.botTokenEnc) return { ok: false, skipped: true, error: "Custom Telegram bot token missing" };
-      customBotToken = decryptSecret(tg.botTokenEnc);
+      customBotToken = decryptSecret(tg.botTokenEnc, "telegram-bot-token");
       if (!customBotToken) return { ok: false, error: "Could not decrypt Telegram token" };
     }
 

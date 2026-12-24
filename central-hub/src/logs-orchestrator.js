@@ -31,7 +31,7 @@ function escapeRegex(str) {
 function csvSafeCell(val) {
   let s = String(val ?? "").replace(/\r?\n/g, " ");
   // Prevent CSV formula injection in Excel / Sheets
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/^[ \t]*[=+\-@]/.test(s) || /^[\t\r]/.test(s)) s = "'" + s;
   if (/[",]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
   return s;
 }

@@ -119,7 +119,7 @@ test("v3.7 P0/P1: Immutable NodeSnapshot generation index, GitHub success reconc
   rlMap.clear();
   const patches = [];
   try {
-    const encTok = encryptSecret("ghp_v37_success_token_12345");
+    const encTok = encryptSecret("ghp_v37_success_token_12345", "github-token");
     User.find = () => ({ select: () => ({ lean: async () => [{ _id: "u_ok_1", githubIntegration: { connected: true, username: "octo", repoOwner: "octo", repoName: "rr", tokenEnc: encTok } }] }) });
     GithubWorkflowRun.find = () => ({ limit: () => ({ lean: async () => [{ _id: "run_ok_1", ownerId: "u_ok_1", githubRunId: "555111", status: "running", startedAt: new Date() }] }) });
     GithubWorkflowRun.updateOne = async (_q, u) => { patches.push(u.$set); return { modifiedCount: 1 }; };

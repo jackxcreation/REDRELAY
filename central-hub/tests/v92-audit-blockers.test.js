@@ -40,7 +40,7 @@ test("v9.2 Audit P1: Transient GitHub direct-lookup error (502/500) must NOT mar
   const pastPlannedEnd = new Date(Date.now() - 60 * 60 * 1000);
 
   try {
-    const encTok = encryptSecret("ghp_v92_transient_test_12345");
+    const encTok = encryptSecret("ghp_v92_transient_test_12345", "github-token");
     User.find = () => ({ select: () => ({ lean: async () => [{ _id: "u_v92_1", githubIntegration: { connected: true, username: "octo", repoOwner: "octo", repoName: "rr", tokenEnc: encTok } }] }) });
     GithubWorkflowRun.find = () => ({ limit: () => ({ lean: async () => [{ _id: "run_v92_1", ownerId: "u_v92_1", githubRunId: "777888", status: "running", startedAt: new Date(Date.now() - 90 * 60 * 1000), plannedEndsAt: pastPlannedEnd }] }) });
     GithubWorkflowRun.updateOne = async (_q, upd) => { patches.push(upd.$set); return { modifiedCount: 1 }; };

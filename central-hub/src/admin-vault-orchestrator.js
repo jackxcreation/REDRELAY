@@ -304,6 +304,19 @@ function normalizeIsoOrNull(v) {
 // Announcement is visible only when active, has a message, and now is inside
 // the optional [startsAt, expiresAt) window. Null bounds = unbounded
 // (preserves pre-schedule behavior exactly).
+// Only http(s) or same-site relative announcement links may reach the
+// public banner (blocks javascript:/data:/vbscript: href injection).
+function sanitizeAnnouncementLink(raw) {
+  const t = String(raw || "").trim().slice(0, 300);
+  if (!t) return "";
+  if (t.startsWith("/") && !t.startsWith("//") && !/[\s"'<>]/.test(t)) return t;
+  try {
+    const u = new URL(t);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.toString().slice(0, 300);
+  } catch {}
+  return "";
+}
+
 function isAnnouncementVisible(ann, nowMs) {
   if (!ann || !ann.active || !ann.message) return false;
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
@@ -967,7 +980,7 @@ function attachAdminVaultRoutes(app, deps) {
   app.get("/api/public/announcement", (_req, res) => {
     const ps = getPlatformSettings();
     const ann = isAnnouncementVisible(ps.announcement)
-      ? { active: true, level: ps.announcement.level || "info", message: ps.announcement.message, link: ps.announcement.link || "", linkText: ps.announcement.linkText || "Learn more", dismissible: ps.announcement.dismissible !== false, updatedAt: ps.announcement.updatedAt, startsAt: ps.announcement.startsAt || null, expiresAt: ps.announcement.expiresAt || null }
+      ? { active: true, level: ps.announcement.level || "info", message: ps.announcement.message, link: sanitizeAnnouncementLink(ps.announcement.link || ""), linkText: ps.announcement.linkText || "Learn more", dismissible: ps.announcement.dismissible !== false, updatedAt: ps.announcement.updatedAt, startsAt: ps.announcement.startsAt || null, expiresAt: ps.announcement.expiresAt || null }
       : null;
     res.json({ ok: true, announcement: ann, maintenance: { active: Boolean(ps.maintenanceMode), message: ps.maintenanceMessage || "" } });
   });
@@ -1218,7 +1231,7 @@ function attachAdminVaultRoutes(app, deps) {
       recordAdminAudit(req, { category: "SESSION", action: "admin_vault_session_revoked", ip: extractClientIp(req), message: "Revoked elevated Vault session " + req.params.sessionId });
       emitAdminEvent("vault_session_update", { revoked: req.params.sessionId });
       res.json({ ok: true, revoked: del.deletedCount || 0, message: "Elevated Vault session revoked." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/panic-lock", requireAdminVault, async (req, res) => {
@@ -1428,7 +1441,7 @@ function attachAdminVaultRoutes(app, deps) {
           METRICS_TOKEN: Boolean(process.env.METRICS_TOKEN)
         }
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 9. MODULE 2: USERS & 10-TAB PER-USER DIAGNOSTIC WORKSPACE (Phase 6)
@@ -1485,7 +1498,7 @@ function attachAdminVaultRoutes(app, deps) {
           };
         })
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   async function buildUserDiagnosticsPayload(userId) {
@@ -1644,7 +1657,7 @@ function attachAdminVaultRoutes(app, deps) {
       const payload = await buildUserDiagnosticsPayload(req.params.userId);
       if (!payload) return res.status(404).json({ ok: false, error: "User not found" });
       res.json(Object.assign({ ok: true }, payload));
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // Tab J: Read-Only Redacted Diagnostic Report Export (zero secrets, tokens, passwords, OTPs, URIs)
@@ -1702,7 +1715,7 @@ function attachAdminVaultRoutes(app, deps) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Content-Disposition", 'attachment; filename="redrelay-diagnostic-' + safeUser + "-" + Date.now() + '.json"');
       res.send(JSON.stringify(report, null, 2));
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/users/:userId/action", requireAdminVault, async (req, res) => {
@@ -1799,7 +1812,7 @@ function attachAdminVaultRoutes(app, deps) {
         return res.json({ ok: true, deleted: true, message: "User @" + target.username + " & all linked data permanently removed." });
       }
       return res.status(400).json({ ok: false, error: "Unknown user action" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 10. MODULE 3: GLOBAL FLEET & SAFE NODE REPAIR WORKBENCH (Phases 3 & 7)
@@ -1847,7 +1860,7 @@ function attachAdminVaultRoutes(app, deps) {
           };
         })
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/nodes/:nodeId/action", requireAdminVault, async (req, res) => {
@@ -1998,7 +2011,7 @@ function attachAdminVaultRoutes(app, deps) {
         });
         res.status(execErr.statusCode || 502).json({ ok: false, error: execErr.message });
       }
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/nodes/:nodeId/keys/scan", requireAdminVault, async (req, res) => {
@@ -2125,7 +2138,7 @@ function attachAdminVaultRoutes(app, deps) {
         delivery: { hub: true, telegram: tgSent, email: emSent },
         message: "Alert delivered to @" + targetUser.username + "'s Alert Center (Hub: OK" + (b.sendTelegram ? (", TG: " + (tgSent ? "OK" : "Skipped/Fail")) : "") + (b.sendEmail ? (", Email: " + (emSent ? "OK" : "Skipped/Fail")) : "") + ")"
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/alerts/:alertId/resolve", requireAdminVault, async (req, res) => {
@@ -2137,7 +2150,7 @@ function attachAdminVaultRoutes(app, deps) {
       recordAdminAudit(req, { ownerId: al.ownerId, targetUserId: al.ownerId, nodeId: al.nodeId, category: "SYSTEM", action: "admin_resolve_alert", level: "info", ip: extractClientIp(req), message: "Resolved alert " + al.code });
       emitAdminEvent("alert_update", { alertId: String(al._id) });
       res.json({ ok: true, message: "Alert marked resolved." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 11. MODULE 4: LIVE SESSIONS & SDK WEBSOCKET CONNECTIONS
@@ -2204,7 +2217,7 @@ function attachAdminVaultRoutes(app, deps) {
         }),
         wsClients
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/sessions/:sessionId/revoke", requireAdminVault, async (req, res) => {
@@ -2225,7 +2238,7 @@ function attachAdminVaultRoutes(app, deps) {
       recordAdminAudit(req, { ownerId: sessDoc ? sessDoc.userId : req.user._id, targetUserId: sessDoc ? sessDoc.userId : null, category: "SESSION", action: "admin_revoke_session", ip, message: "Revoked browser session " + req.params.sessionId });
       emitAdminEvent("session_update", { sessionId: req.params.sessionId });
       res.json({ ok: true, message: "Session revoked." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/ws-clients/kick", requireAdminVault, (req, res) => {
@@ -2266,7 +2279,7 @@ function attachAdminVaultRoutes(app, deps) {
           expiresAt: t.expiresAt, createdAt: t.createdAt
         }))
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/tokens/:tokenId/action", requireAdminVault, async (req, res) => {
@@ -2294,7 +2307,7 @@ function attachAdminVaultRoutes(app, deps) {
         return res.json({ ok: true, revoked: true, message: "Token revoked & live sockets closed." });
       }
       return res.status(400).json({ ok: false, error: "Unknown token action" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/security", requireAdminVault, async (req, res) => {
@@ -2308,7 +2321,7 @@ function attachAdminVaultRoutes(app, deps) {
         rateBucketsCount: rateBuckets ? rateBuckets.size : 0,
         recentEvents: probes.map((e) => ({ code: e.code, statusCode: e.statusCode, ip: e.ip, path: e.path, message: e.message, timestamp: e.timestamp }))
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/security/ip-ban", requireAdminVault, async (req, res) => {
@@ -2325,7 +2338,7 @@ function attachAdminVaultRoutes(app, deps) {
       await savePlatformSettings(ps, req.user.username);
       recordAdminAudit(req, { category: "CONFIG", action: "admin_ip_ban", ip: myIp, after: { ip: targetIp, reason }, message: "Globally banned IP " + targetIp + " (" + reason + ")" });
       res.json({ ok: true, bannedIps: ps.bannedIps, message: "Banned IP " + targetIp });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.delete("/api/_sys/v/security/ip-ban", requireAdminVault, async (req, res) => {
@@ -2336,7 +2349,7 @@ function attachAdminVaultRoutes(app, deps) {
       await savePlatformSettings(ps, req.user.username);
       recordAdminAudit(req, { category: "CONFIG", action: "admin_ip_unban", level: "info", ip: extractClientIp(req), after: { unbannedIp: targetIp }, message: "Unbanned IP " + targetIp });
       res.json({ ok: true, bannedIps: ps.bannedIps, message: "Unbanned IP " + targetIp });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/security/clear-limits", requireAdminVault, (req, res) => {
@@ -2364,7 +2377,7 @@ function attachAdminVaultRoutes(app, deps) {
         ghRuns: ghRuns.map(serializeWorkflowRunCanonical),
         snapshotsSummary: (snaps && snaps[0]) || { count: 0, totalBytes: 0, totalKeys: 0 }
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/github/reconcile", requireAdminVault, async (req, res) => {
@@ -2417,7 +2430,7 @@ function attachAdminVaultRoutes(app, deps) {
         return res.json({ ok: true, message: "Gateway auth cache invalidated." });
       }
       return res.status(400).json({ ok: false, error: "Unknown ops action" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 14. MODULE 7: CANONICAL SUPPORT TICKETS, ATTACHMENTS & SPONSOR TIPS (Phase 5)
@@ -2449,7 +2462,7 @@ function attachAdminVaultRoutes(app, deps) {
         pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
         tickets: rows.map(serializeVaultTicketSummary)
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/tickets/:ticketId", requireAdminVault, async (req, res) => {
@@ -2462,7 +2475,7 @@ function attachAdminVaultRoutes(app, deps) {
         t.unreadByAdmin = false;
       }
       res.json({ ok: true, ticket: serializeVaultTicketDetail(t) });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/tickets/:ticketId/attachments/:attId", requireAdminVault, async (req, res) => {
@@ -2476,13 +2489,19 @@ function attachAdminVaultRoutes(app, deps) {
       if (!att || !att.data) return res.status(404).json({ ok: false, error: "Attachment not found" });
 
       const rawBuf = Buffer.isBuffer(att.data) ? att.data : (att.data.buffer ? Buffer.from(att.data.buffer) : Buffer.from(att.data));
-      res.setHeader("Content-Type", att.mimeType || "application/octet-stream");
+      // Never trust the stored MIME: only allowlisted types render inline,
+      // everything else downloads as octet-stream under a CSP sandbox.
+      const VAULT_INLINE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "application/pdf"]);
+      const mime = String(att.mimeType || "").trim().toLowerCase().split(";")[0].trim();
+      const inlineOk = VAULT_INLINE_MIMES.has(mime) && (att.kind === "image" || att.kind === "video" || mime === "application/pdf");
+      res.setHeader("Content-Type", inlineOk ? mime : "application/octet-stream");
       res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       res.setHeader("Cache-Control", "no-store, private");
-      const disp = (att.kind === "image" || att.kind === "video") ? "inline" : "attachment";
+      const disp = inlineOk ? "inline" : "attachment";
       res.setHeader("Content-Disposition", disp + '; filename="' + String(att.filename || "attachment").replace(/[^a-zA-Z0-9._-]/g, "_") + '"');
       res.send(rawBuf);
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/tickets/:ticketId/reply", requireAdminVault, async (req, res) => {
@@ -2553,7 +2572,7 @@ function attachAdminVaultRoutes(app, deps) {
         delivery: { hub: true, telegram: tgOk, email: emOk },
         message: "Reply saved to conversation (Hub: OK" + (b.sendTelegram ? (", TG: " + (tgOk ? "OK" : "Skipped")) : "") + (b.sendEmail ? (", Email: " + (emOk ? "OK" : "Skipped")) : "") + ")"
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/tickets/:ticketId/status", requireAdminVault, async (req, res) => {
@@ -2571,7 +2590,7 @@ function attachAdminVaultRoutes(app, deps) {
       recordAdminAudit(req, { ownerId: t.ownerId, targetUserId: t.ownerId, category: "SYSTEM", action: "admin_ticket_status", level: "info", ip: extractClientIp(req), before: { status: prevStatus }, after: { status }, message: "Updated ticket " + t.ticketCode + " status -> " + status });
       emitAdminEvent("ticket_update", { ticketId: String(t._id), status });
       res.json({ ok: true, status, message: "Ticket " + t.ticketCode + " marked " + status + "." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.delete("/api/_sys/v/tickets/:ticketId", requireAdminVault, async (req, res) => {
@@ -2582,14 +2601,14 @@ function attachAdminVaultRoutes(app, deps) {
       recordAdminAudit(req, { ownerId: t.ownerId, targetUserId: t.ownerId, category: "SYSTEM", action: "admin_ticket_delete", ip: extractClientIp(req), message: "Deleted ticket " + t.ticketCode });
       emitAdminEvent("ticket_update", { ticketId: req.params.ticketId, deleted: true });
       res.json({ ok: true, deleted: true });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/tips", requireAdminVault, async (_req, res) => {
     try {
       const rows = await SponsorTip.find({}).sort({ createdAt: -1 }).limit(120).lean();
       res.json({ ok: true, tips: rows.map((t) => ({ id: String(t._id), tipCode: t.tipCode, channel: t.channel, amount: t.amount, currency: t.currency, utr: t.utr, supporterName: t.supporterName, username: t.username, note: t.note, status: t.status, createdAt: t.createdAt })) });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/tips/:tipId/status", requireAdminVault, async (req, res) => {
@@ -2600,7 +2619,7 @@ function attachAdminVaultRoutes(app, deps) {
       await SponsorTip.updateOne({ _id: req.params.tipId }, { $set: { status } });
       recordAdminAudit(req, { category: "SYSTEM", action: "admin_tip_status", level: "info", ip: extractClientIp(req), after: { tipId: req.params.tipId, status }, message: "Sponsor tip " + req.params.tipId + " -> " + status });
       res.json({ ok: true, status });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.delete("/api/_sys/v/tips/:tipId", requireAdminVault, async (req, res) => {
@@ -2609,7 +2628,7 @@ function attachAdminVaultRoutes(app, deps) {
       await SponsorTip.deleteOne({ _id: req.params.tipId });
       recordAdminAudit(req, { category: "SYSTEM", action: "admin_tip_delete", ip: extractClientIp(req), message: "Deleted sponsor tip " + req.params.tipId });
       res.json({ ok: true, deleted: true });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 15. MODULE 8: GLOBAL AUDIT LOGS, ERROR TRACKER & ALERTS (Paginated, Filtered, Stack-Redacted)
@@ -2660,7 +2679,7 @@ function attachAdminVaultRoutes(app, deps) {
         pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) },
         items: rows.map((a) => ({ id: String(a._id), category: a.category, action: a.action, level: a.level, actor: a.actor, ip: a.ip, nodeId: a.nodeId, message: a.message, meta: a.meta || null, timestamp: a.timestamp }))
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/logs/resolve-errors", requireAdminVault, async (req, res) => {
@@ -2675,7 +2694,7 @@ function attachAdminVaultRoutes(app, deps) {
       const r = await ErrorLog.updateMany({ resolved: false }, { $set: { resolved: true } });
       recordAdminAudit(req, { category: "SYSTEM", action: "admin_resolve_errors", level: "info", ip, after: { count: r.modifiedCount || 0 }, message: "Marked " + (r.modifiedCount || 0) + " errors resolved" });
       return res.json({ ok: true, count: r.modifiedCount || 0, message: "Marked " + (r.modifiedCount || 0) + " errors resolved." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 16. MODULE 9: PLATFORM BROADCAST & POLICY
@@ -2695,7 +2714,7 @@ function attachAdminVaultRoutes(app, deps) {
           active: Boolean(annIn.active),
           level: ["info", "warn", "critical", "success"].includes(annIn.level) ? annIn.level : "info",
           message: cleanStr(annIn.message || "", 320),
-          link: cleanStr(annIn.link || "", 300),
+          link: sanitizeAnnouncementLink(annIn.link || ""),
           linkText: cleanStr(annIn.linkText || "Learn more", 40),
           dismissible: annIn.dismissible !== false,
           updatedAt: new Date().toISOString(),
@@ -2720,7 +2739,7 @@ function attachAdminVaultRoutes(app, deps) {
       });
       emitAdminEvent("platform_update", { maintenanceMode: next.maintenanceMode });
       res.json({ ok: true, settings: next, message: "Platform settings saved & applied live!" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
 
@@ -2749,7 +2768,7 @@ function attachAdminVaultRoutes(app, deps) {
       });
       emitAdminEvent("flag_update", { key: def.key, value });
       res.json({ ok: true, flags: listFlags(next), message: "Flag " + def.key + " -> " + value });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 16C. PHASE 2A: PER-USER QUOTA EDITOR (enforcement lives in server.js
@@ -2774,7 +2793,7 @@ function attachAdminVaultRoutes(app, deps) {
       const target = await User.findById(req.params.userId).select("username quotas").lean();
       if (!target) return res.status(404).json({ ok: false, error: "User not found" });
       res.json(Object.assign({ ok: true }, await quotaPayload(target)));
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/users/:userId/quotas", requireAdminVault, async (req, res) => {
@@ -2812,7 +2831,7 @@ function attachAdminVaultRoutes(app, deps) {
       });
       emitAdminEvent("quota_update", { userId: String(target._id) });
       res.json(Object.assign({ ok: true, clampedTokens, message: "Quotas saved for @" + target.username }, await quotaPayload(target)));
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 16D. PHASE 2A: AUDIT SEARCH + CSV EXPORT (existing /logs route unchanged)
@@ -2833,7 +2852,7 @@ function attachAdminVaultRoutes(app, deps) {
           correlationId: a.correlationId || "", message: a.message, meta: a.meta || null, timestamp: a.timestamp
         }))
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/audit/export.csv", requireAdminVault, async (req, res) => {
@@ -2851,7 +2870,7 @@ function attachAdminVaultRoutes(app, deps) {
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", 'attachment; filename="redrelay-audit-' + Date.now() + '.csv"');
       res.send(buildAuditCsv(rows));
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 16E. PHASE 2A: LIVE BRIDGE BOARD (in-memory only, no DB queries)
@@ -2886,7 +2905,7 @@ function attachAdminVaultRoutes(app, deps) {
         vaultSessions: sessions.map((s) => ({ id: String(s._id), username: s.username, ip: s.ip, ua: s.userAgent, lastActiveAt: s.lastActiveAt, expiresAt: s.expiresAt, current: String(s._id) === String(req.adminVault._id) })),
         collections
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/vault-config", requireAdminVault, async (req, res) => {
@@ -2941,7 +2960,7 @@ function attachAdminVaultRoutes(app, deps) {
         return res.json({ ok: true, deleted: total, message: "Cleaned " + total + " stale records (sessions=" + (sDel.deletedCount || 0) + ", pairings=" + (pDel.deletedCount || 0) + ", resolvedErrors=" + (eDel.deletedCount || 0) + ")." });
       }
       return res.status(400).json({ ok: false, error: "Unknown vault config action" });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 17. MODULE 10: VIEW-ONLY IMPERSONATION (Phase 2B)
@@ -2971,7 +2990,7 @@ function attachAdminVaultRoutes(app, deps) {
         expiresAt: new Date(created.record.expiresAtMs).toISOString(),
         readOnly: true
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // Stop/status accept EITHER the elevated vault session OR a valid
@@ -3036,7 +3055,7 @@ function attachAdminVaultRoutes(app, deps) {
         }
         return res.json({ ok: true, stopped: Boolean(removed), impersonation: { active: false } });
       });
-    } catch (err) { return res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { return res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   // 18. MODULE 11: BACKUP / RESTORE CENTER (Phase 2B)
@@ -3089,7 +3108,7 @@ function attachAdminVaultRoutes(app, deps) {
         storageNote: ownerId ? null : "Hub-stored generations only; pass ownerId to include an owner's BYO-Mongo generations.",
         snapshots: manifests.map((m) => shapeSnapshotGeneration(m, aggByGen.get(m.generationId), nameById.get(String(m.ownerId)), lastGenByNode.get(m.logicalNodeId)))
       });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.get("/api/_sys/v/snapshots/export", requireAdminVault, async (req, res) => {
@@ -3118,7 +3137,7 @@ function attachAdminVaultRoutes(app, deps) {
       });
       res.setHeader("Content-Disposition", "attachment; filename=\"snapshot-metadata-" + generationId + ".json\"");
       res.json({ ok: true, exportedAt: new Date().toISOString(), metadataOnly: true, snapshot: shaped });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 
   app.post("/api/_sys/v/snapshots/capture", requireAdminVault, async (req, res) => {
@@ -3246,14 +3265,14 @@ function attachAdminVaultRoutes(app, deps) {
       const out = await runAtlasStorageGuard({ force: true, aggressive: Boolean(req.body && req.body.aggressive), actor: req.user.username });
       recordAdminAudit(req, { category: "SYSTEM", action: "admin_atlas_guard_run", level: "info", ip: extractClientIp(req), after: { cleaned: out.totalCleaned || 0 }, message: "Atlas Auto-Guard cleaned " + (out.totalCleaned || 0) + " records" });
       res.json({ ok: true, result: out, message: "Atlas Auto-Guard cleaned " + (out.totalCleaned || 0) + " stale record(s). Usage: " + (out.after ? out.after.pct + "%" : "N/A") });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
   app.post("/api/_sys/v/digest/send", requireAdminVault, async (req, res) => {
     try {
       const out = await sendDailyAdminDigest({ force: true, actor: req.user.username });
       recordAdminAudit(req, { category: "SYSTEM", action: "admin_digest_sent", level: "info", ip: extractClientIp(req), after: out, message: "Dispatched daily morning digest" });
       res.json({ ok: true, result: out, message: "Daily Morning Digest dispatched (TG=" + out.telegram + " | Email=" + out.email + ")." });
-    } catch (err) { res.status(500).json({ ok: false, error: err.message }); }
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
 }
 
@@ -3276,6 +3295,7 @@ module.exports = {
   listFlags,
   sanitizeFlagMeta,
   isAnnouncementVisible,
+  sanitizeAnnouncementLink,
   parseAnnouncementWindow,
   QUOTA_BOUNDS,
   validateQuotaInput,
