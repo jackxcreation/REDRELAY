@@ -138,6 +138,7 @@ class RedRelayViewModel(application: Application) : AndroidViewModel(application
             val annRes = runCatching { api.getPublicAnnouncement() }.getOrNull()
             val me = runCatching { api.getMe() }.getOrNull()
             val authed = me?.get("authenticated") == true
+            if (authed) WebSessionCookieBridge.syncHubToWebView(app)
             val userMap = me?.get("user") as? Map<*, *>
             val user = if (authed && userMap != null) {
                 val pm = userMap["profileMeta"] as? Map<*, *>
@@ -304,36 +305,48 @@ class RedRelayViewModel(application: Application) : AndroidViewModel(application
     fun showError(msg: String) = _ui.update { it.copy(globalError = msg, globalSuccess = null) }
     fun showSuccess(msg: String) = _ui.update { it.copy(globalSuccess = msg, globalError = null) }
 
+    private fun parseUserProfile(u: Map<*, *>?): HubUserProfile {
+        val pm = u?.get("profileMeta") as? Map<*, *>
+        val ga = u?.get("githubAuth") as? Map<*, *>
+        return HubUserProfile(
+            id = u?.get("id")?.toString().orEmpty(),
+            username = u?.get("username")?.toString().orEmpty(),
+            email = u?.get("email")?.toString().orEmpty(),
+            isAdmin = u?.get("isAdmin") == true,
+            displayName = pm?.get("displayName")?.toString().orEmpty(),
+            emailVerified = u?.get("emailVerified") == true,
+            avatarStyle = pm?.get("avatarStyle")?.toString() ?: "crimson",
+            avatarEmblem = pm?.get("avatarEmblem")?.toString() ?: "initials",
+            githubConnected = ga?.get("connected") == true
+        )
+    }
+
     // --- Authentication ---
     suspend fun login(identifier: String, password: String): Result<Unit> = runApiCall {
         val res = api.login(identifier.trim(), password, acceptedTerms = true)
-        val u = res["user"] as? Map<*, *>
+        WebSessionCookieBridge.syncHubToWebView(app)
+        val meUser = runCatching { api.getMe() }.getOrNull()?.get("user") as? Map<*, *>
+        val u = meUser ?: (res["user"] as? Map<*, *>)
         _ui.update {
             it.copy(
                 authenticated = true,
                 offlineLocalAccess = false,
-                user = HubUserProfile(
-                    id = u?.get("id")?.toString().orEmpty(),
-                    username = u?.get("username")?.toString().orEmpty(),
-                    email = u?.get("email")?.toString().orEmpty()
-                )
+                user = parseUserProfile(u)
             )
         }
         refreshFleetAndOverview()
     }
 
     suspend fun signup(username: String, email: String, password: String): Result<Unit> = runApiCall {
-        val res = api.signup(username.trim(), email.trim(), password)
-        val u = res["user"] as? Map<*, *>
+        val res = api.signup(username.trim(), email.trim(), password, acceptedTerms = true)
+        WebSessionCookieBridge.syncHubToWebView(app)
+        val meUser = runCatching { api.getMe() }.getOrNull()?.get("user") as? Map<*, *>
+        val u = meUser ?: (res["user"] as? Map<*, *>)
         _ui.update {
             it.copy(
                 authenticated = true,
                 offlineLocalAccess = false,
-                user = HubUserProfile(
-                    id = u?.get("id")?.toString().orEmpty(),
-                    username = u?.get("username")?.toString().orEmpty(),
-                    email = u?.get("email")?.toString().orEmpty()
-                )
+                user = parseUserProfile(u)
             )
         }
         refreshFleetAndOverview()

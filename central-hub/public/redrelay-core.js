@@ -164,7 +164,7 @@ $("cfmOkBtn").addEventListener("click", async () => {
 async function api(url, opts) {
   const o = opts || {};
   const headers = Object.assign({ "X-Requested-With": "RedRelayUI" }, o.headers || {});
-  const fetchOpts = Object.assign({}, o, { headers, credentials: "same-origin" });
+  const fetchOpts = Object.assign({ cache: "no-store" }, o, { headers, credentials: "same-origin" });
   if (o.body && typeof o.body === "object") {
     headers["Content-Type"] = "application/json";
     fetchOpts.body = JSON.stringify(o.body);

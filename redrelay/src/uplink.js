@@ -327,11 +327,18 @@ class HubUplink {
         }
         if (msg.action === "github_retire") {
           writeAudit("[CONTROL] Retire requested by Hub");
+          this.stopping = true; clearTimeout(this.reconnectTimer);
           replyOk({ retiring: true });
           setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Retired by Hub"); } catch {} }, 250);
           return;
         }
-        if (msg.action === "graceful_disconnect") { writeAudit("[CONTROL] Graceful disconnect requested"); replyOk({ disconnecting: true }); setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Requested by dashboard"); } catch {} }, 200); return; }
+        if (msg.action === "graceful_disconnect") {
+          writeAudit("[CONTROL] Graceful disconnect requested");
+          this.stopping = true; clearTimeout(this.reconnectTimer);
+          replyOk({ disconnecting: true });
+          setTimeout(() => { if (this.ws) try { this.ws.close(1000, "Requested by dashboard"); } catch {} }, 200);
+          return;
+        }
       }
     } catch (err) { return replyErr(err); }
     finally { if (reqId) this.activeRequests.delete(reqId); }

@@ -354,6 +354,7 @@ class CentralHubApiClient internal constructor(
             .url(url)
             .header("Accept", "application/json")
             .header("X-Requested-With", "RedRelayUI")
+        if (path.startsWith("/api/auth/")) builder.header("Cache-Control", "no-store")
 
         val jsonBody = if (body != null) (if (includeNulls) gsonWithNulls else gson).toJson(body) else if (method != "GET" && method != "HEAD") "{}" else null
         val reqBody = jsonBody?.let { it.toRequestBody("application/json".toMediaType()) }
@@ -418,7 +419,9 @@ class CentralHubApiClient internal constructor(
                     path != "/api/auth/signup" &&
                     path != "/api/auth/me" &&
                     path != "/api/auth/forgot-password" &&
-                    path != "/api/auth/reset-password"
+                    path != "/api/auth/reset-password" &&
+                    path != "/api/auth/change-password" &&
+                    path != "/api/auth/delete-account"
                 ) {
                     clearLocalSession()
                     onUnauthorized?.invoke()
@@ -447,8 +450,8 @@ class CentralHubApiClient internal constructor(
     suspend fun login(identifier: String, password: String, acceptedTerms: Boolean = true): Map<String, Any?> =
         request("POST", "/api/auth/login", mapOf("identifier" to identifier, "password" to password, "acceptedTerms" to acceptedTerms))
 
-    suspend fun signup(username: String, email: String, password: String): Map<String, Any?> =
-        request("POST", "/api/auth/signup", mapOf("username" to username, "email" to email, "password" to password))
+    suspend fun signup(username: String, email: String, password: String, acceptedTerms: Boolean = true): Map<String, Any?> =
+        request("POST", "/api/auth/signup", mapOf("username" to username, "email" to email, "password" to password, "acceptedTerms" to acceptedTerms))
 
     suspend fun logout() {
         runCatching { request("POST", "/api/auth/logout") }

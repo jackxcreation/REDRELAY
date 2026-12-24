@@ -676,6 +676,8 @@ class HubUplinkClient(
                                 pushTelemetry()
                             }
                             "graceful_disconnect", "github_retire" -> {
+                                stopping = true
+                                reconnectJob?.cancel()
                                 replyOk(mapOf("disconnecting" to true))
                                 ws?.close(1000, "Requested by Hub")
                             }

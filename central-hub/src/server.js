@@ -378,10 +378,16 @@ function safeError(res, err, fallbackMsg, reqCtx) {
 }
 
 function setSessionCookie(req, res, rawToken, maxAgeSec) {
-  const secure = process.env.COOKIE_SECURE === "true" || req.secure || req.headers["x-forwarded-proto"] === "https";
+  const xfProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+  const forceInsecure = String(process.env.COOKIE_SECURE || "").toLowerCase() === "false";
+  const secure = !forceInsecure && (process.env.COOKIE_SECURE === "true" || req.secure || xfProto === "https");
   const parts = [COOKIE_NAME + "=" + encodeURIComponent(rawToken), "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=" + maxAgeSec];
   if (secure) parts.push("Secure");
-  res.setHeader("Set-Cookie", parts.join("; "));
+  const cookieStr = parts.join("; ");
+  const prev = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : null;
+  if (!prev) res.setHeader("Set-Cookie", cookieStr);
+  else if (Array.isArray(prev)) res.setHeader("Set-Cookie", prev.concat([cookieStr]));
+  else res.setHeader("Set-Cookie", [String(prev), cookieStr]);
 }
 
 async function resolveSessionUser(req) {
@@ -755,6 +761,7 @@ app.get("/api/auth/providers", (req, res) => {
 });
 
 app.get("/api/auth/me", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
   try {
     const r = await resolveSessionUser(req);
     if (!r) return res.json({ ok: true, authenticated: false, user: null });
@@ -873,7 +880,7 @@ app.post("/api/auth/login", async (req, res) => {
     if (user.suspended) return res.status(403).json({ ok: false, error: "Account suspended. Contact support." });
     const rawTok = randomHex(32);
     await Promise.all([
-      Session.create({ tokenHash: sha256(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) }),
+      Session.create({ tokenHash: hmacTokenHash(rawTok), userId: user._id, ip, userAgent: String(req.headers["user-agent"] || "Browser").slice(0, 120), status: "active", lastActiveAt: new Date(), expiresAt: new Date(Date.now() + SESSION_TTL_MS) }),
       User.updateOne({ _id: user._id }, { $set: Object.assign({ lastLoginAt: new Date(), lastLoginIp: ip }, req.body && req.body.acceptedTerms ? { legalAcceptedAt: new Date(), legalVersion: "2026-12" } : {}), $inc: { loginCount: 1 } })
     ]);
     recordAuditLog({ ownerId: user._id, category: "SESSION", action: "user_login", level: "info", actor: user.username, ip, correlationId: req.correlationId, message: "User signed in from " + ip });
@@ -2909,6 +2916,7 @@ app.use(express.static(PUBLIC_DIR, {
 }));
 
 app.get("/login", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
   const { dbReady, session } = await resolveSessionUserSafe(req);
   if (dbReady && session) {
     return res.redirect(302, sanitizeNextPath(req.query.next));
@@ -2917,6 +2925,7 @@ app.get("/login", async (req, res) => {
 });
 
 app.get("/signup", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
   const { dbReady, session } = await resolveSessionUserSafe(req);
   if (dbReady && session) {
     return res.redirect(302, sanitizeNextPath(req.query.next));
@@ -2941,6 +2950,7 @@ app.get("/", (req, res) => {
 });
 
 app.get(["/pair", "/dashboard", "/console"], async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
   const { dbReady, session } = await resolveSessionUserSafe(req);
   if (dbReady && !session) {
     const targetNext = req.originalUrl ? sanitizeNextPath(req.originalUrl) : "";

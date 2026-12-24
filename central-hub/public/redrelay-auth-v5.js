@@ -99,7 +99,7 @@
   }
 
   // Redirect already-authenticated users cleanly to console / safeNext
-  fetch("/api/auth/me", { credentials: "same-origin" })
+  fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" })
     .then((r) => r.json())
     .then((d) => {
       if (d && d.ok && d.authenticated) {
@@ -167,9 +167,9 @@
       if (tEl && titleText) tEl.textContent = titleText;
       if (sEl && subText) sEl.textContent = subText;
       ov.classList.remove("hidden");
-      setTimeout(() => location.assign(safeNext), 520);
+      setTimeout(() => location.replace(safeNext), 520);
     } else {
-      location.assign(safeNext);
+      location.replace(safeNext);
     }
   }
 
