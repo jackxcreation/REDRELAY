@@ -870,7 +870,7 @@
           <div class="field">
             <label>Master REDIS_PASSWORD (Active: <span id="mpHint" class="mono">--</span>)</label>
             <div class="flex gap-6">
-              <input id="setMasterPassIn" type="password" placeholder="Paste exact old REDIS_PASSWORD or blank to auto-generate" />
+              <input id="setMasterPassIn" type="password" placeholder="Paste existing password or leave blank" />
               <button type="button" class="btn btn-sm" id="saveMasterPassBtn">Set / Rotate</button>
             </div>
           </div>
@@ -913,7 +913,7 @@
         </div>
         <div class="flex gap-8 wrap">
           <button type="button" class="btn btn-sm" id="savePrivacyBtn">Save Privacy Settings to Phone</button>
-          <button type="button" class="btn btn-danger btn-sm" id="clearTelemetryBtn">🗑️ Wipe Stored Hub Telemetry &amp; GPS</button>
+          <button type="button" class="btn btn-danger btn-sm" id="clearTelemetryBtn">Wipe Stored Hub Telemetry &amp; GPS</button>
         </div>
       </div>
 
@@ -953,7 +953,7 @@
 <div id="linkGuideModal" class="modal-bg hidden" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
-      <h3>Link a New Android Phone</h3>
+      <h3>Link a New Edge or Cloud Node</h3>
       <button type="button" class="btn btn-ghost btn-sm" data-action="close-modal" data-modal="linkGuideModal">✕</button>
     </div>
     <p class="muted mb-10" style="font-size:13px;line-height:1.5;">
@@ -965,7 +965,7 @@
     <div class="code-box mb-14" id="linkRelinkCmd">redrelay link</div>
     <div class="flex justify-between">
       <button type="button" class="btn btn-ghost btn-sm" data-action="copy-el" data-target="linkRelinkCmd">Copy Relink Cmd</button>
-      <button type="button" class="btn btn-sm" data-action="copy-el" data-target="linkInstallCmd">📋 Copy Install Cmd</button>
+      <button type="button" class="btn btn-sm" data-action="copy-el" data-target="linkInstallCmd">Copy Install Cmd</button>
     </div>
   </div>
 </div>

@@ -2069,8 +2069,8 @@
       '<div class="field">' +
         '<label>1. Create Service-Scoped Credential (Isolated Per Render Service)</label>' +
         '<div class="flex gap-8 mb-10 wrap">' +
-          '<input id="v5ScopedSvcName" placeholder="Service name (e.g. render-redis-1)" style="flex:1;min-width:150px;" />' +
-          '<input id="v5ScopedSvcId" placeholder="Optional srv-xxx lock" style="width:155px;" />' +
+          '<input id="v5ScopedSvcName" placeholder="e.g. render-redis-1" style="flex:1.2;min-width:170px;" />' +
+          '<input id="v5ScopedSvcId" placeholder="srv-xxx (optional)" style="flex:1;min-width:150px;" />' +
           '<button type="button" class="btn btn-sm" id="v5GenCloudKeyBtn">Create Scoped Key</button>' +
         "</div>" +
         '<div id="v5CloudKeyOut" class="code-box hidden mb-10" style="color:#10b981;font-weight:700;"></div>' +
@@ -2100,8 +2100,13 @@
       if (!box) return;
       try {
         const r = await window.api("/api/cloud/credentials");
-        const list = r.credentials || [];
-        if (!list.length) { box.innerHTML = "No service-scoped credentials yet."; return; }
+        /* filter render-only creds */
+        const list = (r.credentials || []).filter((c) => {
+          if (c.provider && c.provider !== "render") return false;
+          if (/^gh-redrelay-cloud-runner/i.test(String(c.serviceName || ""))) return false;
+          return true;
+        });
+        if (!list.length) { box.innerHTML = "No Render service credentials yet — create one above."; return; }
         box.innerHTML = list.map((c) =>
           '<div class="flex justify-between items-center gap-6" style="padding:6px 8px;border:1px solid var(--border);border-radius:8px;margin-bottom:5px;">' +
             '<span class="mono"><strong>' + window.esc(c.serviceName) + "</strong> " + window.esc(c.secretHint) + ' <span class="badge ' + (c.status === "rotating" ? "b-amber" : "b-green") + '">' + window.esc(c.status) + "</span>" + (c.allowedServiceId ? (" · " + window.esc(c.allowedServiceId)) : "") + "</span>" +

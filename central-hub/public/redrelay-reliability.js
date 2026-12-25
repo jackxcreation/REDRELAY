@@ -104,8 +104,8 @@
           '<div class="flex gap-8 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrAlResolveAllBtn">✓ Resolve All Open</button>' +
             '<button type="button" class="btn btn-cyan btn-sm" id="rrAlAckAllBtn">Ack All</button>' +
-            '<button type="button" class="btn btn-amber btn-sm" id="rrAlSnooze1hBtn">🔕 Snooze 1h</button>' +
-            '<button type="button" class="btn btn-ghost btn-sm" id="rrAlSimBtn">⚡ Test Alert</button>' +
+            '<button type="button" class="btn btn-amber btn-sm" id="rrAlSnooze1hBtn">Snooze 1h</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="rrAlSimBtn">Test Alert</button>' +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrAlRefBtn" title="Refresh Alerts" aria-label="Refresh Alerts">↻</button>' +
           "</div>" +
         "</div>" +
@@ -348,14 +348,19 @@
       if (rEl) rEl.value = String(val);
     });
 
-    const setSen = (id, curVal, limit, unit) => {
+    const setSen = (id, curVal, limit, unit, invertLow = false) => {
       const txt = document.getElementById(id + "_txt");
       const bar = document.getElementById(id + "_bar");
-      if (txt) txt.textContent = curVal != null ? (curVal + unit + " / " + limit + unit) : "N/A";
+      if (txt) txt.textContent = curVal != null ? (curVal + unit + " / " + (invertLow ? "100" : limit) + unit) : "N/A";
       if (bar) {
-        const pct = curVal != null && limit > 0 ? Math.min(100, Math.round((curVal / limit) * 100)) : 0;
+        const denom = invertLow ? 100 : limit;
+        const pct = curVal != null && denom > 0 ? Math.min(100, Math.round((curVal / denom) * 100)) : 0;
         bar.style.width = pct + "%";
-        bar.style.background = pct >= 95 ? "var(--red)" : pct >= 75 ? "var(--amber)" : "var(--cyan)";
+        if (invertLow) {
+          bar.style.background = curVal == null ? "var(--cyan)" : curVal <= limit ? "var(--red)" : curVal <= (limit + 15) ? "var(--amber)" : "var(--green)";
+        } else {
+          bar.style.background = pct >= 95 ? "var(--red)" : pct >= 75 ? "var(--amber)" : "var(--cyan)";
+        }
       }
     };
     setSen("rrAlSenLat", sen.p95Ms, cfg.latencyP95Ms, "ms");
@@ -363,7 +368,7 @@
     setSen("rrAlSenCpu", sen.cpuPct, cfg.cpuPct, "%");
     setSen("rrAlSenMem", sen.memPct, cfg.memoryPct, "%");
     setSen("rrAlSenTemp", sen.tempC, cfg.tempC, "°C");
-    setSen("rrAlSenBat", sen.batteryPct, 100, "%");
+    setSen("rrAlSenBat", sen.batteryPct, cfg.batteryLowPct || 15, "%", true);
     setSen("rrAlSenQueue", sen.queueDepth, cfg.queueDepth, "");
 
     const whIn = document.getElementById("rrAlWhIn");

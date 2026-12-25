@@ -438,13 +438,13 @@
     github: {
       title: "GITHUB ACTIONS — BLUE-GREEN ORCHESTRATOR",
       preview:
-        '<span class="ty">[Hub Dispatch]</span> Workflow v3 synced (redrelay@3.2.7)\n' +
+        '<span class="ty">[Hub Dispatch]</span> Workflow v5 synced (redrelay@3.2.7)\n' +
         '<span class="tc">[Slot Secret ]</span> Dynamic inputs.slot_id -> REDRELAY_CLOUD_KEY_B\n' +
         '<span class="tc">[Runner Boot ]</span> Stopping default systemd redis-server...\n' +
         '<span class="tg">[Runner Live ]</span> ACL-hardened Redis UP + WSS Connected\n' +
         '<span class="tg">[Blue-Green  ]</span> Slot A fenced -> Snapshot restored -> Bridge flushed!',
       steps: [
-        { t: "Connect GitHub OAuth or Scoped PAT", tag: "WORKFLOW v3", p: "Open GitHub Workflows in Central Hub and connect GitHub. Hub automatically creates a private runner repo with dynamic per-slot secrets.", c: "Console -> GitHub Workflows -> Connect GitHub" },
+        { t: "Connect GitHub OAuth or Scoped PAT", tag: "WORKFLOW v5", p: "Open GitHub Workflows in Central Hub and connect GitHub. Hub automatically creates a private runner repo with dynamic per-slot secrets.", c: "Console -> GitHub Workflows -> Connect GitHub" },
         { t: "Attach Durable MongoDB Bridge (Optional)", tag: "ZERO-LOSS", p: "Add a public TLS MongoDB Atlas URI so live writes during 30s runner rotations replay atomically via Lua dedup.", c: "Bridge Policy: persistent_mongodb (SSRF-guarded)" },
         { t: "Enable Emergency Failover Backup", tag: "HA BACKUP", p: "Turn on Emergency Backup — if your Phone/PC goes offline, Hub auto-dispatches a runner, restores your latest snapshot, and routes existing URIs.", c: "Console -> GitHub Workflows -> Launch Workflow" }
       ]

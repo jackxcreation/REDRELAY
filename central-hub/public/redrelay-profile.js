@@ -632,7 +632,7 @@
         if (c.live) {
           return '<div class="rr-pf-road-card voted">' +
             '<div><div class="flex justify-between items-center mb-4"><strong style="font-size:13px;">' + esc(c.name) + '</strong><span class="badge b-green">' + esc(c.badge) + '</span></div><div class="muted text-xs">' + esc(c.desc) + '</div></div>' +
-            '<button type="button" class="btn btn-cyan btn-xs" data-pf-jump-tg="1">Configure Interactive Bot</button>' +
+            (c.id === "s3_r2_backup" ? '<button type="button" class="btn btn-cyan btn-xs" data-pf-jump-s3="1">Configure S3 / R2 DR</button>' : '<button type="button" class="btn btn-cyan btn-xs" data-pf-jump-tg="1">Configure Interactive Bot</button>') +
           '</div>';
         }
         const v = votes.has(c.id);
@@ -903,6 +903,9 @@
       if (ev.target && ev.target.closest && ev.target.closest("[data-pf-jump-tg]")) {
         const card = document.getElementById("rrPfCardTg");
         if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      if (ev.target && ev.target.closest && ev.target.closest("[data-pf-jump-s3]")) {
+        if (typeof window.switchTab === "function") window.switchTab("backups");
       }
     });
 

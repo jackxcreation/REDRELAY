@@ -163,7 +163,7 @@
             '<button type="button" class="rr-ov-mode-btn active" data-ov-mode="hybrid">Hybrid</button>' +
             '<button type="button" class="rr-ov-mode-btn" data-ov-mode="pro">Pro Ops</button>' +
           "</div>" +
-          '<button type="button" class="btn btn-ghost btn-xs" id="rrOvSoundBtn" title="Toggle Alert Chime">🔕 Sound: OFF</button>' +
+          '<button type="button" class="btn btn-ghost btn-xs" id="rrOvSoundBtn" title="Toggle Alert Chime">Sound: OFF</button>' +
         "</div>" +
       "</div>" +
 
@@ -555,7 +555,7 @@
     const dbStrip = document.getElementById("rrOvDbStrip");
     if (dbStrip) {
       dbStrip.innerHTML = (overviewCache.dbs || []).map((d) =>
-        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)">D' + d.db + "<small>" + d.keys + "</small></button>"
+        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)"><span class="rr-db-idx">DB' + d.db + '</span><small>' + d.keys + ' keys</small></button>"
       ).join("");
     }
 
@@ -576,7 +576,7 @@
       experienceMode = overviewCache.prefs.experienceMode || experienceMode;
       alertSoundOn = Boolean(overviewCache.prefs.alertSound);
       const sb = document.getElementById("rrOvSoundBtn");
-      if (sb) sb.textContent = alertSoundOn ? "🔔 Sound: ON" : "🔕 Sound: OFF";
+      if (sb) sb.textContent = alertSoundOn ? "Sound: ON" : "Sound: OFF";
       applyExperienceModeUi();
     }
 
@@ -734,7 +734,7 @@
     on("rrOvAutoSel", "change", (e) => { autoSyncSec = Number(e.target.value || 0); startAutoSync(); savePrefs(); });
     on("rrOvSoundBtn", "click", () => {
       alertSoundOn = !alertSoundOn;
-      document.getElementById("rrOvSoundBtn").textContent = alertSoundOn ? "🔔 Sound: ON" : "🔕 Sound: OFF";
+      document.getElementById("rrOvSoundBtn").textContent = alertSoundOn ? "Sound: ON" : "Sound: OFF";
       if (alertSoundOn) playSubtleChime(false);
       savePrefs();
     });

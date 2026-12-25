@@ -217,7 +217,7 @@
     const redisAdvCard = document.createElement("div");
     redisAdvCard.className = "card";
     redisAdvCard.innerHTML =
-      '<div class="card-title"><span>Live Engine Durability, Frame Caps &amp; Audit</span><button type="button" class="btn btn-sm" id="rrSaveRedisAdvBtn">Apply to Node</button></div>' +
+      '<div class="card-title" style="flex-wrap:nowrap;gap:8px;"><span>Live Engine Durability &amp; Audit</span><button type="button" class="btn btn-sm" style="flex-shrink:0;white-space:nowrap;" id="rrSaveRedisAdvBtn">Apply to Node</button></div>' +
       '<div class="rr-toggle-list mb-14">' +
         switchToggleHtml("rrSetAof", "AOF Persistence (appendonly everysec)", "Runs live CONFIG SET appendonly yes/no on local Redis and updates redis.conf.", true, "DURABLE", "b-green", "aof persistence disk durability") +
         switchToggleHtml("rrSetAuditWrites", "Audit Log All Writes & Deletes", "Record every SET/HSET/DEL/EXPIRE mutation in the live node audit ring.", true, "AUDIT", "b-cyan", "audit log writes") +
@@ -235,10 +235,10 @@
         "</select>" +
       "</div>" +
       '<div class="flex gap-8 wrap mt-12">' +
-        '<button type="button" class="btn btn-cyan btn-xs" data-set-act="bgsave">💾 BGSAVE Now</button>' +
-        '<button type="button" class="btn btn-ghost btn-xs" data-set-act="slowlog">🧹 Clear Slowlog</button>' +
-        '<button type="button" class="btn btn-amber btn-xs" data-set-act="restart-redis">🔄 Restart Redis</button>' +
-        '<button type="button" class="btn btn-ghost btn-xs" data-set-act="doctor">🩺 Run Doctor</button>' +
+        '<button type="button" class="btn btn-cyan btn-xs" data-set-act="bgsave">BGSAVE Now</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-set-act="slowlog">Clear Slowlog</button>' +
+        '<button type="button" class="btn btn-amber btn-xs" data-set-act="restart-redis">Restart Redis</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" data-set-act="doctor">Run Doctor</button>' +
       "</div>";
     redisGrid.appendChild(redisAdvCard);
     paneRedis.appendChild(redisGrid);
@@ -287,7 +287,7 @@
           sliderHtml("rrSetBkpRet", "Backup Retention Count", "Number of verified snapshots retained locally before rotating oldest.", 1, 50, 1, 10, " copies", "backup retention count") +
           '<div class="flex gap-8 wrap mt-12">' +
             '<button type="button" class="btn btn-sm" id="rrSaveBkpBtn">Save Backup Schedule</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" data-set-act="create-backup">💾 Create Verified Backup Now</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" data-set-act="create-backup">Create Verified Backup Now</button>' +
           "</div>" +
         "</div>" +
         '<div class="card">' +
@@ -302,7 +302,7 @@
           "</div>" +
           '<div class="grid grid-2" style="gap:10px;">' +
             '<div class="field" data-set-search="s3 access key"><label>Access Key ID</label><input id="rrSetS3Ak" placeholder="AKIA... / R2 Access Key" autocomplete="off" /></div>' +
-            '<div class="field" data-set-search="s3 secret key"><label>Secret Access Key (Write-Only)</label><input id="rrSetS3Sk" type="password" placeholder="Leave blank to keep saved secret" autocomplete="new-password" /></div>' +
+            '<div class="field" data-set-search="s3 secret key"><label>Secret Access Key (Write-Only)</label><input id="rrSetS3Sk" type="password" placeholder="Blank = keep saved secret" autocomplete="new-password" /></div>' +
           "</div>" +
           '<div class="field" data-set-search="s3 prefix"><label>Key Prefix</label><input id="rrSetS3Prefix" value="redrelay-backups/" /></div>' +
           '<button type="button" class="btn btn-sm" id="rrSaveS3Btn">Save Offsite S3 Config</button>' +
@@ -364,7 +364,7 @@
       '<div class="flex justify-between items-center wrap gap-12">' +
         '<div><strong style="font-size:13.5px;">Graceful WSS Reconnect / Node Unlink</strong><div class="muted text-xs">Safely bounce the node WebSocket uplink, or permanently revoke this node\'s secret &amp; API tokens.</div></div>' +
         '<div class="flex gap-8 wrap">' +
-          '<button type="button" class="btn btn-amber btn-sm" data-set-act="safe-disconnect">🔌 Safe Disconnect Uplink</button>' +
+          '<button type="button" class="btn btn-amber btn-sm" data-set-act="safe-disconnect">Safe Disconnect Uplink</button>' +
           '<button type="button" class="btn btn-danger btn-sm" data-set-act="unlink-node">Unlink &amp; Revoke Node</button>' +
         "</div>" +
       "</div>";

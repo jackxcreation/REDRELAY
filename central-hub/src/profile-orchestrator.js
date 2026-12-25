@@ -27,7 +27,7 @@ const AVATAR_THEMES = [
 const UPCOMING_CONNECTORS = [
   { id: "telegram_bot_commands", name: "Telegram Interactive Bot", badge: "LIVE NOW", live: true, desc: "Run /status, /ping, /keys, /failover and /panic_revoke straight from your linked Official RedRelay Telegram Bot." },
   { id: "passkey_sso", name: "Passkeys & WebAuthn 2FA", badge: "SECURITY", desc: "Passwordless fingerprint / hardware key login with instant step-up approval." },
-  { id: "s3_r2_backup", name: "Cloudflare R2 & AWS S3 Vault", badge: "STORAGE", desc: "Auto-ship encrypted RRB3 snapshots directly to zero-egress object storage." },
+  { id: "s3_r2_backup", name: "Cloudflare R2 & AWS S3 Vault", badge: "LIVE NOW", live: true, desc: "Auto-ship encrypted RRB3 snapshots directly to zero-egress object storage." },
   { id: "vercel_env_sync", name: "Vercel & Netlify Auto-Env", badge: "DEVOPS", desc: "One-click sync of rotated REDRELAY_URI tokens straight into deployment envs." },
   { id: "whatsapp_alerts", name: "WhatsApp Cloud Alert Bridge", badge: "MOBILE", desc: "Critical outage and thermal warnings delivered via Meta WhatsApp Business API." }
 ];

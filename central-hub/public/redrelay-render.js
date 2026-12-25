@@ -115,27 +115,27 @@
       '<div data-ren-pane="connect" class="hidden">' +
         '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
-            '<div class="card-title"><span>Connect Render — bas API key daalo</span><span class="badge b-green">HUB SAB KAREGA</span></div>' +
-            '<p class="muted text-sm">Phone nahi hai? Koi baat nahi. Apne Render account ki API key paste karo — hub khud tumhare Render par RedRelay node service banayega, install karega aur pair kar dega. Tumhe dashboard me kuch nahi karna.</p>' +
-            '<div class="field"><label>Render API Key (Dashboard → Account Settings → API Keys, Services read &amp; write)</label><input id="rrRenApiKeyIn" type="password" placeholder="rnd_..." autocomplete="new-password" /></div>' +
+            '<div class="card-title"><span>Connect Render &mdash; 1-Click API Provisioning</span><span class="badge b-green">AUTO-MANAGED</span></div>' +
+            '<p class="muted text-sm">No spare phone or PC? Paste your Render account API key below &mdash; Central Hub automatically creates, configures, and pairs your dedicated RedRelay Redis service on Render.</p>' +
+            '<div class="field"><label>Render API Key (Dashboard &rarr; Account Settings &rarr; API Keys, Services read &amp; write)</label><input id="rrRenApiKeyIn" type="password" placeholder="rnd_..." autocomplete="new-password" /></div>' +
             '<div class="field hidden" id="rrRenWorkspaceField"><label>Workspace</label><select id="rrRenWorkspaceSel"></select></div>' +
             '<div class="grid grid-3" style="gap:10px;">' +
               '<div class="field"><label>Node / Service Name</label><input id="rrRenConnectNameIn" placeholder="redrelay-cloud-node" /></div>' +
-              '<div class="field"><label>Region</label><select id="rrRenConnectRegionSel"><option value="singapore">Singapore (India ke paas)</option><option value="oregon">Oregon</option><option value="frankfurt">Frankfurt</option><option value="ohio">Ohio</option><option value="virginia">Virginia</option></select></div>' +
-              '<div class="field"><label>Plan</label><select id="rrRenConnectPlanSel"><option value="free">Free (15m idle = sleep)</option><option value="starter">Starter (hamesha on, paid)</option></select></div>' +
+              '<div class="field"><label>Region</label><select id="rrRenConnectRegionSel"><option value="singapore">Singapore (Asia-Pacific)</option><option value="oregon">Oregon (US West)</option><option value="frankfurt">Frankfurt (EU)</option><option value="ohio">Ohio (US East)</option><option value="virginia">Virginia (US East)</option></select></div>' +
+              '<div class="field"><label>Plan</label><select id="rrRenConnectPlanSel"><option value="free">Free (sleeps after 15m idle)</option><option value="starter">Starter (always on, paid)</option></select></div>' +
             '</div>' +
             '<div class="flex gap-8 wrap mt-8">' +
-              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectValidateBtn">1. Key Check Karo</button>' +
-              '<button type="button" class="btn btn-sm" id="rrRenConnectProvisionBtn">🚀 Connect &amp; Create My Cloud Node</button>' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectValidateBtn">1. Verify API Key</button>' +
+              '<button type="button" class="btn btn-sm" id="rrRenConnectProvisionBtn">2. Connect &amp; Deploy Cloud Node</button>' +
             '</div>' +
-            '<div class="muted text-xs mt-8">Key encrypted store hoti hai, kabhi wapas nahi dikhti, aur created service ke andar kabhi nahi jaati. Disconnect par key bhool jati hai.</div>' +
+            '<div class="muted text-xs mt-8">Your API key is encrypted at rest (AES-256-GCM), never shown again, and never injected into the created Render service. Disconnecting erases the stored key immediately.</div>' +
           '</div>' +
           '<div class="card">' +
-            '<div class="card-title"><span>Mera Cloud Node</span><span class="badge b-purple">STATUS</span></div>' +
+            '<div class="card-title"><span>My Managed Render Node</span><span class="badge b-purple">STATUS</span></div>' +
             '<div id="rrRenConnectStatusBox" class="muted text-sm">Loading...</div>' +
             '<div class="flex gap-8 wrap mt-12">' +
-              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectWakeBtn">⚡ Wake Node</button>' +
-              '<button type="button" class="btn btn-ghost btn-sm" id="rrRenConnectRefreshBtn">↻ Refresh Status</button>' +
+              '<button type="button" class="btn btn-cyan btn-sm" id="rrRenConnectWakeBtn">Wake Node</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" id="rrRenConnectRefreshBtn">Refresh Status</button>' +
               '<button type="button" class="btn btn-danger btn-xs" id="rrRenConnectDisconnectBtn">Delete &amp; Disconnect</button>' +
             '</div>' +
           '</div>' +
@@ -651,7 +651,7 @@
     const node = connectCache && connectCache.node;
     const svc = connectCache && connectCache.service;
     if (!c.connected) {
-      box.innerHTML = '<div class="muted text-sm">Not connected yet. Paste your Render API key on the left — hub baaki sab karega: service banana, RedRelay install, node pair.</div>';
+      box.innerHTML = '<div class="muted text-sm">Not connected yet. Paste your Render API key on the left — Central Hub will create the service, install RedRelay, and auto-pair your cloud node.</div>';
       return;
     }
     const nodeState = node ? (node.online ? "ONLINE" : "OFFLINE / SLEEPING") : "WAITING FOR FIRST BOOT";

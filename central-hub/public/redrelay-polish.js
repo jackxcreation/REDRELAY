@@ -192,12 +192,13 @@
     }
     const pBtn = document.getElementById("v5ProfileBtn");
     if (!pBtn) return;
-    let chip = pBtn.querySelector(".rr-top-av-chip");
+    const existingAv = document.getElementById("rrHdrAvatar");
+    let chip = existingAv || pBtn.querySelector(".rr-top-av-chip");
     if (!chip) {
       chip = document.createElement("span");
       chip.className = "rr-top-av-chip";
-      const oldSvg = pBtn.querySelector("svg");
-      if (oldSvg) oldSvg.replaceWith(chip);
+      const firstSvg = pBtn.querySelector(":scope > svg");
+      if (firstSvg) firstSvg.replaceWith(chip);
       else pBtn.insertBefore(chip, pBtn.firstChild);
     }
     chip.style.background = AVATAR_BG[pm.avatarStyle] || AVATAR_BG.crimson;
