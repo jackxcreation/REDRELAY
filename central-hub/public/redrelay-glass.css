@@ -293,7 +293,7 @@ body::before {
   .topbar-left { flex: 1 1 250px; min-width: 210px; }
   .rr-hdr-telemetry { padding: 2px 5px; gap: 3px; }
   .rr-hdr-telemetry .pill { padding: 0 5px; font-size: 10.3px; }
-  #hdrDbStatus { display: none; }
+  #hubReadyPill { display: none; }
   #v5ActionsBtn span { display: none; }
   #v5ActionsBtn { width: 30px; padding: 0; justify-content: center; }
   .topbar h2 { font-size: 15px; }

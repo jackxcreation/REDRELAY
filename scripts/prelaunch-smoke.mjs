@@ -112,6 +112,10 @@ function isDbReady(json) {
   return json.ok === true || json.ready === true || json.status === "ok" || json.status === "ready";
 }
 
+function isHealthOk(json) {
+  return Boolean(json && typeof json === "object" && json.ok === true && json.status === "healthy");
+}
+
 async function checkHealth() {
   for (const path of ["/health", "/health/ready"]) {
     const start = performance.now();
@@ -121,11 +125,11 @@ async function checkHealth() {
       let json = null;
       let validJson = false;
       try { json = JSON.parse(text); validJson = true; } catch {}
-      const dbOk = path === "/health/ready" ? isDbReady(json) : validJson;
-      const ok = res.status === 200 && validJson && dbOk;
+      const stateOk = path === "/health/ready" ? isDbReady(json) : isHealthOk(json);
+      const ok = res.status === 200 && validJson && stateOk;
       const detail = ok
-        ? `HTTP 200${json && json.status ? ` status=${json.status}` : ""}${path === "/health/ready" ? " db=ready" : ""}`
-        : `HTTP ${res.status} json=${validJson}${path === "/health/ready" ? ` dbReady=${dbOk}` : ""} body=${text.slice(0, 80)}`;
+        ? `HTTP 200${json && json.status ? ` status=${json.status}` : ""}${path === "/health/ready" ? " db=ready" : " healthy=true"}`
+        : `HTTP ${res.status} json=${validJson}${path === "/health/ready" ? ` dbReady=${stateOk}` : ` healthy=${stateOk}`} body=${text.slice(0, 80)}`;
       record("Health", `GET ${path}`, ok, ms, detail);
     } catch (err) {
       record("Health", `GET ${path}`, false, performance.now() - start, err.message);

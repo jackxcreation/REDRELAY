@@ -42,7 +42,16 @@ function getDbRegistryResolver() { return dbRegistryResolver; }
 // clear the cache immediately regardless.
 const AUTH_CACHE_TTL_MS = 30000;
 const AUTH_REFRESH_AHEAD_MS = 10000;
-const MAX_WS_PER_TOKEN = Number(process.env.MAX_WS_PER_TOKEN || 20);
+function parsePositiveIntEnv(name, defaultVal, minVal = 1, maxVal = 10000, envObj = process.env) {
+  const raw = envObj ? envObj[name] : undefined;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return defaultVal;
+  const s = String(raw).trim();
+  if (!/^\d+$/.test(s)) throw new Error("Invalid " + name + "='" + raw + "': must be a finite positive integer (" + minVal + ".." + maxVal + ")");
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < minVal || n > maxVal) throw new Error("Invalid " + name + "='" + raw + "': must be a finite positive integer (" + minVal + ".." + maxVal + ")");
+  return n;
+}
+const MAX_WS_PER_TOKEN = parsePositiveIntEnv("MAX_WS_PER_TOKEN", 20, 1, 10000);
 const DEFAULT_TOKEN_RATE_PER_MIN = 3000;
 const DEFAULT_TOKEN_BURST = 200;
 const MAX_RANGE_ELEMENTS = 1000;
@@ -2291,7 +2300,7 @@ module.exports = {
   listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety, isMutatingCommand, isReadonlyForbidden,
   areAllArgsPrimitives, isValidRedisCommandArray, extractCommandKeys, sendWsJsonWithTelemetry, sendAgentControlFrame, keyMatchesPrefixStrict, parseSetTtlMs,
-  MAX_GATEWAY_PIPELINE_COMMANDS, parseStrictDbIndex, clampGatewayTimeoutMs, validateAgentSettingsPatch,
+  MAX_GATEWAY_PIPELINE_COMMANDS, MAX_WS_PER_TOKEN, parsePositiveIntEnv, parseStrictDbIndex, clampGatewayTimeoutMs, validateAgentSettingsPatch,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
   recordNodeMetric, getLatencyStats, resetMetricsForTest, clearNodeAlertMetrics, renderPrometheusMetrics,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,

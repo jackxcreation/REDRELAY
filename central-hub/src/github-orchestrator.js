@@ -3097,7 +3097,45 @@ async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
   const token = gh.tokenEnc ? decryptSecret(gh.tokenEnc, "github-token") : null;
   if (!token) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
   const activeStatuses = ["created", "dispatching", "dispatched", "queued", "running", "connected", "hydrating", "verified", "active", "rotating", "disconnected", "termination_pending"];
-  const openRuns = await GithubWorkflowRun.find({ ownerId: u._id, status: { $in: activeStatuses } }).limit(20).lean().catch(() => []);
+  const batchSize = Math.max(1, Math.min(100, Number(o.batchSize || 20)));
+  const maxBatches = Math.max(1, Math.min(50, Number(o.maxBatches || 25)));
+  async function fetchOpenRunBatch(cursorDoc) {
+    const q = { ownerId: u._id, status: { $in: activeStatuses } };
+    if (cursorDoc && cursorDoc._id !== undefined && cursorDoc._id !== null) {
+      if (cursorDoc.updatedAt) {
+        q.$or = [
+          { updatedAt: { $gt: cursorDoc.updatedAt } },
+          { updatedAt: cursorDoc.updatedAt, _id: { $gt: cursorDoc._id } }
+        ];
+      } else {
+        q._id = { $gt: cursorDoc._id };
+      }
+    }
+    let cur = GithubWorkflowRun.find(q);
+    if (cur && typeof cur.sort === "function") cur = cur.sort({ updatedAt: 1, _id: 1 });
+    if (cur && typeof cur.limit === "function") cur = cur.limit(batchSize);
+    const rows = (cur && typeof cur.lean === "function")
+      ? await cur.lean().catch(() => [])
+      : await Promise.resolve(cur).catch(() => []);
+    return Array.isArray(rows) ? rows : [];
+  }
+  const openRuns = [];
+  const seenRunIds = new Set();
+  let cursorDoc = null;
+  for (let b = 0; b < maxBatches; b++) {
+    const batch = await fetchOpenRunBatch(cursorDoc);
+    if (!batch.length) break;
+    let addedInBatch = 0;
+    for (const doc of batch) {
+      const idKey = doc && doc._id !== undefined ? String(doc._id) : null;
+      if (idKey && seenRunIds.has(idKey)) continue;
+      if (idKey) seenRunIds.add(idKey);
+      openRuns.push(doc);
+      addedInBatch++;
+    }
+    cursorDoc = batch[batch.length - 1];
+    if (batch.length < batchSize || addedInBatch === 0) break;
+  }
   if (!openRuns.length) return { checked: 0, updated: 0, rateLimitBackoffUntil: null };
 
   const owner = gh.repoOwner || gh.username;
@@ -3144,7 +3182,10 @@ async function reconcileGithubWorkflowRunsForUserDoc(u, opts) {
 
     // Exact run-ID fallback lookup if persisted githubRunId scrolled past page 1
     let directLookupError = false;
-    if (!match && lr.githubRunId && !o.skipDirectLookup) {
+    const ownerRateLimitedNow = !o.force && (ghRateLimitUntil.get(oKey) || 0) > Date.now();
+    if (!match && lr.githubRunId && !o.skipDirectLookup && ownerRateLimitedNow) {
+      directLookupError = true;
+    } else if (!match && lr.githubRunId && !o.skipDirectLookup) {
       try {
         const directRes = await ghApi(token, "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repoName) + "/actions/runs/" + encodeURIComponent(String(lr.githubRunId)));
         if (directRes && directRes.data && directRes.data.id) match = directRes.data;

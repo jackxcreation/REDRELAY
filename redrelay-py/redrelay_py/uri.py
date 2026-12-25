@@ -21,7 +21,7 @@ def parse_redrelay_uri(raw_uri: str, allow_insecure: bool = False) -> Dict[str, 
     allow_http = allow_insecure or (qs.get("insecure", ["0"])[0] in ("1", "true"))
     if u.scheme == "http" and not _is_local_host(u.hostname) and not allow_http:
         raise ValueError("Insecure http:// is blocked for remote hosts; use redrelay:// or https://")
-    token = unquote(u.username) if u.username else (unquote(u.password) if u.password else None)
+    token = unquote(u.password) if u.password else (unquote(u.username) if u.username else None)
     # Strict DB path: empty path means DB 0; otherwise only /<db>, /db/<db>
     # or /v1/<node>/db/<db> with db in 0..31. Anything else (/-1, /abc, /32)
     # is an error instead of silently defaulting to DB 0.

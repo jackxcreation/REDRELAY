@@ -2537,7 +2537,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
-    var cfg by remember { mutableStateOf(app.configManager.load()) }
+    var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
     var maxMem by remember { mutableStateOf(cfg.redisMaxMemory) }
     var cutoff by remember { mutableFloatStateOf(cfg.thermalHardCutoffC.toFloat()) }
     var hubUrl by remember { mutableStateOf(cfg.hubUrl) }
@@ -2563,6 +2563,24 @@ fun SettingsScreen(
     var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+
+    fun persistLocalCfg(onSaved: (() -> Unit)? = null, mutate: (com.redrelay.android.core.RedRelayConfig) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val fresh = app.configManager.load()
+                mutate(fresh)
+                app.configManager.save(fresh)
+                app.configManager.loadCached()
+            }.onSuccess { updated ->
+                withContext(Dispatchers.Main) {
+                    cfg = updated
+                    onSaved?.invoke()
+                }
+            }.onFailure { ex ->
+                withContext(Dispatchers.Main) { err = ex.message ?: "Failed to save settings" }
+            }
+        }
+    }
 
     suspend fun loadSettings() {
         if (!uiState.authenticated) return
@@ -2722,7 +2740,7 @@ fun SettingsScreen(
                     RRFilterBar(
                         options = ConfigManager.VALID_EVICTION_POLICIES.map { FilterChipOption(it, it) },
                         selected = cfg.redisEvictionPolicy,
-                        onSelect = { pol -> cfg.redisEvictionPolicy = pol; app.configManager.save(cfg); cfg = app.configManager.load() }
+                        onSelect = { pol -> persistLocalCfg { it.redisEvictionPolicy = pol } }
                     )
                     Spacer(Modifier.height(10.dp))
                     RRButtonPrimary("Apply Local Engine Settings", onClick = {
@@ -2731,10 +2749,11 @@ fun SettingsScreen(
                             err = "Invalid memory format (use e.g. 384mb)"
                             return@RRButtonPrimary
                         }
-                        cfg.redisMaxMemory = mm
-                        cfg.thermalHardCutoffC = cutoff.toInt()
-                        app.configManager.save(cfg); cfg = app.configManager.load()
-                        msg = "Applied Redis settings"
+                        val cutoffVal = cutoff.toInt()
+                        persistLocalCfg(onSaved = { msg = "Applied Redis settings" }) {
+                            it.redisMaxMemory = mm
+                            it.thermalHardCutoffC = cutoffVal
+                        }
                     }, modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -2834,9 +2853,14 @@ fun SettingsScreen(
                     RRButtonSecondary("Save Hub URL", onClick = {
                         try {
                             val valid = ConfigManager.validateHubUrl(hubUrl)
-                            cfg.hubUrl = valid; cfg.wsUrl = null
-                            app.configManager.save(cfg); cfg = app.configManager.load()
-                            msg = "Saved Hub URL: $valid"
+                            persistLocalCfg(onSaved = {
+                                vm.bootstrap()
+                                app.hubUplink.reconnectOnNetworkChange(force = true)
+                                msg = "Saved Hub URL: $valid"
+                            }) {
+                                it.hubUrl = valid
+                                it.wsUrl = null
+                            }
                         } catch (e: Exception) {
                             err = e.message
                         }

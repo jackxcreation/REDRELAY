@@ -110,7 +110,7 @@ await sub.punsubscribe("orders:*");
 `RedRelayEdgeClient` uses only standard Web `fetch()` (no Node.js `ws` or `net` sockets), making it ideal for edge runtimes:
 
 ```js
-import { RedRelayEdgeClient } from "redrelay-sdk";
+import { RedRelayEdgeClient } from "redrelay-sdk/edge";
 
 export default {
   async fetch(request, env) {

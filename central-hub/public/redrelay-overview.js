@@ -555,7 +555,7 @@
     const dbStrip = document.getElementById("rrOvDbStrip");
     if (dbStrip) {
       dbStrip.innerHTML = (overviewCache.dbs || []).map((d) =>
-        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)"><span class="rr-db-idx">DB' + d.db + '</span><small>' + d.keys + ' keys</small></button>"
+        '<button type="button" class="rr-hm-cell' + (d.keys > 0 ? " has-keys" : d.configured ? " is-cfg" : "") + '" data-ov-db="' + d.db + '" title="DB ' + d.db + " — " + esc(d.name) + " (" + d.keys + ' keys)"><span class="rr-db-idx">DB' + d.db + '</span><small>' + d.keys + ' keys</small></button>'
       ).join("");
     }
 

@@ -179,6 +179,7 @@ fun ConsoleWebViewScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(100) }
     var currentTitle by remember { mutableStateOf(targetUrl) }
+    var currentPageUrl by remember { mutableStateOf(targetUrl) }
     var canGoBack by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
@@ -300,7 +301,7 @@ fun ConsoleWebViewScreen(
                         settings.loadWithOverviewMode = true
                         settings.userAgentString = "${settings.userAgentString} RedRelayAndroid/4.0.0"
 
-                        addJavascriptInterface(AndroidConsoleJsBridge(app) { currentTitle }, "RedRelayAndroid")
+                        addJavascriptInterface(AndroidConsoleJsBridge(app) { currentPageUrl }, "RedRelayAndroid")
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -313,7 +314,7 @@ fun ConsoleWebViewScreen(
                                 // the title bar must never display query
                                 // strings (pair codes/tokens) or leak them
                                 // into recents screenshots.
-                                if (!url.isNullOrBlank()) currentTitle = url
+                                if (!url.isNullOrBlank()) { currentTitle = url; currentPageUrl = url }
                                 loadError = null
                                 canGoBack = view?.canGoBack() == true
                             }
@@ -337,6 +338,7 @@ fun ConsoleWebViewScreen(
                                     if (hubHost != null && curHost.equals(hubHost, ignoreCase = true)) {
                                         WebSessionCookieBridge.syncWebViewToHub(app)
                                     }
+                                    currentPageUrl = url
                                     onUrlChange(url)
                                 }
                             }

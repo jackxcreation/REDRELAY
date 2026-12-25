@@ -37,6 +37,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -150,7 +155,23 @@ fun LocalNodeScreen(
     val uplink by app.hubUplink.status.collectAsState()
     val logs by app.auditLogger.logsFlow.collectAsState()
     val reducedMotion = rememberReducedMotion()
+    val scope = rememberCoroutineScope()
     var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
+    var hasNativeC by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        hasNativeC = withContext(Dispatchers.IO) { app.redisManager.findNativeRedisBinary() != null }
+    }
+    fun persistCfg(mutate: (com.redrelay.android.core.RedRelayConfig) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val fresh = app.configManager.load()
+                mutate(fresh)
+                app.configManager.save(fresh)
+                val updated = app.configManager.loadCached()
+                withContext(Dispatchers.Main) { cfg = updated }
+            }
+        }
+    }
     var confirmUnlink by remember { mutableStateOf(false) }
     var showGpsRationale by remember { mutableStateOf(false) }
     var expandHardware by remember { mutableStateOf(true) }
@@ -242,7 +263,7 @@ fun LocalNodeScreen(
                         message = cfg.lastBootNotice,
                         severity = AlertBannerSeverity.WARNING,
                         onDismiss = {
-                            cfg.lastBootNotice = ""; app.configManager.save(cfg); cfg = app.configManager.load()
+                            persistCfg { it.lastBootNotice = "" }
                         }
                     )
                 }
@@ -458,22 +479,21 @@ fun LocalNodeScreen(
                     "charging_eco" to "Eco",
                     "thermal_throttle" to "Throttle"
                 )
-                val hasNativeC = remember { app.redisManager.findNativeRedisBinary() != null }
                 RRFlatSection(title = "Engine & Power Mode", subtitle = powerExplain) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(powerOptions, key = { it.first }) { (modeId, modeLabel) ->
                             RRChip(modeLabel, cfg.powerOverride == modeId, {
-                                cfg.powerOverride = modeId; app.configManager.save(cfg); cfg = app.configManager.load()
+                                persistCfg { it.powerOverride = modeId }
                             })
                         }
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         RRChip("Auto (${if (hasNativeC) "Native C" else "Kotlin"})", cfg.redisBackend == "auto", {
-                            cfg.redisBackend = "auto"; app.configManager.save(cfg); cfg = app.configManager.load()
+                            persistCfg { it.redisBackend = "auto" }
                         })
                         RRChip("Pure Kotlin RESP2", cfg.redisBackend == "kotlin", {
-                            cfg.redisBackend = "kotlin"; app.configManager.save(cfg); cfg = app.configManager.load()
+                            persistCfg { it.redisBackend = "kotlin" }
                         })
                     }
                 }
@@ -483,20 +503,20 @@ fun LocalNodeScreen(
             item {
                 RRFlatSection(title = "Telemetry Privacy", subtitle = "Control what hardware data this node sends to Hub") { Spacer(Modifier.height(0.dp)) }
                 RRGroupedList {
-                    RRSystemSettingRow("Device Model & SoC", checked = cfg.telemetry.deviceInfo, onCheckedChange = {
-                        cfg.telemetry.deviceInfo = it; app.configManager.save(cfg); cfg = app.configManager.load()
+                    RRSystemSettingRow("Device Model & SoC", checked = cfg.telemetry.deviceInfo, onCheckedChange = { v ->
+                        persistCfg { it.telemetry.deviceInfo = v }
                     })
                     RRDivider()
-                    RRSystemSettingRow("Battery & Thermal Metrics", checked = cfg.telemetry.battery, onCheckedChange = {
-                        cfg.telemetry.battery = it; app.configManager.save(cfg); cfg = app.configManager.load()
+                    RRSystemSettingRow("Battery & Thermal Metrics", checked = cfg.telemetry.battery, onCheckedChange = { v ->
+                        persistCfg { it.telemetry.battery = v }
                     })
                     RRDivider()
-                    RRSystemSettingRow("Carrier & Traffic Speed", checked = cfg.telemetry.network, onCheckedChange = {
-                        cfg.telemetry.network = it; app.configManager.save(cfg); cfg = app.configManager.load()
+                    RRSystemSettingRow("Carrier & Traffic Speed", checked = cfg.telemetry.network, onCheckedChange = { v ->
+                        persistCfg { it.telemetry.network = v }
                     })
                     RRDivider()
-                    RRSystemSettingRow("Wi-Fi SSID & Local IP", checked = cfg.telemetry.networkDetails, onCheckedChange = {
-                        cfg.telemetry.networkDetails = it; app.configManager.save(cfg); cfg = app.configManager.load()
+                    RRSystemSettingRow("Wi-Fi SSID & Local IP", checked = cfg.telemetry.networkDetails, onCheckedChange = { v ->
+                        persistCfg { it.telemetry.networkDetails = v }
                     })
                     RRDivider()
                     RRSystemSettingRow(
@@ -507,7 +527,7 @@ fun LocalNodeScreen(
                             if (wantsGps && !permStatus.fineLocationGranted) {
                                 showGpsRationale = true
                             } else {
-                                cfg.telemetry.gps = wantsGps; app.configManager.save(cfg); cfg = app.configManager.load()
+                                persistCfg { it.telemetry.gps = wantsGps }
                             }
                         }
                     )

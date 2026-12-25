@@ -13,6 +13,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -53,9 +54,9 @@ class BackupManager(
     }
 
     private val gson: Gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
-    @Volatile
-    var inFlight: Boolean = false
-        private set
+    private val inFlightFlag = AtomicBoolean(false)
+    val inFlight: Boolean
+        get() = inFlightFlag.get()
 
     fun readHistory(): BackupHistory {
         return configManager.readJsonSafe(configManager.backupHistoryFile, BackupHistory::class.java)
@@ -346,31 +347,35 @@ class BackupManager(
         encryptOverride: Boolean? = null,
         snapshotGenerator: suspend (File) -> Unit
     ): BackupEntry {
-        check(!inFlight) { "Another backup or restore is already in progress" }
-        inFlight = true
-        val cfg = configManager.load()
-        val hist = readHistory()
-        val nowIso = Instant.now().toString()
+        check(inFlightFlag.compareAndSet(false, true)) { "Another backup or restore is already in progress" }
         val id = "bkp_${System.currentTimeMillis()}_${ConfigManager.randomHex(3)}"
-        val encrypt = encryptOverride ?: cfg.backupEncrypt
-        val tmpSnap = File(configManager.backupDir, "$id.raw.tmp")
+        var tmpSnap: File? = null
+        var hist: BackupHistory? = null
 
         try {
-            configManager.ensureDirs()
-            snapshotGenerator(tmpSnap)
-            require(tmpSnap.exists() && tmpSnap.length() > 0) { "Snapshot file was not created" }
+            val cfg = configManager.load()
+            val loadedHist = readHistory()
+            hist = loadedHist
+            val nowIso = Instant.now().toString()
+            val encrypt = encryptOverride ?: cfg.backupEncrypt
+            val snapFile = File(configManager.backupDir, "$id.raw.tmp")
+            tmpSnap = snapFile
 
-            val rawSize = tmpSnap.length()
+            configManager.ensureDirs()
+            snapshotGenerator(snapFile)
+            require(snapFile.exists() && snapFile.length() > 0) { "Snapshot file was not created" }
+
+            val rawSize = snapFile.length()
             val fileName = if (encrypt) "$id.rrb3" else "$id.rdb"
             val destFile = File(configManager.backupDir, fileName)
 
             val (sha256, storedSize, keyId) = if (encrypt) {
-                encryptRrb3(tmpSnap, destFile, cfg)
+                encryptRrb3(snapFile, destFile, cfg)
             } else {
-                tmpSnap.copyTo(destFile, overwrite = true)
+                snapFile.copyTo(destFile, overwrite = true)
                 Triple(sha256File(destFile), destFile.length(), null)
             }
-            tmpSnap.delete()
+            snapFile.delete()
 
             var offsiteUploaded = false
             var offsiteKey: String? = null
@@ -398,27 +403,29 @@ class BackupManager(
                 offsiteUploaded = offsiteUploaded,
                 offsiteKey = offsiteKey
             )
-            hist.backups.add(0, entry)
-            hist.lastSuccessAt = nowIso
+            loadedHist.backups.add(0, entry)
+            loadedHist.lastSuccessAt = nowIso
 
             // Prune beyond retention
             val keep = cfg.backupRetentionCount.coerceIn(1, 50)
-            while (hist.backups.size > keep) {
-                val removed = hist.backups.removeAt(hist.backups.lastIndex)
+            while (loadedHist.backups.size > keep) {
+                val removed = loadedHist.backups.removeAt(loadedHist.backups.lastIndex)
                 File(configManager.backupDir, removed.fileName).delete()
             }
-            saveHistory(hist)
+            saveHistory(loadedHist)
             auditLogger.write("[BACKUP_OK] $id ($fileName, ${storedSize}B, sha=${sha256.take(12)})")
             return entry
         } catch (e: Exception) {
-            tmpSnap.delete()
-            hist.lastFailureAt = Instant.now().toString()
-            hist.failures.add(0, mapOf("id" to id, "at" to hist.lastFailureAt!!, "error" to (e.message ?: "unknown")))
-            saveHistory(hist)
+            tmpSnap?.delete()
+            hist?.let { h ->
+                h.lastFailureAt = Instant.now().toString()
+                h.failures.add(0, mapOf("id" to id, "at" to h.lastFailureAt!!, "error" to (e.message ?: "unknown")))
+                runCatching { saveHistory(h) }
+            }
             auditLogger.write("[BACKUP_FAIL] $id: ${e.message}")
             throw e
         } finally {
-            inFlight = false
+            inFlightFlag.set(false)
         }
     }
 
@@ -451,61 +458,71 @@ class BackupManager(
         backupId: String,
         restoreExecutor: suspend (File) -> Unit
     ): Map<String, Any?> {
-        check(!inFlight) { "Another backup or restore is already in progress" }
-        inFlight = true
-        val cfg = configManager.load()
-        val hist = readHistory()
-        val entry = hist.backups.firstOrNull { it.id == backupId }
-            ?: throw GuardException("Backup not found: $backupId", 404)
-        val encFile = File(configManager.backupDir, entry.fileName)
-        if (!encFile.exists()) throw GuardException("Backup file missing: ${entry.fileName}", 404)
-
-        val stagedFile = File(configManager.backupDir, "$backupId.restore.tmp")
-        val preCopy = File(configManager.backupDir, "$backupId.pre-restore.bak")
-        val liveTarget = if (File(configManager.dataDir, "dump.rdb").exists()) {
-            File(configManager.dataDir, "dump.rdb")
-        } else {
-            configManager.kotlinStoreFile
-        }
+        check(inFlightFlag.compareAndSet(false, true)) { "Another backup or restore is already in progress" }
+        var stagedFile: File? = null
+        var preCopy: File? = null
+        var liveTarget: File? = null
+        var journalWritten = false
         try {
-            if (liveTarget.exists()) liveTarget.copyTo(preCopy, overwrite = true)
+            val cfg = configManager.load()
+            val hist = readHistory()
+            val entry = hist.backups.firstOrNull { it.id == backupId }
+                ?: throw GuardException("Backup not found: $backupId", 404)
+            val encFile = File(configManager.backupDir, entry.fileName)
+            if (!encFile.exists()) throw GuardException("Backup file missing: ${entry.fileName}", 404)
+
+            val staged = File(configManager.backupDir, "$backupId.restore.tmp")
+            val pre = File(configManager.backupDir, "$backupId.pre-restore.bak")
+            val target = if (File(configManager.dataDir, "dump.rdb").exists()) {
+                File(configManager.dataDir, "dump.rdb")
+            } else {
+                configManager.kotlinStoreFile
+            }
+            stagedFile = staged
+            preCopy = pre
+            liveTarget = target
+
+            if (target.exists()) target.copyTo(pre, overwrite = true)
             configManager.writeJsonAtomic(
                 configManager.restoreStateFile,
                 RestoreJournal(
                     phase = "restoring",
                     backupId = backupId,
-                    preRestoreCopyPath = if (preCopy.exists()) preCopy.absolutePath else null,
-                    targetLivePath = liveTarget.absolutePath,
+                    preRestoreCopyPath = if (pre.exists()) pre.absolutePath else null,
+                    targetLivePath = target.absolutePath,
                     updatedAt = Instant.now().toString()
                 )
             )
+            journalWritten = true
             val (sha, rawSize, headerOk) = if (entry.encrypted) {
-                decryptBackup(encFile, stagedFile, cfg)
+                decryptBackup(encFile, staged, cfg)
             } else {
-                encFile.copyTo(stagedFile, overwrite = true)
-                Triple(sha256File(stagedFile), stagedFile.length(), validateSnapshotHeader(stagedFile))
+                encFile.copyTo(staged, overwrite = true)
+                Triple(sha256File(staged), staged.length(), validateSnapshotHeader(staged))
             }
             require(headerOk) { "Decrypted snapshot has invalid header" }
             if (entry.sha256.isNotBlank()) {
                 require(sha.equals(entry.sha256, ignoreCase = true)) { "Backup SHA-256 verification failed" }
             }
-            restoreExecutor(stagedFile)
+            restoreExecutor(staged)
             configManager.restoreStateFile.delete()
-            preCopy.delete()
+            pre.delete()
             hist.lastRestore = mapOf("backupId" to backupId, "at" to Instant.now().toString())
             saveHistory(hist)
             auditLogger.write("[BACKUP_RESTORE_OK] Restored $backupId (${rawSize}B)")
             return mapOf("restored" to true, "backupId" to backupId, "rawSizeBytes" to rawSize)
         } catch (e: Exception) {
-            if (preCopy.exists()) {
-                runCatching { preCopy.copyTo(liveTarget, overwrite = true) }
-                preCopy.delete()
+            val pre = preCopy
+            val target = liveTarget
+            if (pre != null && pre.exists() && target != null) {
+                runCatching { pre.copyTo(target, overwrite = true) }
+                pre.delete()
             }
-            configManager.restoreStateFile.delete()
+            if (journalWritten) runCatching { configManager.restoreStateFile.delete() }
             throw e
         } finally {
-            stagedFile.delete()
-            inFlight = false
+            stagedFile?.delete()
+            inFlightFlag.set(false)
         }
     }
 

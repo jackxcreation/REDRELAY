@@ -165,7 +165,7 @@
         "</div>" +
         '<div class="flex justify-between items-center wrap gap-8">' +
           '<span class="muted text-xs">Thresholds evaluate on every live telemetry heartbeat and auto-resolve when metrics normalize.</span>' +
-          '<button type="button" class="btn btn-sm" id="rrAlSaveThreshBtn">💾 Save Threshold Policy</button>' +
+          '<button type="button" class="btn btn-sm" id="rrAlSaveThreshBtn">Save Threshold Policy</button>' +
         "</div>" +
       "</div>" +
 
@@ -582,8 +582,8 @@
             "<p>Create SHA-256 verified encrypted backups, mirror immutable generations to MongoDB Atlas (accessible even when phone is offline), tune automated schedules, and configure Offsite S3/R2.</p>" +
           "</div>" +
           '<div class="flex gap-8 wrap items-center">' +
-            '<button type="button" class="btn btn-sm" id="rrBkCreateNowBtn">💾 Create Verified Backup</button>' +
-            '<button type="button" class="btn btn-cyan btn-sm" id="rrBkCloudSnapBtn">☁️ Cloud Snapshot Now</button>' +
+            '<button type="button" class="btn btn-sm" id="rrBkCreateNowBtn">Create Verified Backup</button>' +
+            '<button type="button" class="btn btn-cyan btn-sm" id="rrBkCloudSnapBtn">Cloud Snapshot Now</button>' +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrBkRefBtn" title="Refresh Backups" aria-label="Refresh Backups">↻</button>' +
           "</div>" +
         "</div>" +
@@ -624,7 +624,7 @@
       // PANE 2: IMMUTABLE CLOUD SNAPSHOTS (WORKS EVEN OFFLINE!)
       '<div data-bk-pane="cloud" class="hidden">' +
         '<div class="card">' +
-          '<div class="card-title"><span>Immutable MongoDB Cloud Snapshot Generations</span><button type="button" class="btn btn-cyan btn-xs" id="rrBkCloudSnapBtn2">☁️ Capture Snapshot Now</button></div>' +
+          '<div class="card-title"><span>Immutable MongoDB Cloud Snapshot Generations</span><button type="button" class="btn btn-cyan btn-xs" id="rrBkCloudSnapBtn2">Capture Snapshot Now</button></div>' +
           '<div id="rrBkCloudGrid" class="rr-snap-grid"></div>' +
         "</div>" +
       "</div>" +
@@ -640,7 +640,7 @@
           '<div class="rr-toggle-list mb-14">' +
             switchToggleHtml("rrBkEncChk", "AES-256-GCM Streaming Encryption (RRB3)", "Encrypt every dump.rdb with authenticated keyId AAD and SHA-256 verification.", true, "ZERO-PLAIN", "b-green") +
           "</div>" +
-          '<button type="button" class="btn btn-sm" id="rrBkSavePolBtn">💾 Save Backup Policy</button>' +
+          '<button type="button" class="btn btn-sm" id="rrBkSavePolBtn">Save Backup Policy</button>' +
         "</div>" +
       "</div>" +
 
@@ -659,7 +659,7 @@
             '<div class="field"><label>Access Key ID</label><div class="rr-modern-input-box"><span class="mono muted text-xs">KEY</span><input id="rrBkS3Ak" placeholder="AKIA... or R2 Access Key" autocomplete="off" /></div></div>' +
             '<div class="field"><label>Secret Access Key (Leave blank to keep existing)</label><div class="rr-modern-input-box"><span class="mono muted text-xs">SEC</span><input id="rrBkS3Sk" type="password" placeholder="Never echoed back in plaintext" autocomplete="new-password" /></div></div>' +
           "</div>" +
-          '<button type="button" class="btn btn-sm mt-8" id="rrBkSaveS3Btn">☁️ Save Offsite S3 / R2 Config</button>' +
+          '<button type="button" class="btn btn-sm mt-8" id="rrBkSaveS3Btn">Save Offsite S3 / R2 Config</button>' +
         "</div>" +
       "</div>" +
 

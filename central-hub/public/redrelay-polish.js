@@ -47,6 +47,9 @@
   const prevSwitch = window.switchTab;
   if (typeof prevSwitch === "function") {
     window.switchTab = function v54SwitchTabAtp(tab) {
+      /* rr-clear-stale-toasts */
+      const stack = document.getElementById("toastStack");
+      if (stack) stack.querySelectorAll(".toast:not(.critical)").forEach((t) => t.remove());
       const out = prevSwitch.apply(this, arguments);
       pulseAtpLaser(tab);
       return out;

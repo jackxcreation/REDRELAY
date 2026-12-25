@@ -1449,8 +1449,12 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
     var tab by remember { mutableStateOf(BackupTab.LOCAL) }
-    var cfg by remember { mutableStateOf(app.configManager.load()) }
-    var localBackups by remember { mutableStateOf(app.backupManager.readHistory().backups.toList()) }
+    var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
+    var localBackups by remember { mutableStateOf<List<com.redrelay.android.core.BackupEntry>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        val hist = withContext(Dispatchers.IO) { app.backupManager.readHistory().backups.toList() }
+        localBackups = hist
+    }
     var remoteBackups by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
     var remoteFailures by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
     var cloudSnapshots by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
@@ -1772,34 +1776,49 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                     err = "Endpoint must use https://"
                                     return@RRButtonPrimary
                                 }
-                                cfg.offsiteBackup.enabled = s3Enabled
-                                cfg.offsiteBackup.endpoint = ep
-                                cfg.offsiteBackup.bucket = s3Bucket.trim()
-                                cfg.offsiteBackup.region = s3Region.trim().ifBlank { "auto" }
-                                cfg.offsiteBackup.prefix = s3Prefix.trim().ifBlank { "redrelay-backups/" }
-                                cfg.offsiteBackup.accessKeyId = s3AccessKey.trim()
-                                if (s3SecretKey.isNotBlank()) cfg.offsiteBackup.secretAccessKey = s3SecretKey.trim()
-                                app.configManager.save(cfg)
-                                cfg = app.configManager.load()
+                                // Offload Offsite S3/R2 persistence to Dispatchers.IO
                                 val enteredSecret = s3SecretKey.trim()
+                                val bkt = s3Bucket.trim()
+                                val reg = s3Region.trim().ifBlank { "auto" }
+                                val pfx = s3Prefix.trim().ifBlank { "redrelay-backups/" }
+                                val ak = s3AccessKey.trim()
                                 s3SecretKey = ""
-                                if (uiState.authenticated && node != null) {
-                                    scope.launch {
+                                scope.launch(Dispatchers.IO) {
+                                    val savedRes = runCatching {
+                                        val fresh = app.configManager.load()
+                                        fresh.offsiteBackup.enabled = s3Enabled
+                                        fresh.offsiteBackup.endpoint = ep
+                                        fresh.offsiteBackup.bucket = bkt
+                                        fresh.offsiteBackup.region = reg
+                                        fresh.offsiteBackup.prefix = pfx
+                                        fresh.offsiteBackup.accessKeyId = ak
+                                        if (enteredSecret.isNotBlank()) fresh.offsiteBackup.secretAccessKey = enteredSecret
+                                        app.configManager.save(fresh)
+                                        app.configManager.loadCached()
+                                    }
+                                    val updated = savedRes.getOrElse { ex ->
+                                        withContext(Dispatchers.Main) { err = ex.message ?: "Failed to save S3/R2 config" }
+                                        return@launch
+                                    }
+                                    withContext(Dispatchers.Main) { cfg = updated }
+                                    if (uiState.authenticated && node != null) {
                                         val offMap = mutableMapOf<String, Any?>(
                                             "enabled" to s3Enabled,
                                             "endpoint" to ep,
-                                            "bucket" to s3Bucket.trim(),
-                                            "region" to s3Region.trim().ifBlank { "auto" },
-                                            "prefix" to s3Prefix.trim().ifBlank { "redrelay-backups/" },
-                                            "accessKeyId" to s3AccessKey.trim()
+                                            "bucket" to bkt,
+                                            "region" to reg,
+                                            "prefix" to pfx,
+                                            "accessKeyId" to ak
                                         )
                                         if (enteredSecret.isNotBlank()) offMap["secretAccessKey"] = enteredSecret
-                                        runCatching { app.hubApi.saveBackupPolicyFull(node.nodeId, mapOf("offsiteBackup" to offMap)) }
-                                            .onSuccess { msg = "Saved Offsite S3/R2 locally & synced to Hub" }
-                                            .onFailure { msg = "Saved locally (Hub sync warning: ${it.message})" }
+                                        val syncRes = runCatching { app.hubApi.saveBackupPolicyFull(node.nodeId, mapOf("offsiteBackup" to offMap)) }
+                                        withContext(Dispatchers.Main) {
+                                            msg = if (syncRes.isSuccess) "Saved Offsite S3/R2 locally & synced to Hub"
+                                            else "Saved locally (Hub sync warning: ${syncRes.exceptionOrNull()?.message})"
+                                        }
+                                    } else {
+                                        withContext(Dispatchers.Main) { msg = "Saved Offsite S3/R2 configuration locally" }
                                     }
-                                } else {
-                                    msg = "Saved Offsite S3/R2 configuration locally"
                                 }
                             }, modifier = Modifier.fillMaxWidth())
                             if (remoteS3Hint) {

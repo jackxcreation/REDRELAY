@@ -169,6 +169,7 @@ class RedisManager(
                     try {
                         proc.inputStream.bufferedReader().useLines { seq ->
                             seq.forEach { line ->
+                                if (configManager.redisLogFile.length() > 2 * 1024 * 1024) configManager.redisLogFile.writeText("")
                                 configManager.redisLogFile.appendText("$line\n")
                             }
                         }
@@ -262,7 +263,8 @@ class RedisManager(
             unixSocketPath = if (useSock) configManager.redisSockFile.absolutePath else null,
             username = user,
             password = pass,
-            db = db
+            db = db,
+            readTimeoutMs = if (isAdmin) 20_000 else 10_000
         )
     }
 

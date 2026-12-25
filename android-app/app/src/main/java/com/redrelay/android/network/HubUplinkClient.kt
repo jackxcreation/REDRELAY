@@ -808,40 +808,96 @@ class HubUplinkClient(
         val applied = mutableListOf<String>()
         var loopDirty = false
         var guardDirty = false
-        val admin = runCatching { redisManager.getAdminClient(0) }.getOrNull()
-
-        (p["redisMaxMemory"] as? String)?.trim()?.lowercase()?.let { mm ->
+        fun parseRedisBytes(raw: String): Long? {
+            val s = raw.trim().lowercase()
+            s.toLongOrNull()?.let { return it }
+            val m = Regex("^(\\d+)(kb|k|mb|m|gb|g)$").matchEntire(s) ?: return null
+            val n = m.groupValues[1].toLongOrNull() ?: return null
+            return when (m.groupValues[2]) {
+                "k", "kb" -> n * 1024L
+                "m", "mb" -> n * 1024L * 1024L
+                "g", "gb" -> n * 1024L * 1024L * 1024L
+                else -> null
+            }
+        }
+        // Phase 1: Validate every incoming field before mutating Redis or config
+        val nextMaxMem = (p["redisMaxMemory"] as? String)?.trim()?.lowercase()?.also { mm ->
             if (!Regex("^\\d+(mb|gb|m|g|kb|k)$").matches(mm)) throw GuardException("Invalid redisMaxMemory format", 400)
-            runCatching { admin?.call("CONFIG", "SET", "maxmemory", mm) }
-            c.redisMaxMemory = mm
-            applied.add("redisMaxMemory")
         }
-        (p["redisEvictionPolicy"] as? String)?.trim()?.let { pol ->
+        val nextEviction = (p["redisEvictionPolicy"] as? String)?.trim()?.also { pol ->
             if (pol !in ConfigManager.VALID_EVICTION_POLICIES) throw GuardException("Invalid eviction policy: $pol", 400)
-            runCatching { admin?.call("CONFIG", "SET", "maxmemory-policy", pol) }
-            c.redisEvictionPolicy = pol
-            applied.add("redisEvictionPolicy")
         }
-        (p["aofEnabled"] as? Boolean)?.let { aof ->
-            runCatching { admin?.call("CONFIG", "SET", "appendonly", if (aof) "yes" else "no") }
-            c.aofEnabled = aof
-            applied.add("aofEnabled")
-        }
-        (p["maxPipelineSize"] as? Number)?.toInt()?.let { n ->
+        val nextAof = p["aofEnabled"] as? Boolean
+        val nextPipeline = (p["maxPipelineSize"] as? Number)?.toInt()?.also { n ->
             if (n !in 10..500) throw GuardException("maxPipelineSize must be 10..500", 400)
-            c.maxPipelineSize = n; applied.add("maxPipelineSize")
         }
-        (p["maxResponseBytes"] as? Number)?.toInt()?.let { n ->
+        val nextMaxResp = (p["maxResponseBytes"] as? Number)?.toInt()?.also { n ->
             if (n !in 262_144..(6 * 1024 * 1024)) throw GuardException("maxResponseBytes must be 256KB..6MB", 400)
-            c.maxResponseBytes = n; applied.add("maxResponseBytes")
         }
+        val nextPower = (p["powerOverride"] as? String)?.trim()?.also { mode ->
+            if (mode !in ConfigManager.VALID_POWER_MODES) throw GuardException("Invalid powerOverride", 400)
+        }
+        val nextTelInterval = (p["telemetryIntervalMs"] as? Number)?.toLong()?.also { n ->
+            if (n !in 5000L..300_000L) throw GuardException("telemetryIntervalMs must be 5000..300000ms", 400)
+        }
+        val nextOffsite = p["offsiteBackup"] as? Map<String, Any?>
+        val nextOffsiteEp = nextOffsite?.let { ob ->
+            val ep = ob["endpoint"]?.toString()?.trim()?.take(260) ?: c.offsiteBackup.endpoint
+            if (ep.isNotEmpty() && !ep.startsWith("https://", ignoreCase = true)) {
+                throw GuardException("Offsite S3 endpoint must use https://", 400)
+            }
+            ep
+        }
+
+        // Phase 2: Apply Redis runtime settings atomically (with readback + rollback on failure)
+        val redisOps = mutableListOf<Triple<String, String, (String) -> Boolean>>()
+        nextMaxMem?.let { mm ->
+            val expectedBytes = parseRedisBytes(mm)
+            redisOps.add(Triple("maxmemory", mm) { actual ->
+                actual.equals(mm, ignoreCase = true) || (expectedBytes != null && parseRedisBytes(actual) == expectedBytes)
+            })
+        }
+        nextEviction?.let { pol ->
+            redisOps.add(Triple("maxmemory-policy", pol) { actual -> actual.equals(pol, ignoreCase = true) })
+        }
+        nextAof?.let { aof ->
+            val expected = if (aof) "yes" else "no"
+            redisOps.add(Triple("appendonly", expected) { actual -> actual.equals(expected, ignoreCase = true) })
+        }
+        if (redisOps.isNotEmpty()) {
+            val admin = runCatching { redisManager.getAdminClient(0) }.getOrNull()
+                ?: throw GuardException("Local Redis admin connection unavailable; cannot apply Redis settings", 503)
+            val appliedRedis = mutableListOf<Pair<String, String>>()
+            try {
+                for ((param, value, matches) in redisOps) {
+                    val prev = runCatching { (admin.call("CONFIG", "GET", param) as? List<*>)?.getOrNull(1)?.toString()?.trim() }.getOrNull()
+                    admin.call("CONFIG", "SET", param, value)
+                    val readback = admin.call("CONFIG", "GET", param) as? List<*>
+                    val actual = readback?.getOrNull(1)?.toString()?.trim()
+                    if (actual == null || !matches(actual)) {
+                        throw GuardException("Redis CONFIG SET $param verification failed (expected '$value', got '${actual ?: "null"}')", 502)
+                    }
+                    if (!prev.isNullOrBlank()) appliedRedis.add(param to prev)
+                }
+            } catch (err: Throwable) {
+                for ((param, prevVal) in appliedRedis.asReversed()) {
+                    runCatching { admin.call("CONFIG", "SET", param, prevVal) }
+                }
+                if (err is GuardException) throw err
+                throw GuardException("Redis CONFIG SET failed (rolled back): ${err.message ?: "unknown error"}", 502)
+            }
+        }
+
+        // Phase 3: Commit validated values to config object and persist
+        nextMaxMem?.let { c.redisMaxMemory = it; applied.add("redisMaxMemory") }
+        nextEviction?.let { c.redisEvictionPolicy = it; applied.add("redisEvictionPolicy") }
+        nextAof?.let { c.aofEnabled = it; applied.add("aofEnabled") }
+        nextPipeline?.let { c.maxPipelineSize = it; applied.add("maxPipelineSize") }
+        nextMaxResp?.let { c.maxResponseBytes = it; applied.add("maxResponseBytes") }
         (p["redisUseUnixSocket"] as? Boolean)?.let { c.redisUseUnixSocket = it; applied.add("redisUseUnixSocket") }
         (p["auditLogWrites"] as? Boolean)?.let { c.auditLogWrites = it; applied.add("auditLogWrites") }
         (p["auditLogReads"] as? Boolean)?.let { c.auditLogReads = it; applied.add("auditLogReads") }
-        (p["powerOverride"] as? String)?.trim()?.let { mode ->
-            if (mode !in ConfigManager.VALID_POWER_MODES) throw GuardException("Invalid powerOverride", 400)
-            c.powerOverride = mode; guardDirty = true; applied.add("powerOverride")
-        }
+        nextPower?.let { c.powerOverride = it; guardDirty = true; applied.add("powerOverride") }
         (p["thermalEcoOn"] as? Number)?.toInt()?.coerceIn(30, 65)?.let {
             c.thermalEcoOn = it; c.thermalEcoOff = maxOf(28, it - 3); applied.add("thermalEcoOn")
         }
@@ -851,8 +907,7 @@ class HubUplinkClient(
         (p["thermalHardCutoffC"] as? Number)?.toInt()?.coerceIn(36, 85)?.let {
             c.thermalHardCutoffC = it; guardDirty = true; applied.add("thermalHardCutoffC")
         }
-        (p["telemetryIntervalMs"] as? Number)?.toLong()?.let { n ->
-            if (n !in 5000L..300_000L) throw GuardException("telemetryIntervalMs must be 5000..300000ms", 400)
+        nextTelInterval?.let { n ->
             if (n != c.telemetryIntervalMs) loopDirty = true
             c.telemetryIntervalMs = n; applied.add("telemetryIntervalMs")
         }
@@ -867,18 +922,14 @@ class HubUplinkClient(
         }
         (p["backupEncrypt"] as? Boolean)?.let { c.backupEncrypt = it; applied.add("backupEncrypt") }
 
-        (p["offsiteBackup"] as? Map<String, Any?>)?.let { ob ->
-            val ep = ob["endpoint"]?.toString()?.trim()?.take(260) ?: c.offsiteBackup.endpoint
-            if (ep.isNotEmpty() && !ep.startsWith("https://", ignoreCase = true)) {
-                throw GuardException("Offsite S3 endpoint must use https://", 400)
-            }
-            c.offsiteBackup.enabled = (ob["enabled"] as? Boolean) ?: c.offsiteBackup.enabled
-            c.offsiteBackup.endpoint = ep
-            ob["bucket"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.bucket = it }
-            ob["region"]?.toString()?.trim()?.take(48)?.let { c.offsiteBackup.region = it }
-            ob["prefix"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.prefix = it }
-            ob["accessKeyId"]?.toString()?.trim()?.take(160)?.let { c.offsiteBackup.accessKeyId = it }
-            ob["secretAccessKey"]?.toString()?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { c.offsiteBackup.secretAccessKey = it }
+        if (nextOffsite != null && nextOffsiteEp != null) {
+            c.offsiteBackup.enabled = (nextOffsite["enabled"] as? Boolean) ?: c.offsiteBackup.enabled
+            c.offsiteBackup.endpoint = nextOffsiteEp
+            nextOffsite["bucket"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.bucket = it }
+            nextOffsite["region"]?.toString()?.trim()?.take(48)?.let { c.offsiteBackup.region = it }
+            nextOffsite["prefix"]?.toString()?.trim()?.take(120)?.let { c.offsiteBackup.prefix = it }
+            nextOffsite["accessKeyId"]?.toString()?.trim()?.take(160)?.let { c.offsiteBackup.accessKeyId = it }
+            nextOffsite["secretAccessKey"]?.toString()?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { c.offsiteBackup.secretAccessKey = it }
             applied.add("offsiteBackup")
         }
 

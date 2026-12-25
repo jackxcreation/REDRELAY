@@ -69,7 +69,7 @@ test("v2.3: Client supports auto-pipelining, safe read retry, pong watchdog, fas
   const client = new RedRelayClient({ url: mock.url, token: "jrt_mock_token", db: 0, timeoutMs: 400, autoPipeline: true });
   try {
     await client.connect();
-    assert.ok(mock.getLastSdkTag().startsWith("redrelay-sdk/3.0"));
+    assert.equal(mock.getLastSdkTag(), "redrelay-sdk/" + require("../package.json").version);
 
     // Same-tick commands automatically batch into 1 pipeline frame!
     const beforePipes = mock.getPipelineFrames();

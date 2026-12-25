@@ -2,6 +2,7 @@ services:
   - type: web
     name: redrelay
     runtime: node
+    rootDir: central-hub
     region: singapore
     plan: starter
     numInstances: 1

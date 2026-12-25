@@ -148,20 +148,90 @@ Once your node is linked, copy your single **`REDRELAY_URI`** from [**redrelay.o
 
 | Command | Description |
 | :--- | :--- |
-| `redrelay setup [--force] [--hub <url>]` | Auto-setup for Termux or PC + Chrome pairing (`--force` bypasses F-Droid check) |
-| `redrelay start \| stop \| restart` | Control the detached 24×7 supervised background daemon |
-| `redrelay status \| stats` | Daemon PID, WSS uplink status, ACL health & live hardware/Redis telemetry |
-| `redrelay link \| unlink` | Re-pair device or remotely revoke Hub credentials, tokens & OS autostart |
-| `redrelay backup create` | Trigger an immediate AES-256-GCM (`RRB3`) encrypted & SHA-256 verified backup |
-| `redrelay backup list` | List all local & offsite backups with timestamps, sizes, and verification status |
+| `redrelay` / `redrelay help` | Print CLI help (also shown for an unknown command) |
+| `redrelay setup [--hub <url>] [--force] [--no-clear]` | Auto-setup for Termux or PC + Chrome pairing (`--force` bypasses the F-Droid check, `--no-clear` keeps terminal scrollback) |
+| `redrelay start [--hub <url>]` | Start the detached 24×7 supervised background daemon (runs guided setup first if the device is not linked yet) |
+| `redrelay stop` | Stop the daemon cleanly (SIGTERM, then SIGKILL only if it does not exit) |
+| `redrelay restart` | Stop and relaunch the supervised daemon |
+| `redrelay status` | Daemon PID, Hub URL, linked node, durability, privacy toggles, WSS uplink & power mode |
+| `redrelay stats` | Live hardware telemetry (device, battery, temperature, CPU/RAM, network, GPS if enabled) + local Redis summary |
+| `redrelay link [--hub <url>]` | Re-pair this device with the Hub via browser pairing, then restart the daemon |
+| `redrelay unlink` | Remotely revoke Hub credentials/tokens, remove OS autostart & wipe local credentials |
+| `redrelay backup` / `redrelay backup create` | Trigger an immediate AES-256-GCM (`RRB3`) encrypted & SHA-256 verified backup |
+| `redrelay backup list` | List local backups with timestamps, sizes, encryption and verification status |
 | `redrelay backup verify <id>` | Re-verify AES-256-GCM tag and SHA-256 checksum of a backup archive |
 | `redrelay backup restore <id>` | Perform a true AOF-aware restore with crash-safe rollback |
-| `redrelay logs [agent\|redis\|audit]` | Native cross-platform live log tailer (Windows, macOS, Linux, Termux) |
-| `redrelay bench [ops]` | Local Redis baseline throughput & p95 latency benchmark |
-| `redrelay doctor [--net]` | Full diagnostics + 10-probe Hub RTT, jitter, packet-loss & Survival Score check |
-| `redrelay config show` | Display active daemon, Redis, thermal, privacy, and backup configuration |
-| `redrelay config set <key> <value>` | Update `redisMaxMemory`, `redisEvictionPolicy`, `redisBackend`, `gps`, `backupIntervalMin`, etc. |
-| `redrelay update` | Upgrade `redrelay` globally to `@latest` and restart cleanly |
+| `redrelay logs [agent\|daemon\|redis\|audit]` | Native cross-platform live log tailer (Windows, macOS, Linux, Termux); default `agent`, `daemon` is an alias for `agent`, Ctrl+C exits the log view only |
+| `redrelay bench [ops]` | Local Redis SET+GET baseline throughput & p95 latency benchmark (`ops` 1–10000, default `150`) |
+| `redrelay doctor [--net]` | Full diagnostics (runtime mode, Termux source & companion apps or PC autostart, Redis backend, AOF, pairing, daemon, Hub readiness) + optional 10-probe Hub RTT, jitter & packet-loss check |
+| `redrelay config show` | Display the full active configuration as JSON (secrets are masked as `***hidden***`) |
+| `redrelay config set <key> <value>` | Update one validated config key (see table below); run `redrelay restart` to apply |
+| `redrelay update` | Upgrade `redrelay` globally to `@latest`; restarts the daemon if it was running |
+
+### ⚙️ Config Keys (`redrelay config set <key> <value>`)
+
+Only these keys are editable — unknown or non-editable keys are rejected, and every value is strictly validated:
+
+| Key | Allowed values | Notes |
+| :--- | :--- | :--- |
+| `hubUrl` | HTTPS URL | Plain HTTP is allowed only for `localhost` (or with `REDRELAY_ALLOW_INSECURE_HTTP=1`); embedded credentials are rejected |
+| `deviceName` | string, 2–48 chars | Display name of this node |
+| `redisMaxMemory` | e.g. `256mb`, `512mb`, `1gb` | Smart default by device RAM (`256mb` / `384mb` / `512mb`) |
+| `redisEvictionPolicy` | `noeviction`, `allkeys-lru`, `volatile-lru`, `allkeys-lfu`, `volatile-lfu`, `volatile-ttl`, `allkeys-random` | Default `noeviction` (data-safe) |
+| `redisBackend` | `auto`, `native`, `docker`, `wsl`, `external` | Default `auto` |
+| `powerOverride` | `auto`, `performance`, `charging_eco`, `thermal_throttle` | Default `auto` (thermal-aware) |
+| `telemetryIntervalMs` | `5000`–`300000` | Default `60000` |
+| `gpsIntervalMs` | `30000`–`3600000` | Default `60000`; GPS itself is opt-in (`gps` below) |
+| `maxPipelineSize` | `10`–`500` | Default `100` |
+| `backupIntervalMin` | `5`–`1440` | Default `60` |
+| `backupRetentionCount` | `1`–`50` | Default `10` |
+| `thermalHardCutoffC` | `36`–`85` | Default `46` — writes pause at this battery temperature |
+| `maxResponseBytes` | `262144`–`6291456` | Default `4194304` (4 MB) |
+| `gps`, `deviceInfo`, `battery`, `network`, `networkDetails` | `true` / `false` | Telemetry privacy toggles (defaults: `gps=false`, `networkDetails=false`, others `true`) |
+| `aofEnabled`, `backupEncrypt`, `redisUseUnixSocket` | `true` / `false` | Durability, backup encryption & Unix-socket transport toggles |
+
+### 🌍 Environment Variables
+
+| Variable | Effect |
+| :--- | :--- |
+| `REDRELAY_HUB_URL` | Default Hub URL for a fresh config (overridden by `redrelay setup --hub <url>` / `config set hubUrl`) |
+| `REDRELAY_ALLOW_INSECURE_HTTP=1` | Allow a non-localhost `http://` Hub URL (development only) |
+| `REDRELAY_SKIP_POSTINSTALL=1` | Skip interactive auto-setup after `npm install -g` (CI/CD) |
+| `REDRELAY_FORCE_POSTINSTALL=1` | Run postinstall auto-setup even on a non-global install |
+| `CI=true` | Skip postinstall auto-setup (same as `REDRELAY_SKIP_POSTINSTALL=1`) |
+
+> Auto-setup on install runs **only for global installs** (`npm install -g redrelay`) — a local/project dependency install never triggers setup or pairing.
+
+### 🧩 Programmatic API (Advanced)
+
+The CLI above is the primary interface, but the package also exports its building blocks for embedding and tooling:
+
+```js
+const {
+  AGENT_VERSION,   // string — agent version, e.g. "3.2.7"
+  config,          // loadConfig / saveConfig / validateConfigPatch / validateHubUrl /
+                   // getDeviceProfile / initDeviceProfileAsync / isTermuxEnv /
+                   // isDaemonRunning / acquireDaemonLock / releaseDaemonLock + path constants
+  security,        // isCommandAllowed / isWriteOrDelete / runWithGuard (thermal & concurrency guard) /
+                   // initAudit / writeAudit / logCommandAudit / getAuditRing / updateGuardPolicy
+  telemetry,       // collectTelemetry / getThermalSnapshot / recordAgentTraffic / persistUsage
+  platform,        // detectPlatform / detectRedisBackend / findNativeRedisBinary /
+                   // setupPcAutostart / removePcAutostart / getPcStartupPath
+  termuxEnv,       // detectTermuxSource / checkCompanionAppInstalled / resolveFdroidApkInfo /
+                   // downloadFdroidApk / launchTermuxBootOnce
+  BackupManager,   // new BackupManager(cfg, redisMgr) — createBackup / verifyBackup /
+                   // restoreBackup / getStatus
+  RedisManager,    // new RedisManager(cfg) — local Redis lifecycle, ACL provisioning,
+                   // guarded command execution, fencing, snapshots (rm.backupMgr)
+  HubUplink        // new HubUplink(cfg, redisMgr, onStateChange) — start() / stop() / getStatus()
+} = require("redrelay");
+
+const cfg = config.loadConfig();
+const hw = await telemetry.collectTelemetry({ cfg });
+console.log(AGENT_VERSION, hw.battery.percentage, hw.temperature.batteryC);
+```
+
+> These internals follow the agent's own config file (`~/.redrelay/config.json`, mode `0600`) and safety guardrails. Prefer the CLI and the Hub console for normal operation; treat the programmatic surface as advanced/internal and pin an exact version if you build on it.
 
 ---
 

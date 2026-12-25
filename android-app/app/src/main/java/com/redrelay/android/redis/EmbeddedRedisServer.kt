@@ -1001,9 +1001,14 @@ class EmbeddedRedisServer(
                     }
                 }
                 "LASTSAVE" -> startedAtMs / 1000L
-                "BGSAVE", "SAVE" -> {
-                    saveSnapshotToDisk(storeFile)
+                "BGSAVE" -> {
+                    runCatching { executor.execute { runCatching { saveSnapshotToDisk(storeFile) } } }
+                        .onFailure { saveSnapshotToDisk(storeFile) }
                     SimpleReply("Background saving started")
+                }
+                "SAVE" -> {
+                    saveSnapshotToDisk(storeFile)
+                    SimpleReply("OK")
                 }
                 "SHUTDOWN" -> {
                     saveSnapshotToDisk(storeFile)

@@ -202,7 +202,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ### Deploy on Render
 
-1. Connect the repository to Render using [`render.yaml`](./render.yaml) (Root Directory: `central-hub`, Build Command: `npm ci`, Start Command: `npm start`, Health Check Path: `/health/live`).
+1. Connect the repository to Render using [`render.yaml`](./render.yaml) (Root Directory: `central-hub`, Build Command: `npm ci`, Start Command: `npm start`, Health Check Path: `/health/ready`).
 2. Configure `MONGODB_URI`, `PUBLIC_BASE_URL`, `ALLOWED_ORIGINS`, `HUB_ENCRYPTION_KEY`, `HUB_TOKEN_PEPPER`, `METRICS_TOKEN`, `SUPER_ADMIN_USERNAMES`, and `ADMIN_VAULT_SECRET` in Render's **Environment** tab.
 3. Verify readiness:
    ```bash

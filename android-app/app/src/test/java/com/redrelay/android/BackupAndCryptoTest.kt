@@ -65,4 +65,49 @@ class BackupAndCryptoTest {
         }
         assertTrue("Tampered RRB3 AAD header must be rejected", rejected)
     }
+
+    @Test
+    fun backupAndRestoreReleaseInFlightLockOnEarlyFailure() {
+        val dir = java.nio.file.Files.createTempDirectory("rr_bkp_lock_test").toFile()
+        try {
+            com.redrelay.android.core.KeystoreSecretVault.setCipherEngineForTests(object : com.redrelay.android.core.SecretCipherEngine {
+                override fun seal(plain: String): String = com.redrelay.android.core.KeystoreSecretVault.SEALED_PREFIX +
+                    java.util.Base64.getEncoder().encodeToString((ByteArray(13) { 12 } + plain.toByteArray(Charsets.UTF_8) + ByteArray(16)))
+                override fun unseal(sealedValue: String): String {
+                    val raw = java.util.Base64.getDecoder().decode(sealedValue.removePrefix(com.redrelay.android.core.KeystoreSecretVault.SEALED_PREFIX))
+                    return String(raw.copyOfRange(13, raw.size - 16), Charsets.UTF_8)
+                }
+            })
+            val cfgMgr = com.redrelay.android.core.ConfigManager.forTests(dir)
+            val logger = com.redrelay.android.core.AuditLogger(java.io.File(dir, "audit.log"))
+            val mgr = com.redrelay.android.core.BackupManager(cfgMgr, logger)
+
+            // 1. Missing backup ID must throw 404 AND release inFlight
+            var threw404 = false
+            kotlinx.coroutines.runBlocking {
+                try {
+                    mgr.restoreBackup("nonexistent_id") {}
+                } catch (e: com.redrelay.android.core.GuardException) {
+                    threw404 = e.statusCode == 404
+                }
+            }
+            assertTrue("Missing backup should throw 404", threw404)
+            assertTrue("inFlight must reset to false after 404", !mgr.inFlight)
+
+            // 2. Snapshot generator exception must release inFlight
+            var threwGen = false
+            kotlinx.coroutines.runBlocking {
+                try {
+                    mgr.createBackup(trigger = "test") { throw IllegalStateException("disk full") }
+                } catch (_: IllegalStateException) {
+                    threwGen = true
+                }
+            }
+            assertTrue("Generator failure must propagate", threwGen)
+            assertTrue("inFlight must reset to false after generator failure", !mgr.inFlight)
+        } finally {
+            com.redrelay.android.core.KeystoreSecretVault.resetCipherEngineForTests()
+            dir.deleteRecursively()
+        }
+    }
 }

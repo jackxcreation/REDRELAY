@@ -37,3 +37,7 @@ apk_captures_*
 
 __pycache__/
 *.pyc
+
+# Load test secrets & reports (never commit)
+.loadtest-tokens.json
+loadtest-report-*.json

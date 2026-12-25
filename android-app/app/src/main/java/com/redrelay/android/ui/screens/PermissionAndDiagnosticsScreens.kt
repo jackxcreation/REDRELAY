@@ -24,6 +24,10 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +75,19 @@ fun PermissionCenterScreen(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RedRelayApp
-    var cfg by remember(uiState.config) { mutableStateOf(app.configManager.load()) }
+    val scope = rememberCoroutineScope()
+    var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
+    fun persistPermCfg(mutate: (com.redrelay.android.core.RedRelayConfig) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val fresh = app.configManager.load()
+                mutate(fresh)
+                app.configManager.save(fresh)
+                val updated = app.configManager.loadCached()
+                withContext(Dispatchers.Main) { cfg = updated }
+            }
+        }
+    }
     var rationaleType by remember { mutableStateOf<String?>(null) }
     var oemFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -116,15 +132,11 @@ fun PermissionCenterScreen(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 RRButtonSecondary("Keep Off", onClick = {
-                    cfg.telemetry.gps = false
-                    app.configManager.save(cfg)
-                    cfg = app.configManager.load()
+                    persistPermCfg { it.telemetry.gps = false }
                     rationaleType = null
                 }, modifier = Modifier.weight(1f))
                 RRButtonPrimary("Enable Location Feature", onClick = {
-                    cfg.telemetry.gps = true
-                    app.configManager.save(cfg)
-                    cfg = app.configManager.load()
+                    persistPermCfg { it.telemetry.gps = true }
                     rationaleType = null
                     onRequestFineLocation()
                 }, modifier = Modifier.weight(1f))
@@ -209,9 +221,7 @@ fun PermissionCenterScreen(
                         message = cfg.lastBootNotice,
                         severity = AlertBannerSeverity.WARNING,
                         onDismiss = {
-                            cfg.lastBootNotice = ""
-                            app.configManager.save(cfg)
-                            cfg = app.configManager.load()
+                            persistPermCfg { it.lastBootNotice = "" }
                         }
                     )
                 }
@@ -273,9 +283,7 @@ fun PermissionCenterScreen(
                                     },
                                     checked = cfg.autoStartOnBoot,
                                     onCheckedChange = { enabled ->
-                                        cfg.autoStartOnBoot = enabled
-                                        app.configManager.save(cfg)
-                                        cfg = app.configManager.load()
+                                        persistPermCfg { it.autoStartOnBoot = enabled }
                                     }
                                 )
                             }
