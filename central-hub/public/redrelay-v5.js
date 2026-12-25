@@ -34,7 +34,9 @@
     ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
     err: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
     warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
-    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    github: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+    support: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
   };
 
   // Exact 5-Group Infrastructure IA
@@ -51,7 +53,7 @@
       items: [
         { id: "nav-devices", tab: "devices", label: "Devices & Fleet", icon: "devices" },
         { id: "nav-render", tab: "render", label: "Render Cloud", icon: "cloud", badgeId: "navRenderOnlineBadge" },
-        { id: "nav-github", tab: "github", label: "GitHub Workflows", icon: "cloud", badgeId: "navGhActiveBadge" },
+        { id: "nav-github", tab: "github", label: "GitHub Workflows", icon: "github", badgeId: "navGhActiveBadge" },
         { id: "nav-apps", tab: "apps", label: "Applications", icon: "apps" },
         { id: "nav-dbs", tab: "dbs", anchor: "dbsGrid", label: "Databases & Connections", icon: "dbs" },
         { id: "nav-tokens", tab: "dbs", anchor: "tokensDirectoryCard", label: "API Tokens & URIs", icon: "tokens" }
@@ -76,7 +78,7 @@
       id: "system", label: "System",
       items: [
         { id: "nav-profile", tab: "profile", label: "Profile & Accounts", icon: "user" },
-        { id: "nav-support", tab: "support", label: "Contact & Support", icon: "alerts", badgeId: "navSupportBadge" },
+        { id: "nav-support", tab: "support", label: "Contact & Support", icon: "support", badgeId: "navSupportBadge" },
         { id: "nav-guide", tab: "guide", label: "Setup Guides", icon: "book" },
         { id: "nav-settings", tab: "settings", label: "Settings & Security", icon: "settings" }
       ]

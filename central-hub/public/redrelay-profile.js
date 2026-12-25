@@ -272,7 +272,7 @@
 
         // Upcoming Connectors Roadmap + Early-Access Waitlist Votes
         '<div class="card">' +
-          '<div class="card-title"><span>🚀 Upcoming Connectors Roadmap (Vote for Early Access)</span><span class="badge b-purple">COMING SOON</span></div>' +
+          '<div class="card-title"><span><svg class="rr-ic rr-ic-roadmap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Upcoming Connectors Roadmap (Vote for Early Access)</span><span class="badge b-purple">COMING SOON</span></div>' +
           '<div class="rr-pf-road-grid" id="rrPfRoadGrid"></div>' +
         "</div>" +
       "</div>" +

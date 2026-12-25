@@ -114,6 +114,10 @@
       });
     }, { threshold: 0.12, rootMargin: "0px 0px -30px 0px" });
     revealEls.forEach((el) => revObs.observe(el));
+    /* lp-reveal safety fallback */
+    const revealAllNow = () => revealEls.forEach((el) => el.classList.add("is-visible"));
+    setTimeout(revealAllNow, 1000);
+    window.addEventListener("beforeprint", revealAllNow);
   } else {
     revealEls.forEach((el) => el.classList.add("is-visible"));
   }

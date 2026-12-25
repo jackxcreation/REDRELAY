@@ -409,6 +409,8 @@
         });
       }, { threshold: 0.12 });
       reveals.forEach(function (el) { obs.observe(el); });
+      /* rs-reveal safety fallback */
+      setTimeout(function () { reveals.forEach(function (el) { el.classList.add("is-visible"); }); }, 900);
     } else {
       reveals.forEach(function (el) { el.classList.add("is-visible"); });
     }

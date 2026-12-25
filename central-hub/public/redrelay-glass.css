@@ -685,8 +685,8 @@ body::before {
 }
 /* Preserve absolute positioning of chart tooltips inside .card */
 .card .chart-tooltip { position: absolute; z-index: 20; }
-.rr-select-panel { z-index: 210 !important; }
-.cli-ac { z-index: 40 !important; }
+.rr-select-panel { z-index: 540 !important; }
+.cli-ac { z-index: 540 !important; }
 
 /* ============================================================================
    4. BUTTER-SMOOTH BUTTONS, SHIMMER SWEEP & RIPPLE PHYSICS

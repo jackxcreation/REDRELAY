@@ -754,6 +754,7 @@ body > header, body > main, body > footer { position: relative; z-index: 2; }
   .lp-hero { padding-top: 32px; }
   .lp-section { padding: 54px 0; }
 }
+@media print { [data-reveal] { opacity: 1 !important; transform: none !important; transition: none !important; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0.01ms !important; }
   [data-reveal] { opacity: 1 !important; transform: none !important; }
