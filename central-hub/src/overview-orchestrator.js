@@ -128,7 +128,7 @@ function attachOverviewRoutes(app, deps) {
 
         let redis = (online && live.lastRedis) ? live.lastRedis : (activeDoc.lastRedisSummary || {});
         if (online && req.query.live === "1") {
-          try { redis = await sendToNode(activeDoc.nodeId, uid, { type: "admin_op", op: "overview" }, 5000); } catch {}
+          try { redis = await sendToNode(activeDoc.nodeId, uid, { type: "admin_op", op: "overview" }, 10000); } catch {}
         }
         const tel = (online && live.lastTelemetry) ? live.lastTelemetry : (activeDoc.lastTelemetry || {});
         const [tCnt, sCnt] = await Promise.all([
@@ -307,16 +307,18 @@ function attachOverviewRoutes(app, deps) {
       if (!doc) return res.status(404).json({ ok: false, error: "Node not found" });
       const t0 = performance.now();
       const [pOut, sOut] = await Promise.all([
-        sendToNode(doc.nodeId, req.user._id, { type: "redis_cmd", db, cmd: ["PING"], role: "readonly", isConsoleCli: true, sourceTag: "OVERVIEW_PING" }, 5000),
-        sendToNode(doc.nodeId, req.user._id, { type: "redis_cmd", db, cmd: ["DBSIZE"], role: "readonly", isConsoleCli: true, sourceTag: "OVERVIEW_SIZE" }, 5000)
+        sendToNode(doc.nodeId, req.user._id, { type: "redis_cmd", db, cmd: ["PING"], role: "readonly", isConsoleCli: true, sourceTag: "OVERVIEW_PING" }, 10000),
+        sendToNode(doc.nodeId, req.user._id, { type: "redis_cmd", db, cmd: ["DBSIZE"], role: "readonly", isConsoleCli: true, sourceTag: "OVERVIEW_SIZE" }, 10000)
       ]);
+      const elapsedMs = Number((performance.now() - t0).toFixed(1));
       res.json({
         ok: true,
         nodeId: doc.nodeId,
         db,
         pong: String(pOut.result || "PONG"),
         keys: Number(sOut.result || 0),
-        rttMs: Number((performance.now() - t0).toFixed(1)),
+        ms: elapsedMs,
+        rttMs: elapsedMs,
         redisMs: pOut.timings && typeof pOut.timings.redis_ms === "number" ? pOut.timings.redis_ms : pOut.ms,
         timings: pOut.timings || null
       });

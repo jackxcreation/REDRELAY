@@ -258,7 +258,7 @@
             title: "Create a Minimal Repo with package.json",
             tag: "GITHUB REPO", tagCls: "b-cyan", shell: "package.json",
             desc: "Create a small private GitHub repo (or use an existing Node repo) containing this package.json so Render deploys cleanly.",
-            cmd: '{\n  "name": "redrelay-render-node",\n  "private": true,\n  "dependencies": {\n    "redrelay": "^3.2.2"\n  }\n}',
+            cmd: '{\n  "name": "redrelay-render-node",\n  "private": true,\n  "dependencies": {\n    "redrelay": "^3.2.7"\n  }\n}',
             expected: "GitHub repo contains package.json on the main branch.",
             verify: "Select Node 20 runtime and Singapore (or nearest) region in Render."
           },
@@ -312,7 +312,7 @@
             desc: "Open GitHub Workflows in the sidebar, scroll to the GitHub Cloud Orchestrator card, and connect via OAuth or a repo-scoped Personal Access Token. Hub automatically creates your private runner repo and hardened workflow (v3).",
             navAction: { id: "open-github", label: "Open GitHub Workflows Tab" },
             expected: "Orchestrator shows Connected (@your-github-user) and private repo redrelay-cloud-runner.",
-            verify: "Workflow pins exact redrelay@3.2.2, uses contents:read, and dynamically selects slot A/B secrets."
+            verify: "Workflow pins exact redrelay@3.2.7, uses contents:read, and dynamically selects slot A/B secrets."
           },
           {
             title: "Configure Durable Bridge MongoDB (Recommended)",
@@ -358,7 +358,7 @@
         flow: [
           { badge: "1 · APP", title: "redrelay-sdk", sub1: "new RedRelayIORedis()", sub2: "Auto-reads REDRELAY_URI", bg: "rgba(255,64,94,0.16)", fg: "#ff405e", bd: "rgba(255,64,94,0.35)" },
           { badge: "2 · HUB", title: "Central Hub", sub1: "jrt_ Token Scopes", sub2: "Rate Limit + Idempotency", bg: "rgba(56,189,248,0.16)", fg: "#38bdf8", bd: "rgba(56,189,248,0.35)" },
-          { badge: "3 · PC NODE", title: "redrelay@3.2.2", sub1: "Native / WSL2 / Docker", sub2: "Silent OS Auto-Start", bg: "rgba(16,185,129,0.16)", fg: "#10b981", bd: "rgba(16,185,129,0.35)" },
+          { badge: "3 · PC NODE", title: "redrelay@3.2.7", sub1: "Native / WSL2 / Docker", sub2: "Silent OS Auto-Start", bg: "rgba(16,185,129,0.16)", fg: "#10b981", bd: "rgba(16,185,129,0.35)" },
           { badge: "4 · BACKUP", title: "AES-256-GCM + S3", sub1: "Verified RRB3 RDB", sub2: "Optional Offsite S3 DR", bg: "rgba(167,139,250,0.16)", fg: "#a78bfa", bd: "rgba(167,139,250,0.35)" }
         ],
         steps: [

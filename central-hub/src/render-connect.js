@@ -47,7 +47,7 @@ function isValidServiceId(raw) {
 function buildCreateServicePayload(opts) {
   const o = opts || {};
   const slug = sanitizeServiceSlug(o.serviceName);
-  const pkgVer = String(o.agentVersion || "3.2.4").replace(/[^0-9a-zA-Z.-]/g, "") || "3.2.4";
+  const pkgVer = String(o.agentVersion || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "") || "3.2.7";
   const hubUrl = String(o.hubUrl || "https://redrelay.onrender.com").replace(/\/+$/, "");
   const repo = String(o.repo || DEFAULT_NODE_REPO).trim();
   return {

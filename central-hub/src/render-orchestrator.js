@@ -63,7 +63,7 @@ function buildRenderBlueprint({ hubUrl, serviceName, region, maxMemory, agentVer
   const slug = sanitizeServiceSlug(serviceName);
   const reg = sanitizeRegion(region);
   const mem = sanitizeRenderMemory(maxMemory);
-  const pkgVer = String(agentVersion || process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+  const pkgVer = String(agentVersion || process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
   const cleanHub = String(hubUrl || process.env.PUBLIC_BASE_URL || "https://redrelay.onrender.com").replace(/\/+$/, "");
 
   const renderYaml = [
@@ -266,7 +266,7 @@ function attachRenderRoutes(app, deps) {
         };
       });
 
-      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+      const pinnedAgentVersion = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
       res.json({
         ok: true,
         hubUrl: getBaseUrl(req),
@@ -611,7 +611,7 @@ function attachRenderRoutes(app, deps) {
         plan,
         hubUrl: getBaseUrl(req),
         cloudKey: rawCloudKey,
-        agentVersion: process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.4",
+        agentVersion: process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7",
         repo: process.env.REDRELAY_RENDER_NODE_REPO || undefined,
         branch: process.env.REDRELAY_RENDER_NODE_BRANCH || undefined
       });

@@ -68,11 +68,13 @@ class EmbeddedRedisServer(
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private var acceptThread: Thread? = null
     // Bounded: an unbounded cached pool let any local app exhaust threads
-    // by opening loopback connections. Excess connections are refused.
+    // by opening loopback connections. SynchronousQueue ensures persistent
+    // RespClient sockets never starve behind the 4 core threads.
     private val executor = java.util.concurrent.ThreadPoolExecutor(
-        4, 32, 60L, TimeUnit.SECONDS,
-        java.util.concurrent.LinkedBlockingQueue(64),
+        4, 64, 60L, TimeUnit.SECONDS,
+        java.util.concurrent.SynchronousQueue(),
         java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
     )
     private var sweeper: ScheduledExecutorService? = null
@@ -132,18 +134,19 @@ class EmbeddedRedisServer(
             }, 30, 30, TimeUnit.SECONDS)
         }
 
-        executor.submit {
+        acceptThread = Thread({
             while (running.get()) {
                 try {
                     val sock = ss.accept()
                     sock.tcpNoDelay = true
+                    sock.keepAlive = true
                     if (activeClientSockets.size >= 64) {
                         runCatching { sock.close() }
                         continue
                     }
                     activeClientSockets.add(sock)
                     try {
-                        executor.submit {
+                        executor.execute {
                             try {
                                 handleClient(sock)
                             } finally {
@@ -158,6 +161,9 @@ class EmbeddedRedisServer(
                     if (!running.get()) break
                 }
             }
+        }, "rr-embedded-redis-accept").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -179,6 +185,7 @@ class EmbeddedRedisServer(
         activeClientSockets.clear()
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
+        acceptThread = null
     }
 
     // Short-TTL config snapshot for the command hot path. getConfig()

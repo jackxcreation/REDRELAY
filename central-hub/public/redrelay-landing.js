@@ -427,14 +427,14 @@
         '<span class="tg">[Hub Ping    ]</span> 5-min Keep-Alive PONG OK (38ms)',
       steps: [
         { t: "Generate Scoped REDRELAY_CLOUD_KEY", tag: "HUB KEY", p: "Sign in to Central Hub -> click + Link -> Render Cloud (Auto) -> create an isolated service key with 2-phase rotation support.", c: "REDRELAY_CLOUD_KEY=rrck_<paste_scoped_key>\nREDRELAY_HUB_URL=https://redrelay.onrender.com" },
-        { t: "Configure Render Web Service", tag: "NODE 20", p: "Connect a repo with package.json (redrelay ^3.2.2) and set these exact Build & Start commands.", c: "Build Command : npm install redrelay@latest\nStart Command : npx redrelay start" },
+        { t: "Configure Render Web Service", tag: "NODE 20", p: "Connect a repo with package.json (redrelay ^3.2.7) and set these exact Build & Start commands.", c: "Build Command : npm install redrelay@latest\nStart Command : npx redrelay start" },
         { t: "Deploy & Pair as HA Standby", tag: "AUTO-ALIVE", p: "Deploy on Render. Within ~60s it appears with a cyan RENDER badge and 5-minute keep-alive pings — optionally attach as standby for your Phone!", c: "GET https://<your-service>.onrender.com/_redrelay/ping" }
       ]
     },
     github: {
       title: "GITHUB ACTIONS — BLUE-GREEN ORCHESTRATOR",
       preview:
-        '<span class="ty">[Hub Dispatch]</span> Workflow v3 synced (redrelay@3.2.2)\n' +
+        '<span class="ty">[Hub Dispatch]</span> Workflow v3 synced (redrelay@3.2.7)\n' +
         '<span class="tc">[Slot Secret ]</span> Dynamic inputs.slot_id -> REDRELAY_CLOUD_KEY_B\n' +
         '<span class="tc">[Runner Boot ]</span> Stopping default systemd redis-server...\n' +
         '<span class="tg">[Runner Live ]</span> ACL-hardened Redis UP + WSS Connected\n' +

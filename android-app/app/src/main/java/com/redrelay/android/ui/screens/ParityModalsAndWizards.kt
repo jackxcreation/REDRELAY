@@ -67,6 +67,7 @@ import com.redrelay.android.ui.design.RRTopAppBar
 import com.redrelay.android.ui.design.RrColors
 import com.redrelay.android.ui.design.StatusPill
 import com.redrelay.android.ui.state.RedRelayUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -642,6 +643,8 @@ fun SetupGuidesAndStatusScreen(
     var publicStatus by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var statusRttMs by remember { mutableStateOf<Long?>(null) }
     var showRecipes by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
     var msg by remember { mutableStateOf<String?>(null) }
 
     fun loadProgress() {
@@ -658,10 +661,19 @@ fun SetupGuidesAndStatusScreen(
     }
 
     suspend fun refreshStatus() {
+        loading = true
+        err = null
         val t0 = System.currentTimeMillis()
-        runCatching { app.hubApi.getPublicStatus() }.onSuccess {
-            publicStatus = it
+        try {
+            val res = app.hubApi.getPublicStatus()
+            publicStatus = res
             statusRttMs = System.currentTimeMillis() - t0
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to reach Central Hub status"
+        } finally {
+            loading = false
         }
     }
 
@@ -754,6 +766,7 @@ fun SetupGuidesAndStatusScreen(
             contentPadding = PaddingValues(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { refreshStatus() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             // Public Hub Status (matches status.html + redrelay-status.js)
@@ -763,7 +776,7 @@ fun SetupGuidesAndStatusScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         RRMetricTile(
                             "Hub API",
-                            if (stOk) "OPERATIONAL" else (publicStatus?.get("status")?.toString()?.uppercase() ?: "CHECKING"),
+                            if (stOk) "OPERATIONAL" else if (loading) "CHECKING" else (publicStatus?.get("status")?.toString()?.uppercase() ?: "UNAVAILABLE"),
                             "Version ${publicStatus?.get("version") ?: "--"}",
                             if (stOk) RrColors.Success else RrColors.Warning,
                             Modifier.weight(1f)

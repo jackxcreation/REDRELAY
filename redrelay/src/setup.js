@@ -416,8 +416,8 @@ async function runBrowserPairing(cfg) {
   while (Date.now() < deadline) {
     await sleep(2000);
     try {
-      const pollUrl = hub + "/api/pair/poll/" + encodeURIComponent(initRes.pairingId) + "?secret=" + encodeURIComponent(initRes.pollSecret);
-      const r = await fetch(pollUrl, { signal: AbortSignal.timeout(10000) });
+      const pollUrl = hub + "/api/pair/poll/" + encodeURIComponent(initRes.pairingId);
+      const r = await fetch(pollUrl, { headers: { "x-poll-secret": initRes.pollSecret }, signal: AbortSignal.timeout(10000) });
       const d = await r.json();
       if (!r.ok || !d.ok) continue;
 

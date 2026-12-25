@@ -239,6 +239,7 @@ class HubUplink {
       }
       return;
     }
+    if (msg.type === "agent_heartbeat_ack") return;
     if (msg.type === "hub_ping") return this.sendJson({ type: "hub_pong", pingId: msg.pingId, ts: msg.ts });
     if (msg.type === "ping") return this.sendJson({ type: "pong", reqId, correlationId, ts: Date.now() });
 

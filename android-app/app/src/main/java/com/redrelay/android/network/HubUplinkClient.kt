@@ -130,9 +130,17 @@ class HubUplinkClient(
     private val gson = Gson()
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private val pairHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(false)
         .build()
 
     private val _status = MutableStateFlow(UplinkUiStatus())
@@ -143,6 +151,8 @@ class HubUplinkClient(
     private val connecting = AtomicBoolean(false)
     private val wsLock = Any()
     @Volatile private var reconnectDelayMs = 1500L
+    @Volatile private var startedAtMs = 0L
+    @Volatile private var lastNetworkReconnectMs = 0L
     @Volatile private var openedAtMs = 0L
     @Volatile private var lastInboundFrameMs = 0L
     @Volatile private var lastOutboundOkMs = 0L
@@ -217,6 +227,7 @@ class HubUplinkClient(
 
     fun start() {
         stopping = false
+        startedAtMs = System.currentTimeMillis()
         connect()
     }
 
@@ -278,17 +289,47 @@ class HubUplinkClient(
         }
     }
 
-    fun reconnectOnNetworkChange() {
+    fun reconnectOnNetworkChange(force: Boolean = false) {
         if (stopping) return
         val cfg = runCatching { configManager.loadCached() }.getOrNull()
         if (cfg?.operatingMode == ConfigManager.MODE_CONTROLLER_ONLY) return
+        val now = System.currentTimeMillis()
+        if (!force) {
+            if (startedAtMs > 0L && now - startedAtMs < 3_000L) {
+                return
+            }
+            if (connecting.get()) {
+                return
+            }
+            if (ws != null && _status.value.connected) {
+                scope.launch(Dispatchers.IO) { pushTelemetry() }
+                return
+            }
+            if (now - lastNetworkReconnectMs < 3_000L) {
+                return
+            }
+        }
+        lastNetworkReconnectMs = now
         reconnectJob?.cancel()
         reconnectDelayMs = 500L
-        if (_status.value.connected && ws != null) {
+        if (_status.value.connected && ws != null && !force) {
             scope.launch(Dispatchers.IO) { pushTelemetry() }
-        } else if (!connecting.get()) {
-            ws = null
-            connect()
+        } else {
+            var stale: WebSocket? = null
+            val shouldConnect = synchronized(wsLock) {
+                if (!force && connecting.get()) {
+                    false
+                } else {
+                    stale = ws
+                    ws = null
+                    connecting.set(false)
+                    true
+                }
+            }
+            if (shouldConnect) {
+                runCatching { stale?.cancel() }
+                connect()
+            }
         }
     }
 
@@ -364,15 +405,19 @@ class HubUplinkClient(
             .build()
 
         updateStatus(lastError = null)
-        val created = httpClient.newWebSocket(req, object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                connecting.set(false)
-                if (stopping || webSocket !== ws) {
+                val isCurrent = synchronized(wsLock) {
+                    connecting.set(false)
+                    !stopping && (ws === webSocket)
+                }
+                if (!isCurrent) {
                     webSocket.close(1000, "stopping")
                     return
                 }
                 openedAtMs = System.currentTimeMillis()
                 lastInboundFrameMs = openedAtMs
+                lastOutboundOkMs = openedAtMs
                 val curCfg = try {
                     configManager.load()
                 } catch (t: Throwable) {
@@ -449,6 +494,11 @@ class HubUplinkClient(
                 if (!reqId.isNullOrBlank()) activeRequests[reqId] = job
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+                handleDisconnect(webSocket, code, reason)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 handleDisconnect(webSocket, code, reason)
             }
@@ -457,28 +507,48 @@ class HubUplinkClient(
                 val code = response?.code ?: 0
                 handleDisconnect(webSocket, code, t.message ?: "WebSocket failure")
             }
-        })
+        }
         synchronized(wsLock) {
             if (stopping) {
                 connecting.set(false)
-                created.close(1000, "stopping")
-            } else {
-                ws = created
+                return
             }
+            val created = httpClient.newWebSocket(req, listener)
+            ws = created
+        }
+    }
+
+    private fun formatDisconnectReason(code: Int, reason: String): String {
+        val clean = reason.trim()
+        return when {
+            code == 4410 -> "Node was unlinked or revoked on Central Hub"
+            code == 4401 || code == 4403 -> "Authentication rejected by Hub ($code${if (clean.isNotBlank()) ": $clean" else ""})"
+            code == 1000 && clean.contains("Agent shutting down", ignoreCase = true) -> "Disconnected cleanly"
+            code == 1000 && clean.contains("Replaced", ignoreCase = true) -> "Replaced by a newer uplink connection"
+            code == 1006 || clean.contains("unexpected end of stream", ignoreCase = true) -> "Connection interrupted by network; reconnecting"
+            code == 0 -> if (clean.isNotBlank()) "Network error: $clean" else "Unable to reach Central Hub"
+            else -> "Disconnected ($code${if (clean.isNotBlank()) ": $clean" else ""})"
         }
     }
 
     private fun handleDisconnect(socket: WebSocket, code: Int, reason: String) {
-        synchronized(wsLock) {
-            if (ws != null && socket !== ws) return
-            ws = null
-            connecting.set(false)
+        val isCurrentSocket = synchronized(wsLock) {
+            if (socket !== ws) {
+                false
+            } else {
+                ws = null
+                connecting.set(false)
+                true
+            }
         }
+        // Ignore stale/spurious close events (including "Replaced") from older socket instances
+        if (!isCurrentSocket) return
         telemetryJob?.cancel()
         heartbeatJob?.cancel()
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
-        updateStatus(connected = false, lastError = "Disconnected ($code${if (reason.isNotBlank()) ": $reason" else ""})")
+        val readableReason = formatDisconnectReason(code, reason)
+        updateStatus(connected = false, lastError = readableReason)
         if (openedAtMs > 0 && System.currentTimeMillis() - openedAtMs >= 15_000L) {
             reconnectDelayMs = 1500L
         }
@@ -490,10 +560,12 @@ class HubUplinkClient(
                 configManager.save(cfg)
             }
             auditLogger.write("[REVOKED] Hub revoked node ($code: $reason)")
-            updateStatus(connected = false)
+            updateStatus(connected = false, lastError = readableReason)
             return
         }
-        if (code == 4401 || code == 4403) {
+        if (code == 1000 && reason.contains("Replaced", ignoreCase = true)) {
+            reconnectDelayMs = maxOf(reconnectDelayMs, 5_000L)
+        } else if (code == 4401 || code == 4403) {
             reconnectDelayMs = 60_000L
         }
         scheduleReconnect()
@@ -562,6 +634,9 @@ class HubUplinkClient(
         if (type == "reconnect") {
             val wait = ((msg["afterMs"] as? Number)?.toLong() ?: 2000L).coerceIn(500L, 15_000L)
             reconnectDelayMs = wait
+            return
+        }
+        if (type == "agent_heartbeat_ack") {
             return
         }
         if (type == "hub_ping") {
@@ -836,7 +911,7 @@ class HubUplinkClient(
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
 
-        httpClient.newCall(req).execute().use { resp ->
+        pairHttpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
             if (!resp.isSuccessful || map["ok"] != true) {
@@ -854,10 +929,11 @@ class HubUplinkClient(
         val cfg = configManager.load()
         val hub = ConfigManager.validateHubUrl(cfg.hubUrl)
         val req = Request.Builder()
-            .url("$hub/api/pair/poll/${pair.pairingId}?secret=${pair.pollSecret}")
+            .url("$hub/api/pair/poll/${pair.pairingId}")
+            .header("x-poll-secret", pair.pollSecret)
             .get()
             .build()
-        httpClient.newCall(req).execute().use { resp ->
+        pairHttpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
             if (!resp.isSuccessful || map["ok"] != true) return "pending"

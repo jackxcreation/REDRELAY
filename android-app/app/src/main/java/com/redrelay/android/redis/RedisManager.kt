@@ -45,8 +45,8 @@ class RedisManager(
 
     private fun configSnapshot(): RedRelayConfig {
         val hit = cachedCfg
-        if (hit != null && System.currentTimeMillis() - cachedCfgAtMs < 500L) return hit
-        val fresh = configManager.load()
+        if (hit != null && System.currentTimeMillis() - cachedCfgAtMs < 2_000L) return hit
+        val fresh = configManager.loadCached(maxAgeMs = 15_000L)
         cachedCfg = fresh
         cachedCfgAtMs = System.currentTimeMillis()
         return fresh
@@ -364,12 +364,29 @@ class RedisManager(
                 if (isWrite) assertWriteAllowed(cfg, reqEpoch, requireEpoch, allowWhenFenced, cu)
                 val tRed0 = System.nanoTime()
                 queueWaitMs = (tRed0 - t0) / 1_000_000.0
+                if (activeBackend == "stopped") {
+                    startServer()
+                }
                 val useCliAdmin = isConsoleCli && (cu == "LASTSAVE" || (cu == "SLOWLOG" && args.firstOrNull()?.uppercase() in setOf("GET", "LEN")))
+                val fullCmd = listOf(cu) + args
+                val pool = if (useCliAdmin) adminPool else runtimePool
                 val client = if (useCliAdmin) getAdminClient(dbNum) else getClient(dbNum)
                 val res = try {
-                    client.callList(listOf(cu) + args)
+                    client.callList(fullCmd)
                 } catch (e: RedisProtocolException) {
                     throw GuardException(e.message ?: "Redis error", 400)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    pool.remove(dbNum, client)
+                    runCatching { client.close() }
+                    startServer()
+                    val retryClient = if (useCliAdmin) getAdminClient(dbNum) else getClient(dbNum)
+                    try {
+                        retryClient.callList(fullCmd)
+                    } catch (e2: RedisProtocolException) {
+                        throw GuardException(e2.message ?: "Redis error", 400)
+                    }
                 }
                 redisMs = (System.nanoTime() - tRed0) / 1_000_000.0
                 res
@@ -438,7 +455,27 @@ class RedisManager(
             if (hasWrite) assertWriteAllowed(cfg, reqEpoch, requireEpoch, allowWhenFenced, "PIPELINE")
             val tRed0 = System.nanoTime()
             queueWaitMs = (tRed0 - t0) / 1_000_000.0
-            val out = getClient(dbNum).pipeline(normalized, atomic)
+            if (activeBackend == "stopped") {
+                startServer()
+            }
+            val client = getClient(dbNum)
+            val out = try {
+                client.pipeline(normalized, atomic)
+            } catch (e: RedisProtocolException) {
+                throw GuardException(e.message ?: "Redis error", 400)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                runtimePool.remove(dbNum, client)
+                runCatching { client.close() }
+                startServer()
+                val retryClient = getClient(dbNum)
+                try {
+                    retryClient.pipeline(normalized, atomic)
+                } catch (e2: RedisProtocolException) {
+                    throw GuardException(e2.message ?: "Redis error", 400)
+                }
+            }
             redisMs = (System.nanoTime() - tRed0) / 1_000_000.0
             out
         }
@@ -595,10 +632,19 @@ class RedisManager(
             "overview", "db_flush", "db_import", "bridge_replay_op",
             "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"
         )
-        val r = if (op in privilegedOps) getAdminClient(db) else getClient(db)
+        val readRetryOps = setOf(
+            "overview", "keys_scan", "key_get", "db_export", "db_analyze", "db_insights"
+        )
+        val isPrivileged = op in privilegedOps
+        val canAutoRetry = op in readRetryOps
 
         CommandSecurityGuard.runWithGuard(isWriteOp) {
-            when (op) {
+            suspend fun execOnce(): Any? {
+                if (canAutoRetry && activeBackend == "stopped") {
+                    startServer()
+                }
+                val r = if (isPrivileged) getAdminClient(db) else getClient(db)
+                return when (op) {
                 "overview" -> getRedisSummary()
                 "backup_list" -> backupManager.getStatus()
                 "backup_create" -> backupManager.createBackup(
@@ -1021,7 +1067,7 @@ class RedisManager(
                     val expAtMs = payload["expiresAt"]?.toString()?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
                     if (expAtMs != null && expAtMs <= nowMs && cu in setOf("SET", "SETEX", "PSETEX", "SETNX")) {
                         val already = r.call("SET", markerKey, "expired", "EX", markerTtlSec.toString(), "NX")?.toString()
-                        return@runWithGuard mapOf("opId" to opId, "applied" to true, "duplicateSkipped" to (already != "OK"), "expiredSkipped" to true, "result" to null)
+                        return mapOf("opId" to opId, "applied" to true, "duplicateSkipped" to (already != "OK"), "expiredSkipped" to true, "result" to null)
                     }
                     var replayCmd = cu
                     var replayArgs = cmdArr.drop(1)
@@ -1114,6 +1160,28 @@ class RedisManager(
                     )
                 }
                 else -> throw GuardException("Unsupported admin op: $op", 400)
+                }
+            }
+            if (!canAutoRetry) {
+                execOnce()
+            } else {
+                val pool = if (isPrivileged) adminPool else runtimePool
+                val poolDb = if (op == "overview") 0 else db
+                val prevClient = pool[poolDb]
+                try {
+                    execOnce()
+                } catch (e: RedisProtocolException) {
+                    throw e
+                } catch (ge: GuardException) {
+                    throw ge
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    val stale = pool.remove(poolDb) ?: prevClient
+                    if (stale != null) runCatching { stale.close() }
+                    startServer()
+                    execOnce()
+                }
             }
         }
     }

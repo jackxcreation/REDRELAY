@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CloudOff
@@ -38,12 +39,15 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -130,6 +135,8 @@ fun OverviewScreen(
     onOpenSettings: () -> Unit = {},
     onOpenRender: () -> Unit = {},
     onOpenGithub: () -> Unit = {},
+    onOpenTokens: () -> Unit = {},
+    onOpenDbSwitch: () -> Unit = {},
     onOpenAdminVault: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -525,6 +532,11 @@ fun OverviewScreen(
             onAlertsClick = if (uiState.authenticated) onOpenAlerts else null,
             onProfileClick = onOpenProfile,
             trailingActions = {
+                if (activeNode != null) {
+                    IconButton(onClick = { showToolsSheet = true }) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "Quick Tools", tint = RrColors.TextPrimary)
+                    }
+                }
                 if (uiState.user?.isAdmin == true) {
                     Row(
                         modifier = Modifier
@@ -800,62 +812,101 @@ fun OverviewScreen(
                     }
                 }
 
-                // 3. 4-Column Quick Action Dock (Ping, Render, GitHub, Tools)
+                // 3. 4x2 Quick Feature Grid (8 instant 1-tap tiles)
                 if (activeNode != null) {
                     item {
                         StaggeredEntrance(index = 5, animate = revealFirstLoad) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                QuickDockTile(
-                                    label = if (pingActionState == RrActionState.LOADING) "Pinging" else "Ping",
-                                    icon = Icons.Outlined.Bolt,
-                                    accent = RrColors.Info,
-                                    enabled = !busyAction,
-                                    onClick = {
-                                        busyAction = true; actionErr = null
-                                        pingActionState = RrActionState.LOADING
-                                        scope.launch {
-                                            runCatching { app.hubApi.quickPing(activeNode.nodeId, 0) }
-                                                .onSuccess {
-                                                    actionResult = "PONG from ${activeNode.nodeName} in ${it["ms"] ?: "--"} ms"
-                                                    pingActionState = RrActionState.SUCCESS
-                                                    vm.refreshFleetAndOverview()
-                                                }
-                                                .onFailure {
-                                                    actionErr = it.message ?: "Hub waking up or node unreachable"
-                                                    pingActionState = RrActionState.FAILURE
-                                                }
-                                            busyAction = false
-                                            delay(1500)
-                                            if (pingActionState != RrActionState.LOADING) pingActionState = RrActionState.IDLE
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                QuickDockTile(
-                                    label = "Render",
-                                    icon = Icons.Outlined.CloudQueue,
-                                    accent = RrColors.Success,
-                                    onClick = onOpenRender,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                QuickDockTile(
-                                    label = "GitHub",
-                                    icon = Icons.Outlined.Code,
-                                    accent = RrColors.Crimson,
-                                    onClick = onOpenGithub,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                QuickDockTile(
-                                    label = "Tools",
-                                    icon = Icons.Outlined.Tune,
-                                    accent = RrColors.Purple,
-                                    onClick = { showToolsSheet = true },
-                                    modifier = Modifier.weight(1f)
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    QuickDockTile(
+                                        label = if (pingActionState == RrActionState.LOADING) "Pinging" else "Ping",
+                                        icon = Icons.Outlined.Bolt,
+                                        accent = RrColors.Info,
+                                        enabled = !busyAction,
+                                        onClick = {
+                                            busyAction = true; actionErr = null
+                                            pingActionState = RrActionState.LOADING
+                                            scope.launch {
+                                                runCatching { app.hubApi.quickPing(activeNode.nodeId, 0) }
+                                                    .onSuccess {
+                                                        actionResult = "PONG from ${activeNode.nodeName} in ${it["rttMs"] ?: it["ms"] ?: "--"} ms"
+                                                        pingActionState = RrActionState.SUCCESS
+                                                        vm.refreshFleetAndOverview()
+                                                    }
+                                                    .onFailure {
+                                                        actionErr = it.message ?: "Hub waking up or node unreachable"
+                                                        pingActionState = RrActionState.FAILURE
+                                                    }
+                                                busyAction = false
+                                                delay(1500)
+                                                if (pingActionState != RrActionState.LOADING) pingActionState = RrActionState.IDLE
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "Tokens & Keys",
+                                        icon = Icons.Outlined.Key,
+                                        accent = RrColors.Crimson,
+                                        onClick = onOpenTokens,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "DB Switch",
+                                        icon = Icons.Outlined.SwapHoriz,
+                                        accent = RrColors.Success,
+                                        onClick = onOpenDbSwitch,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "Backups",
+                                        icon = Icons.Outlined.Backup,
+                                        accent = RrColors.Purple,
+                                        onClick = onOpenBackups,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    QuickDockTile(
+                                        label = "Render",
+                                        icon = Icons.Outlined.CloudQueue,
+                                        accent = RrColors.Success,
+                                        onClick = onOpenRender,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "GitHub",
+                                        icon = Icons.Outlined.Code,
+                                        accent = RrColors.Crimson,
+                                        onClick = onOpenGithub,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "Alerts",
+                                        icon = Icons.Outlined.NotificationsActive,
+                                        accent = RrColors.Warning,
+                                        onClick = onOpenAlerts,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    QuickDockTile(
+                                        label = "Logs & Perf",
+                                        icon = Icons.Outlined.Speed,
+                                        accent = RrColors.Info,
+                                        onClick = onOpenPerf,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1038,8 +1089,8 @@ private fun QuickDockTile(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = if (enabled) RrColors.TextPrimary else RrColors.TextTertiary,
-            maxLines = 1,
-            softWrap = false,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

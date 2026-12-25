@@ -43,7 +43,7 @@
       "name": "RedRelay Edge Redis Cloud",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Android (Termux), Windows, macOS, Linux, Docker, Cloud",
-      "softwareVersion": "3.2.3",
+      "softwareVersion": "3.2.7",
       "url": "https://redrelay.onrender.com/",
       "downloadUrl": "https://www.npmjs.com/package/redrelay",
       "image": "https://redrelay.onrender.com/og-banner.svg",

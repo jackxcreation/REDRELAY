@@ -108,6 +108,9 @@ import com.redrelay.android.ui.design.rememberReducedMotion
 import com.redrelay.android.ui.state.RedRelayUiState
 import com.redrelay.android.ui.state.RedRelayViewModel
 import com.redrelay.android.ui.state.RemoteNodeSummary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -653,21 +656,52 @@ fun NodeDetailScreen(
     var failoverStandbyId by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    var loadingFailover by remember { mutableStateOf(false) }
     var confirmUnlink by remember { mutableStateOf(false) }
     var showActionSheet by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(node.nodeId) {
-        failoverInfo = runCatching { app.hubApi.getNodeFailover(node.nodeId) }.getOrNull()
-        val fo = failoverInfo?.get("failover") as? Map<*, *>
-        failoverEnabled = fo?.get("enabled") == true
-        @Suppress("UNCHECKED_CAST")
-        val prefIds = (fo?.get("preferredBackupNodeIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
-        failoverStandbyId = prefIds.firstOrNull() ?: fo?.get("standbyNodeId")?.toString().orEmpty()
-        val candRes = runCatching { app.hubApi.getSwitchCandidates(node.nodeId) }.getOrNull()
-        @Suppress("UNCHECKED_CAST")
-        candidates = (candRes?.get("candidates") as? List<Map<*, *>>).orEmpty()
+    suspend fun loadFailoverData() {
+        loadingFailover = true
+        err = null
+        try {
+            val (foRes, candRes) = coroutineScope {
+                val foDef = async { runCatching { app.hubApi.getNodeFailover(node.nodeId) } }
+                val candDef = async { runCatching { app.hubApi.getSwitchCandidates(node.nodeId) } }
+                foDef.await() to candDef.await()
+            }
+            val errors = mutableListOf<String>()
+            foRes.onSuccess { info ->
+                failoverInfo = info
+                val fo = info["failover"] as? Map<*, *>
+                failoverEnabled = fo?.get("enabled") == true
+                @Suppress("UNCHECKED_CAST")
+                val prefIds = (fo?.get("preferredBackupNodeIds") as? List<*>)?.mapNotNull { it?.toString() }.orEmpty()
+                failoverStandbyId = prefIds.firstOrNull() ?: fo?.get("standbyNodeId")?.toString().orEmpty()
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                errors.add(e.message ?: "Failed to load failover settings")
+            }
+            candRes.onSuccess { cr ->
+                @Suppress("UNCHECKED_CAST")
+                candidates = (cr["candidates"] as? List<Map<*, *>>).orEmpty()
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                errors.add(e.message ?: "Failed to load switch candidates")
+            }
+            if (errors.isNotEmpty()) {
+                err = errors.joinToString(" • ")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load node failover data"
+        } finally {
+            loadingFailover = false
+        }
     }
+
+    LaunchedEffect(node.nodeId) { loadFailoverData() }
 
     if (showActionSheet) {
         RRNodeActionSheet(
@@ -748,7 +782,7 @@ fun NodeDetailScreen(
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadFailoverData() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             item {

@@ -58,9 +58,9 @@ npm install -g redrelay@latest
 
 | Package | Version | Directory / Link | Role & Core Capabilities |
 | :--- | :--- | :--- | :--- |
-| **`redrelay`** | `v3.2.2` | [`./redrelay`](./redrelay) · [npm](https://www.npmjs.com/package/redrelay) | Auto-adaptive CLI & 24×7 supervised edge daemon for Android Termux, Windows/macOS/Linux PCs, Render Cloud & GitHub Actions. Auto-heals Termux OpenSSL/Redis ABI mismatches, enforces `rr_admin`/`rr_runtime` ACLs, holds wake-lock, runs battery-aware thermal guard, streams RRB3 backups, and uploads to S3/R2. |
+| **`redrelay`** | `v3.2.7` | [`./redrelay`](./redrelay) · [npm](https://www.npmjs.com/package/redrelay) | Auto-adaptive CLI & 24×7 supervised edge daemon for Android Termux, Windows/macOS/Linux PCs, Render Cloud & GitHub Actions. Auto-heals Termux OpenSSL/Redis ABI mismatches, enforces `rr_admin`/`rr_runtime` ACLs, holds wake-lock, runs battery-aware thermal guard, streams RRB3 backups, and uploads to S3/R2. |
 | **`redrelay-sdk`** | `v3.1.0` | [`./redrelay-sdk`](./redrelay-sdk) · [npm](https://www.npmjs.com/package/redrelay-sdk) | Zero-config persistent WebSocket, Auto-Pipeline, Real-Time **Pub/Sub** (with auto-resubscribe), `ioredis`-compatible Node.js client (`RedRelayIORedis` + `RedRelayClient`), and zero-dependency **`RedRelayEdgeClient`** for Cloudflare Workers / Vercel Edge / Deno / Bun. |
-| **`redrelay-py`** | `v1.0.0` | [`./redrelay-py`](./redrelay-py) | Zero-dependency Python 3.9+ SDK (`RedRelay`). Automatically reads `REDRELAY_URI` from environment; supports Strings, Hashes, Lists, Sets, ZSets, Pipelines, `MULTI/EXEC`, and HTTP `PUBLISH` to live WSS subscribers. |
+| **`redrelay-py`** | `v1.0.2` | [`./redrelay-py`](./redrelay-py) | Zero-dependency Python 3.9+ SDK (`RedRelay`). Automatically reads `REDRELAY_URI` from environment; supports Strings, Hashes, Lists, Sets, ZSets, Pipelines, `MULTI/EXEC`, and HTTP `PUBLISH` to live WSS subscribers. |
 | **`redrelay-central-hub`** | `v8.3` | [`./central-hub`](./central-hub) · [Console](https://redrelay.onrender.com/console) | Multi-tenant cloud control plane, Reverse TLS WSS Relay, Multi-Tenant Pub/Sub Broker, **Liquid Glass Console**, Personal BYO MongoDB Storage, Atlas 512 MB Auto-Guard, Daily IST Founder Digest, OTP Forgot Password, Account Self-Delete, DPDP Legal Pages, and Stealth Zero-Trust Admin Vault. |
 
 ---

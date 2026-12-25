@@ -1924,7 +1924,13 @@ function attachWebSockets(httpServer) {
         }
         return;
       }
-      if (msg.type === "agent_heartbeat") return;
+      if (msg.type === "agent_heartbeat") {
+        record.missedPongs = 0;
+        record.healthy = true;
+        record.lastHeartbeatAt = new Date().toISOString();
+        sendAgentControlFrame(record, { type: "agent_heartbeat_ack", ts: msg.ts || Date.now() });
+        return;
+      }
       if (msg.type === "github_clean_exit") { record.intentionalDisconnect = true; return; }
       if (msg.type === "github_rotation_imminent") {
         if (typeof relayLifecycleHooks.onRotationImminent === "function") { try { relayLifecycleHooks.onRotationImminent(record, msg); } catch {} }
@@ -1955,6 +1961,9 @@ function attachWebSockets(httpServer) {
       }
 
       if (msg.type === "agent_hello") {
+        record.missedPongs = 0;
+        record.healthy = true;
+        record.lastHeartbeatAt = new Date().toISOString();
         if (msg.agentVersion) record.agentVersion = msg.agentVersion;
         const patch = { agentVersion: record.agentVersion, lastSeenAt: new Date() };
         if (msg.profile) patch.profile = msg.profile;
@@ -2208,15 +2217,15 @@ function attachWebSockets(httpServer) {
     ws.on("error", () => {});
   });
 
-  // 1. Single lightweight WS protocol ping every 5s (removes duplicate JSON hub_ping overhead!)
+  // 1. Single lightweight WS protocol ping every 5s (tolerates mobile 4G/5G jitter: unhealthy at 10s, terminate at 20s)
   setInterval(() => {
     for (const [, rec] of activeNodes.entries()) {
-      if (rec.missedPongs >= 2) {
+      if (rec.missedPongs >= 4) {
         try { rec.ws.terminate(); } catch {}
-        cleanupNodeRecord(rec, "Agent 5s heartbeat timeout (2 misses)");
+        cleanupNodeRecord(rec, "Agent 5s heartbeat timeout (4 misses)");
         continue;
       }
-      if (rec.missedPongs >= 1) rec.healthy = false;
+      if (rec.missedPongs >= 2) rec.healthy = false;
       rec.missedPongs++;
       rec.pingSentAtMs = performance.now();
       try { rec.ws.ping(); } catch {}

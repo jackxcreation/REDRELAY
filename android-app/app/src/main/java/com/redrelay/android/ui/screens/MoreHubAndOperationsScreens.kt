@@ -95,7 +95,10 @@ import com.redrelay.android.ui.design.RrShapes
 import com.redrelay.android.ui.design.StatusPill
 import com.redrelay.android.ui.navigation.MoreRoute
 import com.redrelay.android.ui.state.RedRelayUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -214,33 +217,37 @@ fun MoreMenuScreen(
             if (search.isBlank()) {
                 item {
                     val featured = listOf(
-                        Triple(MoreRoute.Integrations("render"), "Render Cloud", RrIconKind.CLOUD_BRIDGE to palette.info),
-                        Triple(MoreRoute.Integrations("github"), "GitHub Runners", RrIconKind.CLOUD_BRIDGE to palette.crimson),
-                        Triple(MoreRoute.TokensAndApps, "DBs & Tokens", RrIconKind.TOKENS_KEYS to palette.success),
-                        Triple(MoreRoute.Backups, "Backups & Vault", RrIconKind.BACKUP_VAULT to palette.purple)
+                        Triple(MoreRoute.TokensAndApps, "Tokens & Apps", RrIconKind.TOKENS_KEYS to palette.crimson),
+                        Triple(MoreRoute.DbLiveSwitch, "DBs & Live Switch", RrIconKind.REDIS_STUDIO to palette.success),
+                        Triple(MoreRoute.Backups, "Backup & Vault", RrIconKind.BACKUP_VAULT to palette.purple),
+                        Triple(MoreRoute.Performance, "Performance", RrIconKind.PERFORMANCE to palette.info),
+                        Triple(MoreRoute.Reliability, "Alerts", RrIconKind.RELIABILITY to palette.warning),
+                        Triple(MoreRoute.ActivityLogs, "Logs", RrIconKind.ACTIVITY_LOGS to palette.info),
+                        Triple(MoreRoute.Integrations("render"), "Render", RrIconKind.CLOUD_BRIDGE to palette.success),
+                        Triple(MoreRoute.Integrations("github"), "GitHub", RrIconKind.CLOUD_BRIDGE to palette.crimson)
                     )
                     Column(
                         modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         featured.chunked(2).forEach { row ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 row.forEach { (route, label, iconAndAccent) ->
                                     Row(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .heightIn(min = 64.dp)
+                                            .heightIn(min = 56.dp)
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(RrColors.GlassBg)
                                             .border(1.dp, RrColors.GlassBorder, RoundedCornerShape(16.dp))
                                             .clickable { onNavigate(route) }
-                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         RrIconBadge(
                                             kind = iconAndAccent.first,
@@ -364,37 +371,61 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         if (!uiState.authenticated) return
         loading = true; errMsg = null
         try {
-            if (tab == LogsTab.HUB_ACTIVITY) {
-                val res = app.hubApi.getActivityLogsFull(nodeFilter, category, levelFilter, analyticsRange, search, page, 50)
-                @Suppress("UNCHECKED_CAST")
-                hubLogs = (res["logs"] as? List<Map<*, *>>).orEmpty()
-                totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
-            } else if (tab == LogsTab.HUB_ERRORS) {
-                val res = app.hubApi.getErrorLogsFull(nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, search, page, 50)
-                @Suppress("UNCHECKED_CAST")
-                hubErrors = (res["errors"] as? List<Map<*, *>>).orEmpty()
-                @Suppress("UNCHECKED_CAST")
-                errGroups = (res["groups"] as? List<Map<*, *>>).orEmpty()
-                totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+            coroutineScope {
+                val analyticsJob = async { runCatching { app.hubApi.getLogsAnalytics(analyticsRange, nodeFilter) } }
+                val listJob = when (tab) {
+                    LogsTab.HUB_ACTIVITY -> async {
+                        runCatching { app.hubApi.getActivityLogsFull(nodeFilter, category, levelFilter, analyticsRange, search, page, 50) }
+                    }
+                    LogsTab.HUB_ERRORS -> async {
+                        runCatching { app.hubApi.getErrorLogsFull(nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, search, page, 50) }
+                    }
+                    else -> null
+                }
+                analyticsJob.await().onSuccess {
+                    fullAnalytics = it
+                    logsAnalytics = it["overview"] as? Map<*, *>
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    if (listJob == null) errMsg = e.message ?: "Failed to load log analytics"
+                }
+                listJob?.await()?.onSuccess { res ->
+                    if (tab == LogsTab.HUB_ACTIVITY) {
+                        @Suppress("UNCHECKED_CAST")
+                        hubLogs = (res["logs"] as? List<Map<*, *>>).orEmpty()
+                        totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                    } else if (tab == LogsTab.HUB_ERRORS) {
+                        @Suppress("UNCHECKED_CAST")
+                        hubErrors = (res["errors"] as? List<Map<*, *>>).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        errGroups = (res["groups"] as? List<Map<*, *>>).orEmpty()
+                        totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
+                    }
+                }?.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errMsg = e.message ?: "Failed to load hub logs"
+                }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            errMsg = e.message
+            errMsg = e.message ?: "Failed to load logs"
         } finally {
             loading = false
         }
     }
 
-    LaunchedEffect(tab, category, levelFilter, nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, page) {
-        if (tab == LogsTab.HUB_ACTIVITY || tab == LogsTab.HUB_ERRORS) loadHub()
-    }
-
-    LaunchedEffect(uiState.authenticated, analyticsRange, nodeFilter) {
+    LaunchedEffect(uiState.authenticated, tab, category, levelFilter, nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, page) {
         if (!uiState.authenticated) return@LaunchedEffect
-        runCatching { app.hubApi.getLogsAnalytics(analyticsRange, nodeFilter) }
-            .onSuccess {
-                fullAnalytics = it
-                logsAnalytics = it["overview"] as? Map<*, *>
-            }
+        if (tab == LogsTab.HUB_ACTIVITY || tab == LogsTab.HUB_ERRORS) {
+            loadHub()
+        } else {
+            runCatching { app.hubApi.getLogsAnalytics(analyticsRange, nodeFilter) }
+                .onSuccess {
+                    fullAnalytics = it
+                    logsAnalytics = it["overview"] as? Map<*, *>
+                }
+        }
     }
 
     val logsListState = rememberLazyListState()
@@ -441,7 +472,7 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 RRSubNavigation(visibleTabs.map { it to it.label }, tab, { tab = it })
             }
 
-            if (errMsg != null) item { RRAlertBanner(errMsg!!, AlertBannerSeverity.DANGER, onDismiss = { errMsg = null }) }
+            if (errMsg != null) item { RRAlertBanner(errMsg!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadHub() } }, onDismiss = { errMsg = null }) }
             if (okMsg != null) item { RRAlertBanner(okMsg!!, AlertBannerSeverity.SUCCESS, onDismiss = { okMsg = null }) }
 
             if (uiState.authenticated && tab != LogsTab.LOCAL && logsAnalytics != null) {
@@ -756,22 +787,56 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     )
 
     suspend fun refreshPerf() {
-        if (uiState.authenticated && node != null) {
-            loading = true
-            perfData = runCatching { app.hubApi.getNodePerformance(node.nodeId) }.getOrNull()
-            runCatching { app.hubApi.getPerfSlowlog(node.nodeId, 40) }.onSuccess { slRes ->
-                @Suppress("UNCHECKED_CAST")
-                slowlog = (slRes["entries"] as? List<Map<*, *>>).orEmpty()
-            }.onFailure {
-                val red = node.rawMap["redis"] as? Map<*, *>
-                @Suppress("UNCHECKED_CAST")
-                slowlog = (red?.get("slowlog") as? List<Map<*, *>>).orEmpty()
-            }
-            if (perfTab == PerfTab.PROM) {
-                runCatching { app.hubApi.getPerfPrometheus(node.nodeId) }.onSuccess {
+        if (!uiState.authenticated || node == null) return
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val perfDef = async { runCatching { app.hubApi.getNodePerformance(node.nodeId) } }
+                val slowDef = async { runCatching { app.hubApi.getPerfSlowlog(node.nodeId, 40) } }
+                val promDef = if (perfTab == PerfTab.PROM) {
+                    async { runCatching { app.hubApi.getPerfPrometheus(node.nodeId) } }
+                } else null
+
+                val perfRes = perfDef.await()
+                val slowRes = slowDef.await()
+                val promRes = promDef?.await()
+
+                val errors = mutableListOf<String>()
+                perfRes.onSuccess { data ->
+                    perfData = data
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load performance")
+                }
+
+                slowRes.onSuccess { slRes ->
+                    @Suppress("UNCHECKED_CAST")
+                    slowlog = (slRes["entries"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    val red = node.rawMap["redis"] as? Map<*, *>
+                    @Suppress("UNCHECKED_CAST")
+                    slowlog = (red?.get("slowlog") as? List<Map<*, *>>).orEmpty()
+                    if (perfData == null) errors.add(e.message ?: "Failed to load slowlog")
+                }
+
+                promRes?.onSuccess {
                     promText = it["content"]?.toString()
+                }?.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load Prometheus metrics")
+                }
+
+                if (errors.isNotEmpty()) {
+                    err = errors.joinToString(" • ")
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load performance"
+        } finally {
             loading = false
         }
     }
@@ -796,7 +861,7 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { refreshPerf() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated || node == null) {
@@ -1109,12 +1174,16 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var queueThreshold by remember { mutableStateOf("64") }
     var autoResolve by remember { mutableStateOf(true) }
     var webhookUrl by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadAlerts() {
         if (!uiState.authenticated || node == null) return
-        runCatching { app.hubApi.getNodeAlertsOverview(node.nodeId) }.onSuccess { res ->
+        loading = true
+        err = null
+        try {
+            val res = app.hubApi.getNodeAlertsOverview(node.nodeId)
             @Suppress("UNCHECKED_CAST")
             alerts = (res["alerts"] as? List<Map<*, *>>).orEmpty()
             mutedActive = res["mutedActive"] == true
@@ -1134,7 +1203,13 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 autoResolve = cfg["autoResolveEnabled"] != false
                 webhookUrl = cfg["webhookUrl"]?.toString() ?: webhookUrl
             }
-        }.onFailure { err = it.message }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load alerts"
+        } finally {
+            loading = false
+        }
     }
 
     LaunchedEffect(node?.nodeId) { loadAlerts() }
@@ -1157,7 +1232,7 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             contentPadding = PaddingValues(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadAlerts() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated || node == null) {
@@ -1167,6 +1242,10 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
             item {
                 RRSubNavigation(ReliabilityTab.entries.map { it to it.label }, tab, { tab = it })
+            }
+
+            if (loading && alerts.isEmpty() && rulesMatrix.isEmpty()) {
+                item { RRLoadingSkeleton(3) }
             }
 
             when (tab) {
@@ -1382,6 +1461,7 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var confirmRestoreLocal by remember { mutableStateOf<String?>(null) }
     var confirmRestoreRemote by remember { mutableStateOf<String?>(null) }
     var busyBackup by remember { mutableStateOf(false) }
+    var loadingRemote by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -1395,30 +1475,38 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var remoteS3Hint by remember { mutableStateOf(false) }
 
     suspend fun refreshRemote() {
-        if (uiState.authenticated && node != null) {
-            runCatching { app.hubApi.getNodeBackupsOverview(node.nodeId) }.onSuccess { res ->
-                val loc = res["local"] as? Map<*, *>
-                @Suppress("UNCHECKED_CAST")
-                remoteBackups = (loc?.get("backups") as? List<Map<*, *>>)
-                    ?: (res["backups"] as? List<Map<*, *>>).orEmpty()
-                @Suppress("UNCHECKED_CAST")
-                remoteFailures = (loc?.get("failures") as? List<Map<*, *>>).orEmpty()
-                @Suppress("UNCHECKED_CAST")
-                cloudSnapshots = (res["cloudSnapshots"] as? List<Map<*, *>>).orEmpty()
-                val pol = res["policy"] as? Map<*, *>
-                if (pol != null) {
-                    policyInterval = pol["backupIntervalMin"]?.toString() ?: policyInterval
-                    policyRetention = pol["backupRetentionCount"]?.toString() ?: policyRetention
-                    policyEncrypt = pol["backupEncrypt"] != false
-                    val off = pol["offsiteBackup"] as? Map<*, *>
-                    if (off != null) {
-                        remoteS3Hint = off["hasSecret"] == true
-                        if (s3Endpoint.isBlank()) s3Endpoint = off["endpoint"]?.toString().orEmpty()
-                        if (s3Bucket.isBlank()) s3Bucket = off["bucket"]?.toString().orEmpty()
-                        if (s3AccessKey.isBlank()) s3AccessKey = off["accessKeyId"]?.toString().orEmpty()
-                    }
+        if (!uiState.authenticated || node == null) return
+        loadingRemote = true
+        err = null
+        try {
+            val res = app.hubApi.getNodeBackupsOverview(node.nodeId)
+            val loc = res["local"] as? Map<*, *>
+            @Suppress("UNCHECKED_CAST")
+            remoteBackups = (loc?.get("backups") as? List<Map<*, *>>)
+                ?: (res["backups"] as? List<Map<*, *>>).orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            remoteFailures = (loc?.get("failures") as? List<Map<*, *>>).orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            cloudSnapshots = (res["cloudSnapshots"] as? List<Map<*, *>>).orEmpty()
+            val pol = res["policy"] as? Map<*, *>
+            if (pol != null) {
+                policyInterval = pol["backupIntervalMin"]?.toString() ?: policyInterval
+                policyRetention = pol["backupRetentionCount"]?.toString() ?: policyRetention
+                policyEncrypt = pol["backupEncrypt"] != false
+                val off = pol["offsiteBackup"] as? Map<*, *>
+                if (off != null) {
+                    remoteS3Hint = off["hasSecret"] == true
+                    if (s3Endpoint.isBlank()) s3Endpoint = off["endpoint"]?.toString().orEmpty()
+                    if (s3Bucket.isBlank()) s3Bucket = off["bucket"]?.toString().orEmpty()
+                    if (s3AccessKey.isBlank()) s3AccessKey = off["accessKeyId"]?.toString().orEmpty()
                 }
-            }.onFailure { err = it.message }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load remote backups"
+        } finally {
+            loadingRemote = false
         }
     }
 
@@ -1483,7 +1571,7 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 RRSubNavigation(BackupTab.entries.map { it to it.label }, tab, { tab = it })
             }
 
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { refreshRemote() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             when (tab) {
@@ -1545,6 +1633,9 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     if (!uiState.authenticated || node == null) {
                         item { RREmptyState(Icons.Outlined.Backup, "Sign In Required", "Select a remote node to view remote backups and cloud snapshots.") }
                     } else {
+                        if (loadingRemote && remoteBackups.isEmpty() && cloudSnapshots.isEmpty()) {
+                            item { RRLoadingSkeleton(2) }
+                        }
                         item {
                             RRFlatSection(title = "Remote Backups (${node.nodeName})") {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

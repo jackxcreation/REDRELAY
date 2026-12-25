@@ -86,6 +86,8 @@ class RedRelayForegroundService : Service() {
     private var lastNotificationText: String? = null
     private var watchdogTicks = 0
     private var serviceStartedAtMs = 0L
+    @Volatile private var networkMonitorRegisteredAtMs = 0L
+    @Volatile private var consecutivePingFailures = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -107,7 +109,8 @@ class RedRelayForegroundService : Service() {
                     runCatching { app.redisManager.stopServer() }
                     val started = runCatching { app.redisManager.startServer() }.getOrDefault(false)
                     if (started) {
-                        app.hubUplink.reconnectOnNetworkChange()
+                        consecutivePingFailures = 0
+                        app.hubUplink.reconnectOnNetworkChange(force = true)
                         evaluateThermalPolicy()
                     }
                 }
@@ -166,7 +169,6 @@ class RedRelayForegroundService : Service() {
         }
 
         acquireLocks()
-        registerNetworkMonitor()
 
         if (lifecycleJob?.isActive == true) {
             return START_STICKY
@@ -179,7 +181,9 @@ class RedRelayForegroundService : Service() {
                 shutdownNode(failMsg)
                 return@launch
             }
+            consecutivePingFailures = 0
             app.hubUplink.start()
+            registerNetworkMonitor()
             evaluateThermalPolicy()
             startWatchdogLoop()
             startBackupLoop()
@@ -210,8 +214,12 @@ class RedRelayForegroundService : Service() {
         if (networkCallback != null) return
         val app = application as RedRelayApp
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        networkMonitorRegisteredAtMs = System.currentTimeMillis()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (System.currentTimeMillis() - networkMonitorRegisteredAtMs < 3_000L) {
+                    return
+                }
                 if (!isShuttingDown.get() && isActiveOrStarting.get()) {
                     app.hubUplink.reconnectOnNetworkChange()
                 }
@@ -329,7 +337,7 @@ class RedRelayForegroundService : Service() {
         }
     }
 
-    private fun evaluateThermalPolicy() {
+    private suspend fun evaluateThermalPolicy() {
         val app = application as RedRelayApp
         val cfg = app.configManager.loadCached(maxAgeMs = 15_000L)
         val bat = app.telemetryCollector.getBatteryInfo()
@@ -365,7 +373,23 @@ class RedRelayForegroundService : Service() {
         }
         CommandSecurityGuard.updateGuardPolicy(target, temp, cfg.powerOverride, cfg.thermalHardCutoffC)
 
-        val redisHealthy = app.redisManager.activeBackend != "stopped" && app.redisManager.isLocalPingOk()
+        val redisHealthy = if (app.redisManager.activeBackend == "stopped") {
+            consecutivePingFailures = 2
+            false
+        } else if (app.redisManager.isLocalPingOk()) {
+            consecutivePingFailures = 0
+            true
+        } else {
+            delay(500L)
+            if (app.redisManager.isLocalPingOk()) {
+                consecutivePingFailures = 0
+                true
+            } else {
+                consecutivePingFailures++
+                // Require 2 consecutive failed checks (with 500ms retry) before flipping LIVE -> STOPPED
+                consecutivePingFailures < 2
+            }
+        }
         _runtimeState.value = ServiceRuntimeState(
             running = redisHealthy,
             redisBackend = if (redisHealthy) app.redisManager.activeBackend else "stopped",

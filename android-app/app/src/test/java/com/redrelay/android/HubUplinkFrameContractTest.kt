@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.ServerSocket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -187,5 +190,71 @@ class HubUplinkFrameContractTest {
                 nowMs = now
             )
         )
+    }
+
+    @Test
+    fun eightSimultaneousPersistentClientsNeverStarve() {
+        val port = ServerSocket(0).use { it.localPort }
+        val cfg = RedRelayConfig(
+            redisPort = port,
+            redisPassword = "test_secret_password",
+            agentAclPassword = "test_agent_password",
+            runtimeAclPassword = "test_runtime_password",
+            writeFenced = false
+        )
+        val tmpStore = File.createTempFile("rr_8client_concurrency_", ".json").apply { delete() }
+        val server = EmbeddedRedisServer(tmpStore) { cfg }
+        server.start(port)
+
+        val clients = (0 until 8).map { db ->
+            RespClient(
+                host = "127.0.0.1",
+                port = port,
+                password = cfg.redisPassword,
+                db = db,
+                readTimeoutMs = 2000
+            )
+        }
+        try {
+            val startGate = CountDownLatch(1)
+            val doneLatch = CountDownLatch(clients.size)
+            val pongs = ConcurrentHashMap<Int, String>()
+            val dbSizes = ConcurrentHashMap<Int, Long>()
+            val errors = ConcurrentHashMap<Int, Throwable>()
+
+            val threads = clients.mapIndexed { idx, client ->
+                Thread({
+                    try {
+                        startGate.await(5, TimeUnit.SECONDS)
+                        val pingReply = client.call("PING")?.toString().orEmpty()
+                        val sizeReply = (client.call("DBSIZE") as? Number)?.toLong() ?: -1L
+                        pongs[idx] = pingReply
+                        dbSizes[idx] = sizeReply
+                    } catch (t: Throwable) {
+                        errors[idx] = t
+                    } finally {
+                        doneLatch.countDown()
+                    }
+                }, "rr-concurrency-client-$idx").apply { start() }
+            }
+
+            startGate.countDown()
+            assertTrue(
+                "All 8 persistent RespClient connections must complete PING+DBSIZE without stalling",
+                doneLatch.await(5, TimeUnit.SECONDS)
+            )
+            threads.forEach { it.join(1000) }
+
+            assertTrue("Unexpected client errors: $errors", errors.isEmpty())
+            assertEquals("Expected replies from all 8 DB connections", 8, pongs.size)
+            for (db in 0 until 8) {
+                assertEquals("DB $db PING reply", "PONG", pongs[db])
+                assertEquals("DB $db DBSIZE reply", 0L, dbSizes[db])
+            }
+        } finally {
+            clients.forEach { runCatching { it.close() } }
+            server.stop()
+            tmpStore.delete()
+        }
     }
 }

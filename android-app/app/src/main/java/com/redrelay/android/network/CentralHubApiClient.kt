@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -323,13 +324,37 @@ class CentralHubApiClient internal constructor(
     var onCookieStorageError: ((String) -> Unit)? = null
 
     private val http: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 24
+            }
+        )
         .cookieJar(cookieJar)
         .followRedirects(false)
         .followSslRedirects(false)
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .build()
+
+    private val longTimeoutHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(75, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val wsHttp: OkHttpClient by lazy {
+        http.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun baseUrl(): String = baseUrlOverride?.trimEnd('/') ?: ConfigManager.validateHubUrl(configManager.loadCached().hubUrl)
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
@@ -340,14 +365,15 @@ class CentralHubApiClient internal constructor(
     fun clearLocalSession() = cookieJar.clearAll()
     fun exportSessionHeadersForWebView(): List<String> = cookieJar.exportSetCookieHeadersForUrl(baseUrl())
     fun importWebViewCookieHeader(rawCookieHeader: String?): Boolean = cookieJar.importRawCookieHeaderForUrl(baseUrl(), rawCookieHeader)
-    fun openWebSocket(request: Request, listener: WebSocketListener): WebSocket = http.newWebSocket(request, listener)
+    fun openWebSocket(request: Request, listener: WebSocketListener): WebSocket = wsHttp.newWebSocket(request, listener)
 
     private suspend fun request(
         method: String,
         path: String,
         body: Any? = null,
         includeNulls: Boolean = false,
-        allowOkFalse: Boolean = false
+        allowOkFalse: Boolean = false,
+        longTimeout: Boolean = false
     ): Map<String, Any?> = withContext(Dispatchers.IO) {
         val url = "${baseUrl()}$path"
         val builder = Request.Builder()
@@ -368,7 +394,7 @@ class CentralHubApiClient internal constructor(
             else -> builder.method(method, reqBody)
         }
 
-        http.newCall(builder.build()).execute().use { resp ->
+        (if (longTimeout) longTimeoutHttp else http).newCall(builder.build()).execute().use { resp ->
             cookieJar.lastStorageError?.let { err -> onCookieStorageError?.invoke(err) }
             if (resp.code in 300..399) {
                 throw HubApiException(
@@ -494,7 +520,7 @@ class CentralHubApiClient internal constructor(
     suspend fun saveOverviewPrefs(patch: Map<String, Any?>): Map<String, Any?> =
         request("POST", "/api/overview/prefs", patch)
     suspend fun exportOverviewReport(): Map<String, Any?> =
-        request("GET", "/api/overview/export")
+        request("GET", "/api/overview/export", longTimeout = true)
     suspend fun quickPing(nodeId: String, db: Int = 0): Map<String, Any?> =
         request("POST", "/api/overview/quick-ping", mapOf("nodeId" to nodeId, "db" to db))
     suspend fun quickKv(nodeId: String, db: Int, key: String, value: String? = null, op: String = "SET", ttl: Long? = null): Map<String, Any?> {
@@ -529,7 +555,7 @@ class CentralHubApiClient internal constructor(
         if (override != null) b["override"] = override
         return request("POST", "/api/fleet/bulk-action", b)
     }
-    suspend fun exportFleetReport(): Map<String, Any?> = request("GET", "/api/fleet/export")
+    suspend fun exportFleetReport(): Map<String, Any?> = request("GET", "/api/fleet/export", longTimeout = true)
     suspend fun fleetNodeAction(nodeId: String, action: String, group: String? = null, tags: String? = null, maintenance: Boolean? = null): Map<String, Any?> {
         val body = mutableMapOf<String, Any?>("action" to action)
         if (group != null) body["group"] = group
@@ -621,7 +647,7 @@ class CentralHubApiClient internal constructor(
     suspend fun seedBrowserDemo(nodeId: String, db: Int): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/browser/seed-demo", mapOf("db" to db))
     suspend fun importDbRecords(nodeId: String, db: Int, records: List<Map<String, Any?>>): Map<String, Any?> =
-        request("POST", "/api/nodes/${enc(nodeId)}/db-import", mapOf("db" to db, "records" to records))
+        request("POST", "/api/nodes/${enc(nodeId)}/db-import", mapOf("db" to db, "records" to records), longTimeout = true)
     suspend fun cloneKey(nodeId: String, fromDb: Int, toDb: Int, key: String, newKey: String = key): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/key-clone", mapOf("fromDb" to fromDb, "toDb" to toDb, "key" to key, "newKey" to newKey))
 
@@ -706,7 +732,7 @@ class CentralHubApiClient internal constructor(
     suspend fun getPerfPrometheus(nodeId: String): Map<String, Any?> =
         request("GET", "/api/nodes/${enc(nodeId)}/perf/prometheus")
     suspend fun exportPerfReport(nodeId: String): Map<String, Any?> =
-        request("GET", "/api/nodes/${enc(nodeId)}/perf/export")
+        request("GET", "/api/nodes/${enc(nodeId)}/perf/export", longTimeout = true)
     suspend fun analyzePerfDb(nodeId: String, db: Int = 0): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/perf/analyze-db", mapOf("db" to db))
     suspend fun resetPerfSlowlog(nodeId: String): Map<String, Any?> =
@@ -821,11 +847,11 @@ class CentralHubApiClient internal constructor(
     suspend fun getNodeBackupsOverview(nodeId: String): Map<String, Any?> =
         request("GET", "/api/nodes/${enc(nodeId)}/backups/overview")
     suspend fun createRemoteNodeBackup(nodeId: String, encrypt: Boolean = true): Map<String, Any?> =
-        request("POST", "/api/nodes/${enc(nodeId)}/backups/create", mapOf("encrypt" to encrypt))
+        request("POST", "/api/nodes/${enc(nodeId)}/backups/create", mapOf("encrypt" to encrypt), longTimeout = true)
     suspend fun verifyRemoteNodeBackup(nodeId: String, backupId: String): Map<String, Any?> =
-        request("POST", "/api/nodes/${enc(nodeId)}/backups/verify", mapOf("backupId" to backupId))
+        request("POST", "/api/nodes/${enc(nodeId)}/backups/verify", mapOf("backupId" to backupId), longTimeout = true)
     suspend fun restoreRemoteNodeBackup(nodeId: String, backupId: String): Map<String, Any?> =
-        request("POST", "/api/nodes/${enc(nodeId)}/backups/restore", mapOf("backupId" to backupId, "confirm" to "RESTORE"))
+        request("POST", "/api/nodes/${enc(nodeId)}/backups/restore", mapOf("backupId" to backupId, "confirm" to "RESTORE"), longTimeout = true)
     suspend fun saveBackupPolicy(nodeId: String, intervalMin: Int, retentionCount: Int, encrypt: Boolean): Map<String, Any?> =
         request(
             "POST",
@@ -835,7 +861,7 @@ class CentralHubApiClient internal constructor(
     suspend fun saveBackupPolicyFull(nodeId: String, body: Map<String, Any?>): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/backups/policy", body)
     suspend fun createCloudSnapshot(nodeId: String): Map<String, Any?> =
-        request("POST", "/api/nodes/${enc(nodeId)}/backups/cloud-snapshot")
+        request("POST", "/api/nodes/${enc(nodeId)}/backups/cloud-snapshot", longTimeout = true)
     suspend fun deleteCloudSnapshot(nodeId: String, generationId: String): Map<String, Any?> =
         request("DELETE", "/api/nodes/${enc(nodeId)}/backups/cloud-snapshots/${enc(generationId)}")
 
@@ -900,7 +926,8 @@ class CentralHubApiClient internal constructor(
         request(
             "POST",
             "/api/logs/export",
-            mapOf("type" to type, "format" to format, "range" to range, "category" to category, "level" to level, "source" to source, "resolved" to resolved)
+            mapOf("type" to type, "format" to format, "range" to range, "category" to category, "level" to level, "source" to source, "resolved" to resolved),
+            longTimeout = true
         )
     suspend fun purgeHubLogs(target: String, olderThanDays: Int = 14): Map<String, Any?> =
         request("POST", "/api/logs/purge", mapOf("target" to target, "olderThanDays" to olderThanDays))
@@ -1035,7 +1062,7 @@ class CentralHubApiClient internal constructor(
     suspend fun testEmailIntegration(address: String = ""): Map<String, Any?> =
         request("POST", "/api/profile/integrations/email/test", if (address.isNotBlank()) mapOf("address" to address) else emptyMap())
     suspend fun exportProfileData(): Map<String, Any?> =
-        request("GET", "/api/profile/export")
+        request("GET", "/api/profile/export", longTimeout = true)
     suspend fun connectOfficialTelegramBot(): Map<String, Any?> =
         request("POST", "/api/profile/integrations/telegram/official-link")
     suspend fun updateTelegramIntegration(botToken: String, chatId: String, enabled: Boolean, events: Map<String, Boolean>? = null, disconnect: Boolean = false): Map<String, Any?> {

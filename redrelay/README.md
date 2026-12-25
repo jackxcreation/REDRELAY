@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.2` · Platform `v8.3`)
+# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.7` · Platform `v8.3`)
 
 ### Turn Any Android Phone (Termux), PC/VPS, Render Container, or GitHub Runner Into a 24×7 Private Redis 7/8 Cloud Node — With Zero Open Ports
 

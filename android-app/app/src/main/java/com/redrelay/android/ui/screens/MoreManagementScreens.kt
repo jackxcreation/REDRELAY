@@ -73,6 +73,7 @@ import com.redrelay.android.ui.design.RREmptyState
 import com.redrelay.android.ui.design.RRFilterBar
 import com.redrelay.android.ui.design.RRFlatSection
 import com.redrelay.android.ui.design.RRGroupedList
+import com.redrelay.android.ui.design.RRLoadingSkeleton
 import com.redrelay.android.ui.design.RRMetricTile
 import com.redrelay.android.ui.design.RRSegmentedControl
 import com.redrelay.android.ui.design.RRSlider
@@ -84,7 +85,10 @@ import com.redrelay.android.ui.design.RrColors
 import com.redrelay.android.ui.design.StatusPill
 import com.redrelay.android.ui.state.RedRelayUiState
 import com.redrelay.android.ui.state.RedRelayViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -174,6 +178,7 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var fwIpInput by remember { mutableStateOf("") }
     var broadcastMsg by remember { mutableStateOf("") }
     var disconnectIpFilter by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -184,26 +189,53 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
     suspend fun refreshAll() {
         if (!uiState.authenticated || node == null) return
-        runCatching { app.hubApi.getDbsLiveSync(node.nodeId) }.onSuccess { res ->
-            @Suppress("UNCHECKED_CAST")
-            dbsList = (res["dbs"] as? List<Map<*, *>>).orEmpty()
-        }
-        runCatching { app.hubApi.getTokensOverview(node.nodeId) }.onSuccess { res ->
-            @Suppress("UNCHECKED_CAST")
-            tokens = (res["tokens"] as? List<Map<*, *>>).orEmpty()
-        }
-        runCatching { app.hubApi.getAppsOverview(node.nodeId) }.onSuccess { res ->
-            @Suppress("UNCHECKED_CAST")
-            appsList = (res["connections"] as? List<Map<*, *>>).orEmpty()
-            val fw = res["firewall"] as? Map<*, *>
-            @Suppress("UNCHECKED_CAST")
-            blocklist = (fw?.get("blocklist") as? List<String>).orEmpty()
-            @Suppress("UNCHECKED_CAST")
-            allowlist = (fw?.get("allowlist") as? List<String>).orEmpty()
-            @Suppress("UNCHECKED_CAST")
-            recentBlocks = (fw?.get("recentBlocks") as? List<Map<*, *>>).orEmpty()
-            callerIp = (res["callerIp"] ?: fw?.get("callerIp"))?.toString()
-            strictAllow = fw?.get("strictAllowlist") == true
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val dbsDef = async { runCatching { app.hubApi.getDbsLiveSync(node.nodeId) } }
+                val tokDef = async { runCatching { app.hubApi.getTokensOverview(node.nodeId) } }
+                val appsDef = async { runCatching { app.hubApi.getAppsOverview(node.nodeId) } }
+
+                val errors = mutableListOf<String>()
+                dbsDef.await().onSuccess { res ->
+                    @Suppress("UNCHECKED_CAST")
+                    dbsList = (res["dbs"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load DBs")
+                }
+                tokDef.await().onSuccess { res ->
+                    @Suppress("UNCHECKED_CAST")
+                    tokens = (res["tokens"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load tokens")
+                }
+                appsDef.await().onSuccess { res ->
+                    @Suppress("UNCHECKED_CAST")
+                    appsList = (res["connections"] as? List<Map<*, *>>).orEmpty()
+                    val fw = res["firewall"] as? Map<*, *>
+                    @Suppress("UNCHECKED_CAST")
+                    blocklist = (fw?.get("blocklist") as? List<String>).orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    allowlist = (fw?.get("allowlist") as? List<String>).orEmpty()
+                    @Suppress("UNCHECKED_CAST")
+                    recentBlocks = (fw?.get("recentBlocks") as? List<Map<*, *>>).orEmpty()
+                    callerIp = (res["callerIp"] ?: fw?.get("callerIp"))?.toString()
+                    strictAllow = fw?.get("strictAllowlist") == true
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load apps")
+                }
+                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to refresh tokens and apps"
+        } finally {
+            loading = false
         }
     }
 
@@ -427,12 +459,16 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             contentPadding = PaddingValues(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { refreshAll() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated || node == null) {
                 item { RREmptyState(Icons.Outlined.Key, "Sign In Required", "Select an active node to manage DB 0-31, tokens, and firewall.") }
                 return@LazyColumn
+            }
+
+            if (loading && dbsList.isEmpty() && tokens.isEmpty() && appsList.isEmpty()) {
+                item { RRLoadingSkeleton(3) }
             }
 
             item {
@@ -889,6 +925,7 @@ fun IntegrationsScreen(
     var memTuneMb by remember { mutableStateOf("256mb") }
     var memPolicy by remember { mutableStateOf("allkeys-lru") }
     var attachPrimaryId by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -896,37 +933,75 @@ fun IntegrationsScreen(
 
     suspend fun loadData() {
         if (!uiState.authenticated) return
-        runCatching { app.hubApi.getRenderOverview() }.onSuccess {
-            @Suppress("UNCHECKED_CAST")
-            renderNodes = (it["nodes"] as? List<Map<*, *>>).orEmpty()
-        }
-        runCatching { app.hubApi.getCloudCredentials() }.onSuccess {
-            @Suppress("UNCHECKED_CAST")
-            cloudCreds = (it["credentials"] as? List<Map<*, *>>).orEmpty()
-        }
-        ghStatus = runCatching { app.hubApi.getGithubStatus() }.getOrNull()
-        val gh = ghStatus?.get("github") as? Map<*, *>
-        if (gh != null) {
-            repoInput = listOfNotNull(
-                gh["repoOwner"]?.toString()?.takeIf { it.isNotBlank() },
-                gh["repoName"]?.toString()?.takeIf { it.isNotBlank() }
-            ).joinToString("/").ifBlank { repoInput }
-            branchInput = gh["branch"]?.toString() ?: branchInput
-            ghAutoRotate = gh["autoRotate"] == true || gh["autoRotateEnabled"] == true
-            ghBridgeEnabled = gh["bridgeEnabled"] == true
-            ghUseAsBackup = gh["useAsBackup"] == true
-            ghAlertFail = gh["alertOnFailure"] != false
-            ghAutoClean = gh["autoCleanupFailedRuns"] != false
-        }
-        ghHealth = runCatching { app.hubApi.getGithubHealth() }.getOrNull()
-        runCatching { app.hubApi.getGithubWorkflows() }.onSuccess {
-            @Suppress("UNCHECKED_CAST")
-            ghWorkflows = (it["runs"] as? List<Map<*, *>>).orEmpty()
-        }
-        runCatching { app.hubApi.getGithubBridgeOps() }.onSuccess {
-            bridgeOps = it
-            @Suppress("UNCHECKED_CAST")
-            dlqList = (it["dlq"] as? List<Map<*, *>>).orEmpty()
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val renderDef = async { runCatching { app.hubApi.getRenderOverview() } }
+                val credsDef = async { runCatching { app.hubApi.getCloudCredentials() } }
+                val ghStatusDef = async { runCatching { app.hubApi.getGithubStatus() } }
+                val ghHealthDef = async { runCatching { app.hubApi.getGithubHealth() } }
+                val ghWfDef = async { runCatching { app.hubApi.getGithubWorkflows() } }
+                val bridgeDef = async { runCatching { app.hubApi.getGithubBridgeOps() } }
+
+                val errors = mutableListOf<String>()
+                renderDef.await().onSuccess {
+                    @Suppress("UNCHECKED_CAST")
+                    renderNodes = (it["nodes"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load Render nodes")
+                }
+                credsDef.await().onSuccess {
+                    @Suppress("UNCHECKED_CAST")
+                    cloudCreds = (it["credentials"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load cloud credentials")
+                }
+                ghStatusDef.await().onSuccess { st ->
+                    ghStatus = st
+                    val gh = st["github"] as? Map<*, *>
+                    if (gh != null) {
+                        repoInput = listOfNotNull(
+                            gh["repoOwner"]?.toString()?.takeIf { it.isNotBlank() },
+                            gh["repoName"]?.toString()?.takeIf { it.isNotBlank() }
+                        ).joinToString("/").ifBlank { repoInput }
+                        branchInput = gh["branch"]?.toString() ?: branchInput
+                        ghAutoRotate = gh["autoRotate"] == true || gh["autoRotateEnabled"] == true
+                        ghBridgeEnabled = gh["bridgeEnabled"] == true
+                        ghUseAsBackup = gh["useAsBackup"] == true
+                        ghAlertFail = gh["alertOnFailure"] != false
+                        ghAutoClean = gh["autoCleanupFailedRuns"] != false
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load GitHub status")
+                }
+                ghHealthDef.await().onSuccess { ghHealth = it }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                }
+                ghWfDef.await().onSuccess {
+                    @Suppress("UNCHECKED_CAST")
+                    ghWorkflows = (it["runs"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                }
+                bridgeDef.await().onSuccess {
+                    bridgeOps = it
+                    @Suppress("UNCHECKED_CAST")
+                    dlqList = (it["dlq"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                }
+                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load integrations"
+        } finally {
+            loading = false
         }
     }
 
@@ -1071,12 +1146,16 @@ fun IntegrationsScreen(
             contentPadding = PaddingValues(vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadData() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated) {
                 item { RREmptyState(Icons.Outlined.CloudQueue, "Sign In Required", "Sign in to manage Render Cloud and GitHub Actions pools.") }
                 return@LazyColumn
+            }
+
+            if (loading && renderNodes.isEmpty() && ghWorkflows.isEmpty()) {
+                item { RRLoadingSkeleton(3) }
             }
 
             item {
@@ -1502,6 +1581,7 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
     var exportedDataJson by remember { mutableStateOf<String?>(null) }
     var confirmPanic by remember { mutableStateOf(false) }
     var confirmDeleteAcct by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -1509,43 +1589,72 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
 
     suspend fun refreshSecurity() {
         if (!uiState.authenticated) return
-        threats = runCatching { app.hubApi.getSecurityThreats() }.getOrNull()
-        val sRes = runCatching { app.hubApi.getSessions() }.getOrNull()
-        @Suppress("UNCHECKED_CAST")
-        sessions = (sRes?.get("sessions") as? List<Map<*, *>>).orEmpty()
-        val prof = runCatching { app.hubApi.getProfileOverview() }.getOrNull()
-        val u = prof?.get("user") as? Map<*, *>
-        if (u != null) {
-            profileEmailVerified = u["emailVerified"] == true
-            displayName = u["displayName"]?.toString().orEmpty()
-            bio = u["bio"]?.toString().orEmpty()
-            organization = u["organization"]?.toString().orEmpty()
-            location = u["location"]?.toString().orEmpty()
-            timezone = u["timezone"]?.toString() ?: "UTC"
-            website = u["website"]?.toString().orEmpty()
-            avatarStyle = u["avatarStyle"]?.toString() ?: "crimson"
-            avatarEmblem = u["avatarEmblem"]?.toString() ?: "bolt"
-            val prefs = u["preferences"] as? Map<*, *>
-            if (prefs != null) {
-                defaultConsistency = prefs["defaultConsistency"]?.toString() ?: "strong"
-                alertSound = prefs["alertSound"] != false
-                weeklyDigest = prefs["weeklyDigest"] == true
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val threatsDef = async { runCatching { app.hubApi.getSecurityThreats() } }
+                val sessDef = async { runCatching { app.hubApi.getSessions() } }
+                val profDef = async { runCatching { app.hubApi.getProfileOverview() } }
+
+                val errors = mutableListOf<String>()
+                threatsDef.await().onSuccess { threats = it }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load threat status")
+                }
+                sessDef.await().onSuccess { sRes ->
+                    @Suppress("UNCHECKED_CAST")
+                    sessions = (sRes["sessions"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load sessions")
+                }
+                profDef.await().onSuccess { prof ->
+                    val u = prof["user"] as? Map<*, *>
+                    if (u != null) {
+                        profileEmailVerified = u["emailVerified"] == true
+                        displayName = u["displayName"]?.toString().orEmpty()
+                        bio = u["bio"]?.toString().orEmpty()
+                        organization = u["organization"]?.toString().orEmpty()
+                        location = u["location"]?.toString().orEmpty()
+                        timezone = u["timezone"]?.toString() ?: "UTC"
+                        website = u["website"]?.toString().orEmpty()
+                        avatarStyle = u["avatarStyle"]?.toString() ?: "crimson"
+                        avatarEmblem = u["avatarEmblem"]?.toString() ?: "bolt"
+                        val prefs = u["preferences"] as? Map<*, *>
+                        if (prefs != null) {
+                            defaultConsistency = prefs["defaultConsistency"]?.toString() ?: "strong"
+                            alertSound = prefs["alertSound"] != false
+                            weeklyDigest = prefs["weeklyDigest"] == true
+                        }
+                        val integ = u["integrations"] as? Map<*, *>
+                        (integ?.get("email") as? Map<*, *>)?.let { em ->
+                            emailIntegAddr = em["address"]?.toString() ?: emailIntegAddr
+                            emailIntegEnabled = em["enabled"] != false
+                        }
+                        (integ?.get("telegram") as? Map<*, *>)?.let { tg ->
+                            tgEnabled = tg["enabled"] != false
+                            tgInteractiveEnabled = tg["interactiveEnabled"] == true
+                            tgInteractiveFailover = tg["allowFailover"] != false
+                            tgInteractivePanic = tg["allowPanicRevoke"] == true
+                        }
+                    }
+                    quotas = prof["quotas"] as? Map<*, *>
+                    @Suppress("UNCHECKED_CAST")
+                    waitlistVotes = (prof["waitlistVotes"] as? List<String>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load profile")
+                }
+                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
             }
-            val integ = u["integrations"] as? Map<*, *>
-            (integ?.get("email") as? Map<*, *>)?.let { em ->
-                emailIntegAddr = em["address"]?.toString() ?: emailIntegAddr
-                emailIntegEnabled = em["enabled"] != false
-            }
-            (integ?.get("telegram") as? Map<*, *>)?.let { tg ->
-                tgEnabled = tg["enabled"] != false
-                tgInteractiveEnabled = tg["interactiveEnabled"] == true
-                tgInteractiveFailover = tg["allowFailover"] != false
-                tgInteractivePanic = tg["allowPanicRevoke"] == true
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load security overview"
+        } finally {
+            loading = false
         }
-        quotas = prof?.get("quotas") as? Map<*, *>
-        @Suppress("UNCHECKED_CAST")
-        waitlistVotes = (prof?.get("waitlistVotes") as? List<String>).orEmpty()
     }
 
     LaunchedEffect(uiState.authenticated) { refreshSecurity() }
@@ -1618,12 +1727,16 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { refreshSecurity() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated) {
                 item { RREmptyState(Icons.Outlined.Shield, "Sign In Required", "Sign in to manage profile, threat defense, active sessions, and account recovery.") }
                 return@LazyColumn
+            }
+
+            if (loading && threats == null && sessions.isEmpty()) {
+                item { RRLoadingSkeleton(2) }
             }
 
             item {
@@ -1988,6 +2101,7 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
     var adminFilterQuery by remember { mutableStateOf("") }
     var showRecipesSheet by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -2024,22 +2138,66 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
     suspend fun loadTickets() {
         if (!uiState.authenticated) return
-        runCatching { app.hubApi.getSupportSummary() }.onSuccess { s ->
-            if (s["isAdmin"] == true) isAdminUser = true
-        }
-        runCatching { app.hubApi.getSupportTickets() }.onSuccess {
-            @Suppress("UNCHECKED_CAST")
-            tickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
-        }
-        if (isAdminUser || uiState.user?.isAdmin == true) {
-            runCatching { app.hubApi.getAdminSupportTickets(query = adminFilterQuery.trim()) }.onSuccess {
-                @Suppress("UNCHECKED_CAST")
-                adminTickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val sumDef = async { runCatching { app.hubApi.getSupportSummary() } }
+                val tickDef = async { runCatching { app.hubApi.getSupportTickets() } }
+                val isKnownAdmin = isAdminUser || uiState.user?.isAdmin == true
+                val adminTickDef = if (isKnownAdmin) async { runCatching { app.hubApi.getAdminSupportTickets(query = adminFilterQuery.trim()) } } else null
+                val adminTipsDef = if (isKnownAdmin) async { runCatching { app.hubApi.getAdminSponsorTips() } } else null
+
+                val errors = mutableListOf<String>()
+                var becameAdmin = false
+                sumDef.await().onSuccess { s ->
+                    if (s["isAdmin"] == true) {
+                        if (!isKnownAdmin) becameAdmin = true
+                        isAdminUser = true
+                    }
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                }
+                tickDef.await().onSuccess {
+                    @Suppress("UNCHECKED_CAST")
+                    tickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load tickets")
+                }
+                if (adminTickDef != null && adminTipsDef != null) {
+                    adminTickDef.await().onSuccess {
+                        @Suppress("UNCHECKED_CAST")
+                        adminTickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                    }
+                    adminTipsDef.await().onSuccess {
+                        @Suppress("UNCHECKED_CAST")
+                        adminTips = (it["tips"] as? List<Map<*, *>>).orEmpty()
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                    }
+                } else if (becameAdmin) {
+                    val aTick = async { runCatching { app.hubApi.getAdminSupportTickets(query = adminFilterQuery.trim()) } }
+                    val aTips = async { runCatching { app.hubApi.getAdminSponsorTips() } }
+                    aTick.await().onSuccess {
+                        @Suppress("UNCHECKED_CAST")
+                        adminTickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+                    }
+                    aTips.await().onSuccess {
+                        @Suppress("UNCHECKED_CAST")
+                        adminTips = (it["tips"] as? List<Map<*, *>>).orEmpty()
+                    }
+                }
+                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
             }
-            runCatching { app.hubApi.getAdminSponsorTips() }.onSuccess {
-                @Suppress("UNCHECKED_CAST")
-                adminTips = (it["tips"] as? List<Map<*, *>>).orEmpty()
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load support inbox"
+        } finally {
+            loading = false
         }
     }
 
@@ -2154,11 +2312,15 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadTickets() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             item {
                 RRSubNavigation(visibleTabs, subTab, { subTab = it })
+            }
+
+            if (loading && tickets.isEmpty() && subTab == SupportSubTab.TICKETS) {
+                item { RRLoadingSkeleton(2) }
             }
 
             when (subTab) {
@@ -2398,21 +2560,31 @@ fun SettingsScreen(
 
     var confirmWipeTelemetry by remember { mutableStateOf(false) }
     var confirmRotateMaster by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uiState.authenticated, node?.nodeId) {
-        if (uiState.authenticated) {
-            runCatching { app.hubApi.getByoMongoStatus() }.onSuccess { res ->
-                val st = res["storage"] as? Map<*, *>
-                val connected = st?.get("connected") == true
-                val hint = st?.get("hint")?.toString() ?: "Personal Atlas"
-                byoSnapshots = st?.get("useForSnapshots") != false
-                byoBridge = st?.get("useForBridge") != false
-                byoStatus = if (connected) "Connected ($hint)" else "Shared Hub Storage"
-            }
-            if (node != null) {
-                runCatching { app.hubApi.getNodeSettings(node.nodeId) }.onSuccess { ns ->
+    suspend fun loadSettings() {
+        if (!uiState.authenticated) return
+        loading = true
+        err = null
+        try {
+            coroutineScope {
+                val byoDef = async { runCatching { app.hubApi.getByoMongoStatus() } }
+                val nsDef = if (node != null) async { runCatching { app.hubApi.getNodeSettings(node.nodeId) } } else null
+                val errors = mutableListOf<String>()
+                byoDef.await().onSuccess { res ->
+                    val st = res["storage"] as? Map<*, *>
+                    val connected = st?.get("connected") == true
+                    val hint = st?.get("hint")?.toString() ?: "Personal Atlas"
+                    byoSnapshots = st?.get("useForSnapshots") != false
+                    byoBridge = st?.get("useForBridge") != false
+                    byoStatus = if (connected) "Connected ($hint)" else "Shared Hub Storage"
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load storage status")
+                }
+                nsDef?.await()?.onSuccess { ns ->
                     val cfgMap = ns["settings"] as? Map<*, *> ?: ns
                     remoteAof = cfgMap["aofEnabled"] != false
                     remoteAuditWrites = cfgMap["auditLogWrites"] != false
@@ -2425,10 +2597,22 @@ fun SettingsScreen(
                         remoteHideSensitive = priv["hideSensitiveTelemetry"] != false
                         remoteRedactValues = priv["redactValuesInLogs"] == true
                     }
+                }?.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    errors.add(e.message ?: "Failed to load node settings")
                 }
+                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            err = e.message ?: "Failed to load settings"
+        } finally {
+            loading = false
         }
     }
+
+    LaunchedEffect(uiState.authenticated, node?.nodeId) { loadSettings() }
 
     if (confirmWipeTelemetry && node != null) {
         RRConfirmationDialog(
@@ -2475,7 +2659,7 @@ fun SettingsScreen(
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onDismiss = { err = null }) }
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadSettings() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             // 0. Appearance

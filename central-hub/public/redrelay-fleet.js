@@ -72,7 +72,7 @@
               '<div class="flex items-center gap-8 wrap">' +
                 '<span class="badge b-green">Fleet &amp; Devices</span>' +
                 '<span class="rr-live-sync-pill"><i></i><span id="rrFltHeroBeacon">0 / 0 ONLINE</span></span>' +
-                '<span class="badge b-purple mono" id="rrFltHeroVerBadge">TARGET v3.2.2</span>' +
+                '<span class="badge b-purple mono" id="rrFltHeroVerBadge">TARGET v3.2.7</span>' +
               "</div>" +
               "<h3>Multi-Platform Edge Fleet, Hardware Telemetry &amp; HA Failover</h3>" +
               "<p>Orchestrate Android Termux phones, desktop PCs, Render containers, and GitHub Blue-Green pools with parallel RTT probing, health scoring, power profiles, and side-by-side comparison.</p>" +
@@ -530,7 +530,7 @@
     const rh = document.getElementById("rrFltHeroRingHost");
     if (rh) rh.innerHTML = scoreRingSvg(st.avgHealthScore, grade, "hero");
     setTxt("rrFltHeroBeacon", (st.onlineNodes || 0) + " / " + (st.totalNodes || 0) + " ONLINE");
-    setTxt("rrFltHeroVerBadge", "TARGET v" + (overviewCache.recommendedVersion || "3.2.2"));
+    setTxt("rrFltHeroVerBadge", "TARGET v" + (overviewCache.recommendedVersion || "3.2.7"));
 
     setTxt("rrFltKpiOnline", (st.onlineNodes || 0) + " / " + (st.totalNodes || 0));
     setTxt("rrFltKpiMaint", (st.maintenanceNodes || 0) + " in maintenance");

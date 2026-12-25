@@ -110,6 +110,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.redrelay.android.ui.state.RedRelayUiState
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -293,28 +294,36 @@ fun RedisStudioScreen(
 
     suspend fun loadSnippetsAndHistory() {
         if (uiState.authenticated) {
-            runCatching { app.hubApi.getCliSnippets() }.onSuccess { sn ->
-                @Suppress("UNCHECKED_CAST")
-                builtinMacros = (sn["builtins"] as? List<Map<*, *>>).orEmpty()
-                @Suppress("UNCHECKED_CAST")
-                savedMacros = (sn["saved"] as? List<Map<*, *>>)
-                    ?: (sn["snippets"] as? List<Map<*, *>>).orEmpty()
-            }
-            if (activeRemote != null) {
-                runCatching { app.hubApi.getCliHistory(activeRemote.nodeId) }.onSuccess { h ->
-                    @Suppress("UNCHECKED_CAST")
-                    remoteCliHistory = (h["history"] as? List<Map<*, *>>).orEmpty()
+            coroutineScope {
+                launch {
+                    runCatching { app.hubApi.getCliSnippets() }.onSuccess { sn ->
+                        @Suppress("UNCHECKED_CAST")
+                        builtinMacros = (sn["builtins"] as? List<Map<*, *>>).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        savedMacros = (sn["saved"] as? List<Map<*, *>>)
+                            ?: (sn["snippets"] as? List<Map<*, *>>).orEmpty()
+                    }
+                }
+                if (activeRemote != null) {
+                    launch {
+                        runCatching { app.hubApi.getCliHistory(activeRemote.nodeId) }.onSuccess { h ->
+                            @Suppress("UNCHECKED_CAST")
+                            remoteCliHistory = (h["history"] as? List<Map<*, *>>).orEmpty()
+                        }
+                    }
                 }
             }
         }
     }
 
     LaunchedEffect(useRemote, activeRemote?.nodeId, selectedDb, sortBy, ttlFilter) {
-        if ((useRemote && activeRemote != null) || (!useRemote && canUseLocal)) {
-            runScan()
-            loadBookmarks()
+        coroutineScope {
+            if ((useRemote && activeRemote != null) || (!useRemote && canUseLocal)) {
+                launch { runScan() }
+                launch { loadBookmarks() }
+            }
+            launch { loadSnippetsAndHistory() }
         }
-        loadSnippetsAndHistory()
     }
 
     LaunchedEffect(cliWatchSec, studioTab, cliTabIdx) {

@@ -17,13 +17,20 @@ project_full.txt
 project_full*.txt
 .v9*-backup-*
 android-app-backup-20261223-secperf
-# Android Gradle build outputs (never commit)
+android-app-backup-*
+# Android Gradle build outputs & signing keystores (never commit)
 android-app/**/build/
 android-app/.gradle/
 android-app/.idea/
 android-app/local.properties
+*.jks
+*.keystore
+keystore.properties
 *.apk
 *.aab
+*.tgz
+apk_captures_*
+*_screens_*.pdf
 
 # Local AI agent skills folder
 .agents/

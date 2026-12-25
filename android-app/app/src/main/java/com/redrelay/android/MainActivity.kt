@@ -383,6 +383,8 @@ private fun RedRelayRootApp(
                                     onOpenSettings = { navigateMore(MoreRoute.Settings) },
                                     onOpenRender = { navigateMore(MoreRoute.Integrations("render")) },
                                     onOpenGithub = { navigateMore(MoreRoute.Integrations("github")) },
+                                    onOpenTokens = { navigateMore(MoreRoute.TokensAndApps) },
+                                    onOpenDbSwitch = { navigateMore(MoreRoute.DbLiveSwitch) },
                                     onOpenAdminVault = {
                                         navigateMore(MoreRoute.LegacyWebFallback("${uiState.config.hubUrl}/console", "Founder Web Vault"))
                                     }

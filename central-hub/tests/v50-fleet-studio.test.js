@@ -27,7 +27,7 @@ test("v5.0 Fleet Backend: semver compare, platform normalizer, health scoring & 
     online: true, maintenance: false,
     telemetry: { battery: { percentage: 85, charging: true }, temperature: { highestReliableC: 32 }, memory: { usedPct: 45 }, cpu: { usagePct: 20 } },
     redis: { usedMemoryBytes: 50 * 1024 * 1024, maxMemoryBytes: 512 * 1024 * 1024 },
-    openAlerts: 0, latency: { hub_agent_rtt_ms: { p95: 35 } }, agentVersion: "3.2.2"
+    openAlerts: 0, latency: { hub_agent_rtt_ms: { p95: 35 } }, agentVersion: "3.2.7"
   });
   assert.equal(healthy.score, 100);
   assert.equal(healthy.grade, "A+");
@@ -41,7 +41,7 @@ test("v5.0 Fleet Backend: semver compare, platform normalizer, health scoring & 
   assert.ok(degraded.reasons.length >= 3);
 
   const cmp = buildFleetComparison(
-    { online: true, health: { score: 98, grade: "A+" }, platform: "termux", durabilityClass: "persistent_disk", agentVersion: "3.2.2", activeApps: 2, openAlerts: 0, metrics: { totalKeys: 500, opsPerSec: 120, p95Ms: 28, memUsedPct: 40, tempC: 33, batPct: 80 } },
+    { online: true, health: { score: 98, grade: "A+" }, platform: "termux", durabilityClass: "persistent_disk", agentVersion: "3.2.7", activeApps: 2, openAlerts: 0, metrics: { totalKeys: 500, opsPerSec: 120, p95Ms: 28, memUsedPct: 40, tempC: 33, batPct: 80 } },
     { online: false, health: { score: 52, grade: "C" }, platform: "render", durabilityClass: "ephemeral", agentVersion: "3.2.0", activeApps: 0, openAlerts: 1, metrics: { totalKeys: 10, opsPerSec: 0, p95Ms: 90, memUsedPct: 75, tempC: null, batPct: null } }
   );
   assert.ok(cmp.length >= 10);

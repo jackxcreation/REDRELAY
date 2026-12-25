@@ -1162,7 +1162,7 @@ app.get("/api/pair/poll/:pairingId", async (req, res) => {
     if (hitRateLimit("pair_poll:" + extractClientIp(req) + ":" + String(req.params.pairingId).slice(0, 40), 120, 10 * 60 * 1000)) {
       return res.status(429).json({ ok: false, error: "Too many pairing polls." });
     }
-    const secret = String(req.query.secret || ""), now = new Date();
+    const secret = String(req.headers["x-poll-secret"] || req.query.secret || ""), now = new Date();
     const consumed = await PairingSession.findOneAndUpdate(
       { pairingId: req.params.pairingId, pollSecretHash: { $in: getCandidateTokenHashes(secret) }, status: "approved", approvedNodeSecretEnc: { $ne: null }, expiresAt: { $gt: now } },
       { $set: { approvedNodeSecretEnc: null } }, { returnDocument: "before" }
@@ -1835,9 +1835,14 @@ app.post("/api/nodes/:nodeId/admin", requireAuth, loadOwnedNode, async (req, res
     const timeout = (op === "benchmark" || op === "db_export" || op === "db_import" || op === "backup_create") ? 30000 : 12000;
     const data = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", correlationId: req.correlationId, op, payload: req.body.payload || {} }, timeout);
     if (op === "config_set") {
-      saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_redis", config: req.body.payload || {}, updatedBy: req.user.username });
-      Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.maxmemory": (req.body.payload || {}).maxmemory, "configSnapshot.policy": (req.body.payload || {}).policy } }).catch(() => {});
-      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "redis_config_set", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated Redis config: " + JSON.stringify(req.body.payload || {}) });
+      const rawCfg = req.body.payload && typeof req.body.payload === "object" ? req.body.payload : {};
+      const safeCfg = {};
+      for (const k of ["maxmemory", "policy", "appendonly", "hz"]) {
+        if (rawCfg[k] !== undefined) safeCfg[k] = String(rawCfg[k]);
+      }
+      saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_redis", config: safeCfg, updatedBy: req.user.username });
+      Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.maxmemory": safeCfg.maxmemory, "configSnapshot.policy": safeCfg.policy } }).catch(() => {});
+      recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "CONFIG", action: "redis_config_set", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Updated Redis config: " + JSON.stringify(safeCfg) });
     } else if (op === "power_override") {
       saveSystemConfig({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, scope: "node_power", config: req.body.payload || {}, updatedBy: req.user.username });
       Node.updateOne({ nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }, { $set: { "configSnapshot.powerOverride": (req.body.payload || {}).override } }).catch(() => {});
@@ -2567,7 +2572,7 @@ app.get("/api/nodes/:nodeId/settings", requireAuth, loadOwnedNode, async (req, r
         maintenance: Boolean(n.maintenance),
         masterPasswordHint: n.masterPasswordHint || "Not set",
         runtimeType: n.runtimeType || "termux",
-        agentVersion: n.agentVersion || "3.2.2",
+        agentVersion: n.agentVersion || "3.2.7",
         alertConfig: mergeAlertConfig(n.alertConfig)
       }
     });

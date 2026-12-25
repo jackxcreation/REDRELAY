@@ -10,6 +10,7 @@ import com.redrelay.android.network.HubApiException
 import com.redrelay.android.network.PairInitResult
 import com.redrelay.android.service.RedRelayForegroundService
 import com.redrelay.android.ui.WebSessionCookieBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -419,7 +420,14 @@ class RedRelayViewModel(application: Application) : AndroidViewModel(application
                     ?: mapped.firstOrNull { it.online }?.nodeId
                     ?: mapped.firstOrNull()?.nodeId
 
-                val ovRes = runCatching { api.getOverviewCommandCenter(activeId) }.getOrNull()
+                val ovResult = runCatching { api.getOverviewCommandCenter(activeId) }
+                val ovErr = ovResult.exceptionOrNull()
+                if (ovErr is CancellationException) throw ovErr
+                val ovWarning = ovErr?.let { e ->
+                    if ((e as? HubApiException)?.statusCode == 401) null
+                    else (e.message ?: "Failed to refresh overview command center")
+                }
+                val ovRes = ovResult.getOrNull()
                 val activeNode = mapped.firstOrNull { it.nodeId == activeId }
 
                 val now = System.currentTimeMillis()
@@ -441,11 +449,12 @@ class RedRelayViewModel(application: Application) : AndroidViewModel(application
                         loadingNodes = false,
                         nodes = mapped,
                         selectedNodeId = activeId,
-                        overviewData = ovRes,
+                        overviewData = ovRes ?: cur.overviewData,
                         throughputHistory = nextOps,
                         rttHistory = nextRtt,
                         throughputSamples = nextOpsSamples,
-                        rttSamples = nextRttSamples
+                        rttSamples = nextRttSamples,
+                        globalError = ovWarning?.let { "Overview sync warning: $it" } ?: cur.globalError
                     )
                 }
             } catch (e: HubApiException) {

@@ -9,7 +9,7 @@ const {
   getNodeFailoverRoute, getActiveNodeForOwner, resolveEffectiveNodeId, getCloudPingState
 } = require("./relay");
 
-const RECOMMENDED_AGENT_VERSION = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.2").replace(/[^0-9a-zA-Z.-]/g, "");
+const RECOMMENDED_AGENT_VERSION = String(process.env.REDRELAY_AGENT_NPM_VERSION || "3.2.7").replace(/[^0-9a-zA-Z.-]/g, "");
 
 function compareSemver(a, b) {
   const pa = String(a || "0.0.0").replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
