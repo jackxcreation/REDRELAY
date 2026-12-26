@@ -42,6 +42,7 @@ async function executeSuites(options = {}, onEvent = () => {}) {
   const environment = collectEnvironment();
   onEvent({ type: "run_started", runId, suites: normalized, startedAt });
 
+  const moduleTimeoutMs = Math.max(5000, Number(options.moduleTimeoutMs || process.env.LAB_MODULE_TIMEOUT_MS || 120000));
   const modules = {};
   for (const name of normalized) {
     const fn = SUITE_MAP[name];
@@ -50,16 +51,28 @@ async function executeSuites(options = {}, onEvent = () => {}) {
       continue;
     }
     onEvent({ type: "module_started", runId, module: name });
+    const modStart = performance.now();
+    let modTimer = null;
     try {
-      modules[name] = await fn(options, (ev) => onEvent({ type: "module_progress", runId, ...ev }));
+      modules[name] = await Promise.race([
+        fn(options, (ev) => onEvent({ type: "module_progress", runId, ...ev })),
+        new Promise((_, reject) => {
+          modTimer = setTimeout(() => {
+            reject(Object.assign(new Error(`Module '${name}' timed out after ${moduleTimeoutMs}ms`), { code: "ETIMEDOUT" }));
+          }, moduleTimeoutMs);
+          if (modTimer.unref) modTimer.unref();
+        })
+      ]);
     } catch (err) {
       modules[name] = {
         module: name,
         status: "FAIL",
-        durationMs: 0,
-        note: "Unhandled module error",
-        cases: [{ id: name + "_crash", status: "FAIL", detail: err && err.message ? err.message : String(err) }]
+        durationMs: Math.round(performance.now() - modStart),
+        note: err && err.code === "ETIMEDOUT" ? "Module timed out" : "Unhandled module error",
+        cases: [{ id: name + (err && err.code === "ETIMEDOUT" ? "_timeout" : "_crash"), status: "FAIL", detail: err && err.message ? err.message : String(err) }]
       };
+    } finally {
+      if (modTimer) clearTimeout(modTimer);
     }
     onEvent({ type: "module_completed", runId, module: name, status: modules[name].status, durationMs: modules[name].durationMs });
   }

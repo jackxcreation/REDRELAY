@@ -16,7 +16,7 @@ async function attempt(fn, args) {
   catch (error) { return { ok: false, error }; }
 }
 
-async function runCorpus({ execRedis, execRelay, label, only }) {
+async function runCorpus({ execRedis, execRelay, label, only, onProgress }) {
   const runId = Date.now().toString(36);
   const results = [];
   const entries = only
@@ -30,16 +30,36 @@ async function runCorpus({ execRedis, execRelay, label, only }) {
         vectors.push({ name: vector.name, status: "skip",
           detail: "transport-specific; covered by SDK suites" });
       }
+    } else if (entry.expected === "blocked") {
+      // Never send blocked commands (BLPOP 0, BRPOP 0, MULTI, QUIT, FLUSHALL, etc.)
+      // to real Redis — compare() only verifies that the relay gate rejects them.
+      for (const vector of entry.vectors) {
+        const args = fill(vector.args, prefix);
+        const redis = { ok: false, error: new Error("skipped on real redis (expected blocked)") };
+        const relay = await attempt(execRelay, args);
+        const verdict = compare(entry, vector, redis, relay);
+        if (verdict.status === "fail" && typeof onProgress === "function") {
+          onProgress({ command: entry.command, vector: vector.name, status: verdict.status, detail: verdict.detail });
+        }
+        vectors.push({ name: vector.name, status: verdict.status, detail: verdict.detail });
+      }
     } else {
       for (const setupArgs of entry.setup) {
-        await attempt(execRedis, fill(setupArgs, prefix));
-        await attempt(execRelay, fill(setupArgs, prefix));
+        const sArgs = fill(setupArgs, prefix);
+        const sr = await attempt(execRedis, sArgs);
+        if (!sr.ok && typeof onProgress === "function") {
+          onProgress({ command: entry.command, phase: "setup_redis", detail: sr.error.message });
+        }
+        await attempt(execRelay, sArgs);
       }
       for (const vector of entry.vectors) {
         const args = fill(vector.args, prefix);
         const redis = await attempt(execRedis, args);
         const relay = await attempt(execRelay, args);
         const verdict = compare(entry, vector, redis, relay);
+        if (verdict.status === "fail" && typeof onProgress === "function") {
+          onProgress({ command: entry.command, vector: vector.name, status: verdict.status, detail: verdict.detail });
+        }
         vectors.push({ name: vector.name, status: verdict.status, detail: verdict.detail });
       }
     }

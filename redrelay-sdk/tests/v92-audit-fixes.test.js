@@ -6,7 +6,13 @@ const { RedRelayClient, RedRelayEdgeClient, RedRelayIORedis } = require("../src"
 
 test("v9.2 Audit P1: RedRelayEdgeClient enforces client-side AbortController timeout on cmd & pipeline", async () => {
   const slowFetch = (_url, init) => new Promise((_resolve, reject) => {
-    const onAbort = () => reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    const keepAlive = setTimeout(() => {
+      reject(new Error("slowFetch keep-alive expired before AbortController fired"));
+    }, 5000);
+    const onAbort = () => {
+      clearTimeout(keepAlive);
+      reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    };
     if (init?.signal?.aborted) return onAbort();
     init?.signal?.addEventListener("abort", onAbort, { once: true });
   });

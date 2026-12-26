@@ -88,8 +88,12 @@ async function main() {
   };
 
   const out = await executeSuites(opts, (ev) => {
-    if (!asJson && (ev.type === "module_started" || ev.type === "module_completed")) {
-      console.log(`[lab] ${ev.type}: ${ev.module}${ev.status ? " -> " + ev.status : ""}`);
+    if (!asJson) {
+      if (ev.type === "module_started" || ev.type === "module_completed") {
+        console.log(`[lab] ${ev.type}: ${ev.module}${ev.status ? " -> " + ev.status : ""}${ev.durationMs != null ? " (" + ev.durationMs + "ms)" : ""}`);
+      } else if (ev.type === "module_progress" && ev.message) {
+        console.log(`[lab] ${ev.module || "progress"}: ${ev.message}`);
+      }
     }
   });
 

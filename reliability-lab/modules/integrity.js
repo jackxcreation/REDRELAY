@@ -55,10 +55,12 @@ async function runIntegrity(opts = {}, emit = () => {}) {
     });
   } else {
     const eph = new EphemeralRedis({ appendOnly: true });
+    let c0 = null;
+    let c1 = null;
     try {
       const info = await eph.start();
-      const c0 = new RespClient(info.url + "/0");
-      const c1 = new RespClient(info.url + "/1");
+      c0 = new RespClient(info.url + "/0", { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+      c1 = new RespClient(info.url + "/1", { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
       await Promise.all([c0.connect(), c1.connect()]);
 
       const expected = new Map();
@@ -79,7 +81,8 @@ async function runIntegrity(opts = {}, emit = () => {}) {
       }
       const db1Val = await c1.call(["GET", "integ:k:0"]);
       const isolated = db1Val === "db1_isolated_value" && expected.get("integ:k:0") !== db1Val;
-      c0.close(); c1.close();
+      c0.close(); c0 = null;
+      c1.close(); c1 = null;
 
       cases.push({
         id: "live_redis_multi_db_and_concurrent_integrity",
@@ -87,6 +90,8 @@ async function runIntegrity(opts = {}, emit = () => {}) {
         detail: `verifiedKeys=${expected.size} mismatches=${mismatches} dbIsolation=${isolated}`
       });
     } finally {
+      if (c0) c0.close();
+      if (c1) c1.close();
       await eph.stopAndClean();
     }
   }

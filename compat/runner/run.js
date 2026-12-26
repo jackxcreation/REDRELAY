@@ -56,22 +56,38 @@ async function main() {
   const onlyArg = argValue("--only");
   const only = onlyArg ? onlyArg.split(",").map((s) => s.trim().toUpperCase()) : null;
 
-  const redis = new RespClient(process.env.REDIS_URL);
-  await redis.connect();
+  const redis = new RespClient(process.env.REDIS_URL, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
   let relay = null;
-  let execRelay;
-  if (redisOnly) {
-    // Baseline mode: relay side mirrors redis, so everything "passes" and
-    // the report records real-Redis behaviour for the matrix.
-    execRelay = (args) => redis.call(args);
-  } else {
-    relay = new RedRelayHttp();
-    execRelay = (args) => relay.call(args);
-  }
   try {
+    await redis.connect();
+    let execRelay;
+    if (redisOnly) {
+      // Baseline mode: mirror real Redis for supported commands, but NEVER send
+      // blocked commands (BLPOP 0, BRPOP 0, MULTI, WATCH, QUIT, FLUSHDB/ALL, SELECT)
+      // to the shared TCP socket.
+      const blockedSet = new Set(
+        commands.filter((c) => c.expected === "blocked").map((c) => c.command.toUpperCase())
+      );
+      execRelay = (args) => {
+        const cu = String((args && args[0]) || "").toUpperCase();
+        if (blockedSet.has(cu)) {
+          return Promise.reject(new Error(`Command '${cu}' skipped on real Redis in --redis-only mode (blocked by policy)`));
+        }
+        return redis.call(args, 5000);
+      };
+    } else {
+      relay = new RedRelayHttp();
+      execRelay = (args) => relay.call(args);
+    }
+
     const report = await runCorpus({
-      execRedis: (args) => redis.call(args),
-      execRelay, label, only,
+      execRedis: (args) => redis.call(args, 5000),
+      execRelay,
+      label,
+      only,
+      onProgress: (ev) => {
+        console.log(`[compat] ${ev.command}${ev.vector ? "/" + ev.vector : ""}: ${ev.detail || ev.status}`);
+      },
     });
     if (redisOnly) {
       for (const r of report.results) {
@@ -84,7 +100,7 @@ async function main() {
     fs.writeFileSync(out, JSON.stringify(report, null, 2) + "\n", "utf8");
     printSummary(report);
     console.log("report: " + out);
-    process.exit(report.summary.fail ? 1 : 0);
+    process.exitCode = report.summary.fail ? 1 : 0;
   } finally {
     redis.close();
     if (relay) relay.close();

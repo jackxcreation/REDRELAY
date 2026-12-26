@@ -29,6 +29,7 @@ class RedRelayHttp {
     this.db = env.REDRELAY_DB !== undefined ? Number(env.REDRELAY_DB)
       : (cfg.db !== undefined ? cfg.db : 0);
     this.nodeId = env.REDRELAY_NODE_ID || cfg.nodeId || null;
+    this.timeoutMs = Math.max(500, Math.min(30000, Number(env.REDRELAY_TIMEOUT_MS || 8000)));
     if (!this.baseUrl || !this.token) {
       throw new Error("Set REDRELAY_URI, or REDRELAY_URL + REDRELAY_TOKEN");
     }
@@ -38,18 +39,31 @@ class RedRelayHttp {
     const path = this.nodeId
       ? "/v1/" + encodeURIComponent(this.nodeId) + "/db/" + this.db
       : "/db/" + this.db;
-    const res = await fetch(this.baseUrl + path, {
-      method: "POST",
-      headers: {
-        "Authorization": "Bearer " + this.token,
-        "Content-Type": "application/json",
-        "X-App-Name": "compat-lab",
-      },
-      body: JSON.stringify(args.map(String)),
-    });
-    const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
-    if (!res.ok || !data.ok) throw new Error(data.error || ("RedRelay HTTP " + res.status));
-    return data.result;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
+    if (timer.unref) timer.unref();
+    try {
+      const res = await fetch(this.baseUrl + path, {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + this.token,
+          "Content-Type": "application/json",
+          "X-App-Name": "compat-lab",
+        },
+        body: JSON.stringify(args.map(String)),
+        signal: ctrl.signal,
+      });
+      const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+      if (!res.ok || !data.ok) throw new Error(data.error || ("RedRelay HTTP " + res.status));
+      return data.result;
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error(`RedRelay HTTP timeout after ${this.timeoutMs}ms on ${String((args && args[0]) || "CMD")}`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   close() {}

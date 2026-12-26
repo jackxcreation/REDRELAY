@@ -135,20 +135,24 @@ async function scenarioRedisRestart() {
     };
   }
   const eph = new EphemeralRedis({ appendOnly: true });
+  let c1 = null;
+  let c2 = null;
   try {
     const info = await eph.start();
-    const c1 = new RespClient(info.url);
+    c1 = new RespClient(info.url, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
     await c1.connect();
     await c1.call(["SET", "chaos:aof:persist", "survived_sigkill"]);
     c1.close();
+    c1 = null;
 
     await eph.killHard();
     await eph.start();
 
-    const c2 = new RespClient(info.url);
+    c2 = new RespClient(info.url, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
     await c2.connect();
     const got = await c2.call(["GET", "chaos:aof:persist"]);
     c2.close();
+    c2 = null;
     const ok = got === "survived_sigkill";
     return {
       id: "redis-restart",
@@ -163,6 +167,8 @@ async function scenarioRedisRestart() {
       detail: ok ? "AOF data survived SIGKILL" : ("Lost data after SIGKILL: " + String(got))
     };
   } finally {
+    if (c1) c1.close();
+    if (c2) c2.close();
     await eph.stopAndClean();
   }
 }

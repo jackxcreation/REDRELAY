@@ -35,29 +35,31 @@ async function runCompatibility(opts = {}, emit = () => {}) {
 
   // 2. Real Redis differential run (ephemeral local redis-server OR REDIS_URL)
   let ephRedis = null;
+  let resp = null;
+  let gwHarness = null;
+  let relayClient = null;
   let redisUrl = process.env.REDIS_URL || null;
-  if (!redisUrl && EphemeralRedis.isAvailable()) {
-    ephRedis = new EphemeralRedis();
-    const info = await ephRedis.start();
-    redisUrl = info.url;
-    emit({ module: "compatibility", message: "Started ephemeral local redis-server on " + redisUrl });
-  }
-
   let matrixReport = null;
-  if (!redisUrl) {
+
+  if (!redisUrl && !EphemeralRedis.isAvailable()) {
     cases.push({
       id: "live_redis_differential",
       status: "SKIPPED",
       detail: "redis-server not installed locally and REDIS_URL not set; run inside Render Lab Docker image or set REDIS_URL"
     });
   } else {
-    const resp = new RespClient(redisUrl);
-    await resp.connect();
-    let gwHarness = null;
-    let relayClient = null;
     let mode = "local_gateway_proxy";
-
     try {
+      if (!redisUrl) {
+        ephRedis = new EphemeralRedis();
+        const info = await ephRedis.start();
+        redisUrl = info.url;
+        emit({ module: "compatibility", message: "Started ephemeral local redis-server on " + redisUrl });
+      }
+
+      resp = new RespClient(redisUrl, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+      await resp.connect();
+
       let execRelay;
       if (process.env.REDRELAY_URI) {
         assertSafeTargetUrl(process.env.REDRELAY_URI, { chaos: false });
@@ -65,27 +67,49 @@ async function runCompatibility(opts = {}, emit = () => {}) {
         execRelay = (args) => relayClient.call(args);
         mode = "live_redrelay_uri";
       } else {
-        // Real Redis behind real Central Hub range/blocklist gate over HTTP JSON
+        // Mirror both Central Hub range/blocklist gate AND the edge agent allowlist
+        // so QUIT/MULTI/WATCH/FLUSHDB never mutate or close the shared RESP socket.
+        const allowedCmds = new Set(
+          commands.filter((c) => c.expected === "supported").map((c) => c.command.toUpperCase())
+        );
         gwHarness = new LocalGatewayHarness({
           respClient: {
             call: async (args) => {
               const gate = checkCommandRangeSafety(args);
               if (!gate.ok) throw Object.assign(new Error(gate.error), { statusCode: 400 });
-              return resp.call(args);
+              const cu = String((args && args[0]) || "").toUpperCase();
+              if (!allowedCmds.has(cu)) {
+                throw Object.assign(
+                  new Error(`Command '${cu}' is not allowed on edge gateway`),
+                  { statusCode: 403 }
+                );
+              }
+              return resp.call(args, 5000);
             }
           }
         });
         const gw = await gwHarness.start();
-        relayClient = new RedRelayHttp({ REDRELAY_URL: gw.url, REDRELAY_TOKEN: gw.token, REDRELAY_DB: "0" });
+        relayClient = new RedRelayHttp({
+          REDRELAY_URL: gw.url,
+          REDRELAY_TOKEN: gw.token,
+          REDRELAY_DB: "0",
+          REDRELAY_TIMEOUT_MS: "8000"
+        });
         execRelay = (args) => relayClient.call(args);
       }
 
       const subset = opts.only || null;
       matrixReport = await runCorpus({
-        execRedis: (args) => resp.call(args),
+        execRedis: (args) => resp.call(args, 5000),
         execRelay,
         label: mode,
-        only: subset
+        only: subset,
+        onProgress: (ev) => {
+          emit({
+            module: "compatibility",
+            message: `${ev.command}${ev.vector ? "/" + ev.vector : ""}: ${ev.detail || ev.status}`
+          });
+        }
       });
 
       cases.push({
@@ -94,7 +118,7 @@ async function runCompatibility(opts = {}, emit = () => {}) {
         detail: `mode=${mode} pass=${matrixReport.summary.pass} blocked=${matrixReport.summary.blocked} skip=${matrixReport.summary.skip} fail=${matrixReport.summary.fail}`
       });
     } finally {
-      resp.close();
+      if (resp) resp.close();
       if (relayClient) relayClient.close();
       if (gwHarness) await gwHarness.stop();
       if (ephRedis) await ephRedis.stopAndClean();

@@ -31,6 +31,13 @@ class EphemeralRedis {
     this.dir = null;
     this.proc = null;
     this._untrackCleanup = null;
+    this._exitInfo = null;
+    this._logBuf = "";
+  }
+
+  _appendLog(chunk) {
+    this._logBuf += chunk.toString("utf8");
+    if (this._logBuf.length > 8192) this._logBuf = this._logBuf.slice(-8192);
   }
 
   static isAvailable() {
@@ -48,6 +55,8 @@ class EphemeralRedis {
         try { fs.rmSync(this.dir, { recursive: true, force: true }); } catch {}
       });
     }
+    this._exitInfo = null;
+    this._logBuf = "";
     const args = [
       "--bind", "127.0.0.1",
       "--port", String(this.port),
@@ -60,26 +69,54 @@ class EphemeralRedis {
       "--databases", "16",
       "--loglevel", "warning"
     ];
-    this.proc = reaper.trackChild(spawn("redis-server", args, { stdio: "ignore" }));
-    await this.waitForPing(6000);
+    const child = reaper.trackChild(spawn("redis-server", args, { stdio: ["ignore", "pipe", "pipe"] }));
+    this.proc = child;
+    if (child.stdout) child.stdout.on("data", (d) => this._appendLog(d));
+    if (child.stderr) child.stderr.on("data", (d) => this._appendLog(d));
+    child.once("error", (err) => {
+      this._exitInfo = { error: err.message };
+    });
+    child.once("exit", (code, signal) => {
+      if (!this._exitInfo) this._exitInfo = { code, signal };
+    });
+    try {
+      await this.waitForPing(10000);
+    } catch (err) {
+      await this.stopAndClean();
+      throw err;
+    }
     return { host: "127.0.0.1", port: this.port, url: "redis://127.0.0.1:" + this.port };
   }
 
-  async waitForPing(timeoutMs = 5000) {
+  async waitForPing(timeoutMs = 10000) {
     const deadline = Date.now() + timeoutMs;
+    let lastErr = null;
     while (Date.now() < deadline) {
-      const c = new RespClient("redis://127.0.0.1:" + this.port);
+      if (this._exitInfo) {
+        const detail = this._logBuf.trim() || "(no output)";
+        const reason = this._exitInfo.error
+          ? `spawn error: ${this._exitInfo.error}`
+          : `exit code=${this._exitInfo.code} signal=${this._exitInfo.signal}`;
+        throw new Error(`Ephemeral redis-server exited early (${reason}) on port ${this.port}: ${detail}`);
+      }
+      const c = new RespClient("redis://127.0.0.1:" + this.port, { connectTimeoutMs: 1200, callTimeoutMs: 1200 });
       try {
-        await c.connect();
-        const r = await c.call(["PING"]);
-        c.close();
+        await c.connect(1200);
+        const r = await c.call(["PING"], 1200);
         if (r === "PONG") return true;
-      } catch {
+      } catch (err) {
+        lastErr = err;
+      } finally {
         c.close();
       }
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error("Ephemeral redis-server failed to respond to PING on port " + this.port);
+    const detail = this._logBuf.trim();
+    throw new Error(
+      `Ephemeral redis-server failed to respond to PING on port ${this.port} within ${timeoutMs}ms`
+      + (lastErr ? ` (lastErr=${lastErr.message})` : "")
+      + (detail ? `: ${detail}` : "")
+    );
   }
 
   async killHard() {
@@ -87,9 +124,17 @@ class EphemeralRedis {
     const p = this.proc;
     this.proc = null;
     await new Promise((resolve) => {
-      p.once("exit", resolve);
-      try { p.kill("SIGKILL"); } catch { resolve(); }
-      setTimeout(resolve, 1500);
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(done, 1500);
+      if (t.unref) t.unref();
+      p.once("exit", done);
+      try { p.kill("SIGKILL"); } catch { done(); }
     });
   }
 
@@ -258,7 +303,16 @@ class LocalGatewayHarness {
   async stop() {
     this.dropAllClients(1000, "Harness stop");
     if (this.wss) { try { this.wss.close(); } catch {} }
-    if (this.server) await new Promise((r) => this.server.close(() => r()));
+    if (this.server) {
+      try { if (typeof this.server.closeAllConnections === "function") this.server.closeAllConnections(); } catch {}
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (done) return; done = true; clearTimeout(t); resolve(); };
+        const t = setTimeout(finish, 2000);
+        if (t.unref) t.unref();
+        this.server.close(finish);
+      });
+    }
   }
 }
 

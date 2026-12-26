@@ -394,6 +394,11 @@ class RedRelayNotificationCenter(private val context: Context) {
         // 2. Post clean Android system notification (strictly synced with OS shade!)
         if (!canPostSystemNotifications()) return
         runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return@runCatching
+            }
             val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val nm = NotificationManagerCompat.from(context)
 
