@@ -3,128 +3,428 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RedRelay Reliability Lab &mdash; Engineering Verification &amp; Benchmarks</title>
-  <meta name="description" content="Independent engineering verification results for RedRelay: Redis compatibility, WebSocket reliability, chaos simulation, failover, integrity, SDK parity, and benchmarks." />
+  <title>RedRelay Reliability Lab — Engineering Command Center</title>
+  <meta name="description" content="Public read-only engineering command center for RedRelay: Redis compatibility, WebSocket reliability, chaos simulation, failover, integrity, SDK parity, and measured benchmarks." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/redrelay-lab.css" />
 </head>
 <body>
-  <header class="lab-nav">
-    <a class="lab-brand" href="/">
-      <span class="accent">REDRELAY</span>
-      <span class="sub">RELIABILITY LAB</span>
-    </a>
-    <nav class="lab-nav-links">
-      <span id="transportBadge" class="pill info">CONNECTING...</span>
-      <a class="lab-link" href="/status">Hub Status</a>
-      <a class="lab-link" href="/console">Console</a>
-      <button id="refreshBtn" class="lab-btn" type="button">Refresh</button>
-    </nav>
+  <header class="lab-topbar" id="topbar">
+    <div class="lab-topbar-inner">
+      <div class="lab-brand-group">
+        <a class="lab-brand" href="/">
+          <img class="lab-logo" src="/favicon.svg" alt="" width="24" height="24" />
+          <span class="lab-brand-name">RedRelay</span>
+          <span class="lab-brand-badge">Reliability Lab</span>
+        </a>
+        <button id="mobileMenuBtn" class="lab-menu-btn" type="button" aria-expanded="false" aria-controls="primaryNavWrap" aria-label="Toggle navigation">
+          <span class="lab-menu-icon" aria-hidden="true"></span>
+        </button>
+      </div>
+
+      <div id="primaryNavWrap" class="lab-nav-wrap">
+        <nav class="lab-primary-nav" aria-label="Primary sections">
+          <a class="nav-link active" href="#overview" data-section="overview">Overview</a>
+          <a class="nav-link" href="#suites" data-section="suites">Test Suites</a>
+          <a class="nav-link" href="#benchmarks" data-section="benchmarks">Benchmarks</a>
+          <a class="nav-link" href="#chaos" data-section="chaos">Chaos &amp; Recovery</a>
+          <a class="nav-link" href="#history" data-section="history">History</a>
+          <a class="nav-link" href="#reports" data-section="reports">Reports</a>
+        </nav>
+
+        <nav class="lab-secondary-nav" aria-label="External links">
+          <a class="nav-subtle" href="/#quickstart">Docs</a>
+          <a class="nav-subtle" href="https://github.com/jackxcreation/REDRELAY" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a class="nav-subtle" href="/console">Console</a>
+        </nav>
+      </div>
+
+      <div class="lab-status-group">
+        <span id="streamPill" class="status-pill neutral" title="Live event transport from Central Hub to Lab backend">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="streamPillText">OFFLINE</span>
+        </span>
+        <span id="hubHealthPill" class="status-pill neutral" title="Central Hub /health check">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="hubHealthText">HUB CHECK</span>
+        </span>
+        <div class="refresh-cluster">
+          <button id="refreshBtn" class="lab-btn icon-btn" type="button" aria-label="Refresh lab data" title="Refresh status &amp; run data">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+            <span class="refresh-label">Refresh</span>
+          </button>
+          <span id="lastUpdatedLabel" class="updated-meta">Not synced</span>
+        </div>
+      </div>
+    </div>
   </header>
 
-  <main class="lab-wrap">
-    <section class="lab-header">
-      <div>
-        <h1 class="lab-title">RedRelay Reliability Lab</h1>
-        <p class="lab-subtitle">
-          Isolated verification service running Redis compatibility, connection stability, deterministic chaos injection,
-          failover guards, data integrity, cross-SDK parity (Node, Edge, Python), and P50/P95/P99 benchmarks.
-          Every value below originates from a real test run artifact.
-        </p>
+  <main class="lab-container">
+    <div id="statusBanner" class="lab-banner hidden" role="status" aria-live="polite"></div>
+
+    <!-- Authenticated Founder/Admin controls only (strictly hidden from public visitors) -->
+    <section id="adminControls" class="lab-admin-bar hidden" aria-label="Authorized run controls">
+      <div class="admin-label">
+        <span class="status-pill info">ADMIN</span>
+        <span>Lab Execution Controls</span>
       </div>
-      <div class="lab-pills">
-        <span id="overallBadge" class="pill">NO RUNS</span>
-        <span id="runIdBadge" class="pill">RUN: --</span>
+      <div class="admin-actions">
+        <select id="suiteSelect" class="lab-select" aria-label="Select suite to run">
+          <option value="all">All Suites (A–G)</option>
+          <option value="compatibility">Redis Compatibility</option>
+          <option value="connection">Connection Reliability</option>
+          <option value="chaos">Chaos Testing</option>
+          <option value="failover">Failover &amp; Recovery</option>
+          <option value="integrity">Data Integrity</option>
+          <option value="sdk">SDK Consistency</option>
+          <option value="benchmarks">Performance Benchmarks</option>
+        </select>
+        <button id="runBtn" class="lab-btn primary" type="button">Trigger Run</button>
+        <button id="wakeBtn" class="lab-btn" type="button">Wake Lab Service</button>
+        <button id="cancelBtn" class="lab-btn danger hidden" type="button">Cancel Run</button>
       </div>
     </section>
 
-    <div id="statusBanner" class="lab-banner hidden"></div>
+    <!-- 1. OVERVIEW -->
+    <section id="overview" class="lab-section">
+      <div class="overview-head">
+        <div class="overview-titles">
+          <div class="eyebrow-row">
+            <span id="overallStatusBadge" class="badge neutral">NO RUNS</span>
+            <span class="eyebrow-sep" aria-hidden="true">/</span>
+            <span class="eyebrow-text">Read-only verification telemetry</span>
+          </div>
+          <h1 class="lab-title">Reliability Command Center</h1>
+          <p class="lab-subtitle">
+            Measure, verify and investigate RedRelay reliability through reproducible engineering tests.
+          </p>
+        </div>
+        <div class="overview-run-picker" id="runPickerWrap">
+          <label for="runHistorySelect" class="picker-label">Inspected Run</label>
+          <select id="runHistorySelect" class="lab-select mono" aria-label="Select run to inspect">
+            <option value="">Latest run</option>
+          </select>
+        </div>
+      </div>
 
-    <section id="adminControls" class="lab-controls hidden">
-      <strong>Founder Run Controls:</strong>
-      <select id="suiteSelect" class="lab-select" aria-label="Select suite">
-        <option value="all">All Suites (A-G)</option>
-        <option value="compatibility">Module A: Redis Compatibility</option>
-        <option value="connection">Module B: Connection Reliability</option>
-        <option value="chaos">Module C: Chaos Simulation</option>
-        <option value="failover">Module D: Failover &amp; Fencing</option>
-        <option value="integrity">Module E: Data Integrity</option>
-        <option value="sdk">Module F: SDK Consistency</option>
-        <option value="benchmarks">Module G: Performance Benchmarks</option>
-      </select>
-      <button id="runBtn" class="lab-btn primary" type="button">Trigger Run</button>
-      <button id="wakeBtn" class="lab-btn cyan" type="button">Wake Lab Service</button>
-      <button id="cancelBtn" class="lab-btn hidden" type="button">Cancel Active Run</button>
-      <select id="runHistorySelect" class="lab-select" aria-label="Select historical run"></select>
-    </section>
+      <div id="metaStrip" class="meta-strip" aria-label="Run metadata">
+        <div class="meta-item"><span class="meta-k">Run ID</span><span id="metaRunId" class="meta-v mono">—</span></div>
+        <div class="meta-item"><span class="meta-k">Completed</span><span id="metaCompleted" class="meta-v mono">—</span></div>
+        <div class="meta-item hidden" id="metaCommitWrap"><span class="meta-k">Commit</span><span id="metaCommit" class="meta-v mono">—</span></div>
+        <div class="meta-item"><span class="meta-k">Environment</span><span id="metaEnv" class="meta-v mono">—</span></div>
+        <div class="meta-item"><span class="meta-k">Node</span><span id="metaNode" class="meta-v mono">—</span></div>
+        <div class="meta-item"><span class="meta-k">Redis</span><span id="metaRedis" class="meta-v mono">—</span></div>
+        <div class="meta-item hidden" id="metaMongoWrap"><span class="meta-k">MongoDB</span><span id="metaMongo" class="meta-v mono">—</span></div>
+        <div class="meta-item"><span class="meta-k">Duration</span><span id="metaDuration" class="meta-v mono">—</span></div>
+      </div>
 
-    <section class="lab-kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Passed Checks</div>
-        <div id="kpiPass" class="kpi-val">--</div>
-        <div id="kpiTotal" class="kpi-sub">Total: --</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Failed Checks</div>
-        <div id="kpiFail" class="kpi-val">--</div>
-        <div class="kpi-sub">Zero hidden failures</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Skipped / N/A</div>
-        <div id="kpiSkip" class="kpi-val">--</div>
-        <div class="kpi-sub">Never counted as passing</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Run Duration</div>
-        <div id="kpiDuration" class="kpi-val">--</div>
-        <div id="kpiEnv" class="kpi-sub">Runtime: --</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">WS Benchmark P95</div>
-        <div id="kpiP95" class="kpi-val">--</div>
-        <div id="kpiOps" class="kpi-sub">Throughput: --</div>
-      </div>
-    </section>
+      <div class="kpi-grid" aria-label="Key reliability metrics">
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">Passed</span>
+            <span class="kpi-accent pass" aria-hidden="true"></span>
+          </div>
+          <div id="kpiPass" class="kpi-value">—</div>
+          <div id="kpiPassSub" class="kpi-sub">Total checks: —</div>
+        </article>
 
-    <section class="lab-grid-2">
-      <div class="lab-card">
-        <h2>Module Breakdown</h2>
-        <table>
-          <thead><tr><th>Module</th><th>Status</th><th>Pass</th><th>Fail</th><th>Skip</th><th>Duration</th></tr></thead>
-          <tbody id="modulesTableBody"><tr><td colspan="6">Loading...</td></tr></tbody>
-        </table>
-      </div>
-      <div class="lab-card">
-        <h2>Performance Benchmarks (Measured)</h2>
-        <table>
-          <thead><tr><th>Workload</th><th>Ops/s</th><th>P50</th><th>P95</th><th>P99</th><th>Errors</th></tr></thead>
-          <tbody id="benchTableBody"><tr><td colspan="6">No benchmark data yet.</td></tr></tbody>
-        </table>
-      </div>
-    </section>
+        <article class="kpi-card" id="kpiFailCard">
+          <div class="kpi-top">
+            <span class="kpi-label">Failed</span>
+            <span class="kpi-accent fail" aria-hidden="true"></span>
+          </div>
+          <div id="kpiFail" class="kpi-value">—</div>
+          <div id="kpiFailSub" class="kpi-sub">Zero hidden failures</div>
+        </article>
 
-    <section class="lab-grid-2">
-      <div class="lab-card">
-        <h2>Chaos &amp; Recovery Diagnostics</h2>
-        <table>
-          <thead><tr><th>Scenario</th><th>Status</th><th>Detail</th></tr></thead>
-          <tbody id="chaosTableBody"><tr><td colspan="3">No chaos run loaded.</td></tr></tbody>
-        </table>
-      </div>
-      <div class="lab-card">
-        <h2>SDK Parity &amp; Environment Doctor</h2>
-        <table>
-          <thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
-          <tbody id="sdkDoctorBody"><tr><td colspan="3">Loading...</td></tr></tbody>
-        </table>
+        <article class="kpi-card" id="kpiSkipCard">
+          <div class="kpi-top">
+            <span class="kpi-label">Skipped</span>
+            <span class="kpi-accent warn" aria-hidden="true"></span>
+          </div>
+          <div id="kpiSkip" class="kpi-value">—</div>
+          <div class="kpi-sub">Never counted as passing</div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-top">
+            <span class="kpi-label">WS P95 Latency</span>
+            <button type="button" class="tip-btn" data-tip="95th percentile round-trip latency from the measured RedRelay WebSocket benchmark workload." aria-label="Explain WS P95 Latency">?</button>
+          </div>
+          <div id="kpiWsP95" class="kpi-value">—</div>
+          <div id="kpiWsOps" class="kpi-sub">Throughput: —</div>
+        </article>
       </div>
     </section>
 
-    <section class="lab-card">
-      <h2>Live Lab Stream (WSS Primary / HTTP Fallback)</h2>
-      <div id="eventLog" class="log-box">Waiting for lab status...</div>
+    <!-- 2. INTERACTIVE TEST SUITE EXPLORER -->
+    <section id="suites" class="lab-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Test Suite Explorer</h2>
+          <p class="section-desc">Strict status semantics: <code>PARTIAL</code> indicates zero failures with one or more skipped checks (never reported as green <code>PASS</code>). Click any suite to inspect individual cases.</p>
+        </div>
+        <div class="section-actions">
+          <button id="expandAllSuitesBtn" class="lab-btn compact" type="button">Expand All</button>
+          <button id="collapseAllSuitesBtn" class="lab-btn compact" type="button">Collapse All</button>
+        </div>
+      </div>
+
+      <div id="suiteList" class="suite-list" role="region" aria-label="Verification suites">
+        <div class="skeleton-stack" aria-label="Loading test suites">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. PERFORMANCE INTELLIGENCE CENTER -->
+    <section id="benchmarks" class="lab-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Performance Intelligence Center</h2>
+          <p class="section-desc">Direct Redis single-op GET/SET and mixed RedRelay WS/HTTP workloads represent different execution profiles and should not be compared 1:1 without context.</p>
+        </div>
+        <div class="filter-tabs" role="tablist" aria-label="Filter benchmark workloads">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-bench-filter="all">All</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-bench-filter="direct">Direct Redis</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-bench-filter="ws">RedRelay WS</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-bench-filter="http">RedRelay HTTP</button>
+        </div>
+      </div>
+
+      <div class="charts-grid">
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h3 class="panel-title">Throughput (Ops/s)</h3>
+            <button type="button" class="tip-btn" data-tip="Measured operations completed per second across the configured concurrency level. Higher is better within the same workload profile." aria-label="Explain Throughput">?</button>
+          </div>
+          <div id="throughputChart" class="svg-chart-wrap">
+            <div class="empty-state compact">No benchmark data available.</div>
+          </div>
+        </article>
+
+        <article class="panel chart-panel">
+          <div class="panel-head">
+            <h3 class="panel-title">Latency Percentiles (ms)</h3>
+            <div class="legend-inline" aria-label="Chart legend">
+              <span class="leg-item"><span class="leg-swatch p50"></span>P50</span>
+              <span class="leg-item"><span class="leg-swatch p95"></span>P95</span>
+              <span class="leg-item"><span class="leg-swatch p99"></span>P99</span>
+            </div>
+          </div>
+          <div id="latencyChart" class="svg-chart-wrap">
+            <div class="empty-state compact">No benchmark data available.</div>
+          </div>
+        </article>
+      </div>
+
+      <article class="panel bench-table-panel">
+        <div class="panel-head">
+          <h3 class="panel-title">Measured Benchmark Results</h3>
+          <div class="metric-tips-row">
+            <button type="button" class="tip-chip" data-tip="Median (50th percentile): half of all measured requests finished faster than this value.">P50</button>
+            <button type="button" class="tip-chip" data-tip="95th percentile: 95% of requests completed within this latency; highlights tail pressure.">P95</button>
+            <button type="button" class="tip-chip" data-tip="99th percentile: worst 1% tail latency excluding the single slowest outlier.">P99</button>
+            <button type="button" class="tip-chip" data-tip="Operations per second sustained during the timed phase (after warm-up).">OPS/s</button>
+            <button type="button" class="tip-chip" data-tip="Percentage of attempted operations that returned an error or timed out.">Error rate</button>
+          </div>
+        </div>
+
+        <div class="bench-table-desktop">
+          <table class="data-table bench-table">
+            <thead>
+              <tr>
+                <th><button type="button" class="sort-btn" data-sort="name" aria-label="Sort by workload">Workload <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th><button type="button" class="sort-btn" data-sort="mode" aria-label="Sort by mode">Mode <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th class="num"><button type="button" class="sort-btn num" data-sort="opsPerSec" aria-label="Sort by ops per second">Ops/s <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th class="num"><button type="button" class="sort-btn num" data-sort="p50" aria-label="Sort by P50 latency">P50 <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th class="num"><button type="button" class="sort-btn num" data-sort="p95" aria-label="Sort by P95 latency">P95 <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th class="num"><button type="button" class="sort-btn num" data-sort="p99" aria-label="Sort by P99 latency">P99 <span class="sort-ind" aria-hidden="true"></span></button></th>
+                <th class="num"><button type="button" class="sort-btn num" data-sort="errors" aria-label="Sort by errors">Errors <span class="sort-ind" aria-hidden="true"></span></button></th>
+              </tr>
+            </thead>
+            <tbody id="benchTableBody">
+              <tr><td colspan="7" class="td-empty">No benchmark data loaded.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div id="benchCardsMobile" class="bench-cards-mobile" aria-label="Benchmark cards">
+          <div class="empty-state compact">No benchmark data loaded.</div>
+        </div>
+      </article>
+
+      <details class="accordion panel" id="methodologyAccordion">
+        <summary class="accordion-summary">
+          <span>Benchmark Methodology &amp; Runtime Limits</span>
+          <span class="accordion-meta">Measured parameters &amp; honest caveats</span>
+        </summary>
+        <div id="methodologyBody" class="accordion-body">
+          <div class="empty-state compact">Methodology metadata appears once a benchmark run is loaded.</div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 4. CHAOS & RECOVERY INSIGHTS -->
+    <section id="chaos" class="lab-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Chaos &amp; Recovery Insights</h2>
+          <p class="section-desc">Deterministic fault-injection scenarios and failover guards from the selected run. RPO/RTO values are displayed only when actually measured by the backend.</p>
+        </div>
+        <div id="failoverMeasureStrip" class="measure-strip hidden"></div>
+      </div>
+
+      <div id="chaosGrid" class="chaos-grid">
+        <div class="empty-state">No chaos or failover diagnostics loaded.</div>
+      </div>
+    </section>
+
+    <!-- 5. HISTORY & TRENDS -->
+    <section id="history" class="lab-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Run History</h2>
+          <p class="section-desc">Select any recorded run to inspect its full suite, benchmark, and chaos diagnostics above.</p>
+        </div>
+        <div class="history-filters">
+          <select id="historyStatusFilter" class="lab-select" aria-label="Filter history by status">
+            <option value="ALL">All statuses</option>
+            <option value="PASS">PASS</option>
+            <option value="PARTIAL">PARTIAL</option>
+            <option value="FAIL">FAIL</option>
+            <option value="SKIPPED">SKIPPED</option>
+          </select>
+          <input id="historyDateFilter" class="lab-input" type="search" placeholder="Filter ID, date, OS…" aria-label="Filter history by run ID, date, or environment" />
+        </div>
+      </div>
+
+      <article class="panel">
+        <div class="history-table-wrap">
+          <table class="data-table history-table">
+            <thead>
+              <tr>
+                <th class="col-cmp">Compare</th>
+                <th>Run ID</th>
+                <th>Timestamp</th>
+                <th>Status</th>
+                <th class="num">Pass</th>
+                <th class="num">Fail</th>
+                <th class="num">Skip</th>
+                <th class="num">Duration</th>
+                <th>Environment</th>
+              </tr>
+            </thead>
+            <tbody id="historyTableBody">
+              <tr><td colspan="9" class="td-empty">No historical runs available.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div id="historyComparePanel" class="compare-panel hidden" aria-live="polite"></div>
+        <div id="historyEmptyNote" class="panel-footnote hidden"></div>
+      </article>
+    </section>
+
+    <!-- 6. REPORTS & LIVE DIAGNOSTICS -->
+    <section id="reports" class="lab-section">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Reports &amp; Diagnostics</h2>
+          <p class="section-desc">Export the currently inspected run artifact directly from the loaded snapshot (read-only).</p>
+        </div>
+      </div>
+
+      <div class="reports-grid reports-grid-3">
+        <article class="panel report-card">
+          <h3 class="panel-title">JSON Artifact</h3>
+          <p class="panel-desc">Full sanitized payload including suite cases, benchmarks, chaos scenarios, and environment metadata.</p>
+          <div class="btn-row">
+            <button id="downloadJsonBtn" class="lab-btn" type="button" disabled>Download JSON</button>
+            <button id="copyJsonBtn" class="lab-btn ghost" type="button" disabled>Copy JSON</button>
+          </div>
+          <span id="jsonExportMeta" class="export-meta mono">No run loaded</span>
+        </article>
+
+        <article class="panel report-card">
+          <h3 class="panel-title">Markdown Report</h3>
+          <p class="panel-desc">Human-readable engineering summary suitable for GitHub issues, PR reviews, or release notes.</p>
+          <div class="btn-row">
+            <button id="downloadMdBtn" class="lab-btn" type="button" disabled>Download Markdown</button>
+            <button id="copyMdBtn" class="lab-btn ghost" type="button" disabled>Copy Markdown</button>
+          </div>
+          <span id="mdExportMeta" class="export-meta mono">No run loaded</span>
+        </article>
+
+        <article class="panel report-card">
+          <h3 class="panel-title">HTML Snapshot &amp; Reference</h3>
+          <p class="panel-desc">Self-contained sanitized HTML export (zero scripts) plus quick copy helpers for triage threads.</p>
+          <div class="btn-row">
+            <button id="downloadHtmlBtn" class="lab-btn" type="button" disabled>Download HTML</button>
+            <button id="copyRunIdBtn" class="lab-btn ghost" type="button" disabled>Copy Run ID</button>
+            <button id="copyRefBtn" class="lab-btn ghost" type="button" disabled>Copy Reference</button>
+          </div>
+          <span id="htmlExportMeta" class="export-meta mono">No run loaded</span>
+        </article>
+      </div>
+
+      <details class="accordion panel" id="doctorAccordion">
+        <summary class="accordion-summary">
+          <span>Environment Doctor &amp; Live Event Stream</span>
+          <span id="streamSummaryMeta" class="accordion-meta">Stream idle</span>
+        </summary>
+        <div class="accordion-body">
+          <div class="diag-split">
+            <div>
+              <h4 class="sub-head">Toolchain Doctor</h4>
+              <div id="doctorList" class="doctor-list">
+                <div class="empty-state compact">Waiting for doctor status…</div>
+              </div>
+            </div>
+            <div>
+              <h4 class="sub-head">Event Stream Log</h4>
+              <div id="eventLog" class="log-box" role="log" aria-live="polite">
+                <div class="log-empty">No live events received yet.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 7. PUBLIC DEVELOPER CONTRIBUTION -->
+    <section id="contribute" class="lab-section contrib-section" aria-label="Build Reliability With Us">
+      <div class="contrib-card">
+        <div class="contrib-copy">
+          <h2 class="section-title">Build Reliability With Us</h2>
+          <p class="section-desc">
+            RedRelay is Apache-2.0 open source. Help tighten Redis parity, expand chaos scenarios, reproduce edge failures, or validate SDK clients across languages.
+          </p>
+        </div>
+        <div class="contrib-links">
+          <a class="lab-btn" href="https://github.com/jackxcreation/REDRELAY" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a class="lab-btn ghost" href="https://github.com/jackxcreation/REDRELAY/blob/main/.github/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Contributing Guide</a>
+          <a class="lab-btn ghost" href="https://github.com/jackxcreation/REDRELAY/labels/good%20first%20issue" target="_blank" rel="noopener noreferrer">Good First Issues</a>
+          <a class="lab-btn ghost" href="https://github.com/jackxcreation/REDRELAY/issues/new?template=bug_report.yml" target="_blank" rel="noopener noreferrer">Report a Bug</a>
+          <a class="lab-btn ghost" href="https://github.com/jackxcreation/REDRELAY/issues/new?template=feature_request.yml" target="_blank" rel="noopener noreferrer">Propose a Test Scenario</a>
+        </div>
+      </div>
     </section>
   </main>
+
+  <footer class="lab-footer">
+    <div class="lab-container footer-inner">
+      <span>RedRelay Reliability Lab · Read-only public engineering view</span>
+      <span class="mono" id="footerSyncState">All values rendered strictly from backend run artifacts</span>
+    </div>
+  </footer>
+
+  <div id="labTooltip" class="lab-tooltip hidden" role="tooltip"></div>
+  <div id="toast" class="lab-toast hidden" role="status" aria-live="polite"></div>
 
   <script src="/redrelay-lab.js" defer></script>
 </body>
