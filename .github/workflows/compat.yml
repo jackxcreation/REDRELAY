@@ -28,6 +28,12 @@ on:
       - "central-hub/**"
       - ".github/workflows/compat.yml"
   workflow_dispatch:
+    inputs:
+      use_live_hub:
+        description: "Run differential checks against secrets.COMPAT_REDRELAY_URI instead of self-contained --redis-only"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -81,20 +87,24 @@ jobs:
             npm --prefix redrelay-sdk install --no-audit --no-fund
           fi
 
-      # Full differential needs a live hub + node + token. Provide the
-      # COMPAT_REDRELAY_URI repository secret to enable it; without it the
-      # job still records the real-Redis baseline and builds the matrix,
-      # and says so loudly instead of pretending to pass.
+      # Full differential needs a live hub + node + token. On push/pull_request
+      # (and by default on workflow_dispatch) run self-contained --redis-only
+      # against the CI Redis container so CI never flakes on a phone/Render deploy.
       - name: Differential run vs Redis ${{ matrix.redis }}
         env:
           REDIS_URL: redis://127.0.0.1:6379
-          REDRELAY_URI: ${{ secrets.COMPAT_REDRELAY_URI }}
+          USE_LIVE_HUB: ${{ github.event_name == 'workflow_dispatch' && inputs.use_live_hub == true }}
+          REDRELAY_URI: ${{ github.event_name == 'workflow_dispatch' && inputs.use_live_hub == true && secrets.COMPAT_REDRELAY_URI || '' }}
         run: |
-          if [ -n "$REDRELAY_URI" ]; then
+          if [ "$USE_LIVE_HUB" = "true" ] && [ -n "$REDRELAY_URI" ]; then
             node compat/runner/run.js --label redis${{ matrix.redis }} \
               --out compat/results/redis${{ matrix.redis }}.json
           else
-            echo "::warning::COMPAT_REDRELAY_URI secret not set — recording Redis ${{ matrix.redis }} baseline only. Full differential NOT run."
+            if [ "$USE_LIVE_HUB" = "true" ]; then
+              echo "::warning::use_live_hub=true requested, but COMPAT_REDRELAY_URI secret is not set — running Redis ${{ matrix.redis }} baseline only."
+            else
+              echo "::notice::Running self-contained Redis ${{ matrix.redis }} baseline (--redis-only). Dispatch with use_live_hub=true for live-hub differential."
+            fi
             node compat/runner/run.js --redis-only --label redis${{ matrix.redis }} \
               --out compat/results/redis${{ matrix.redis }}.json
           fi
@@ -103,14 +113,15 @@ jobs:
         if: ${{ matrix.redis == '7' }}
         env:
           REDIS_URL: redis://127.0.0.1:6379
-          REDRELAY_URI: ${{ secrets.COMPAT_REDRELAY_URI }}
+          USE_LIVE_HUB: ${{ github.event_name == 'workflow_dispatch' && inputs.use_live_hub == true }}
+          REDRELAY_URI: ${{ github.event_name == 'workflow_dispatch' && inputs.use_live_hub == true && secrets.COMPAT_REDRELAY_URI || '' }}
         run: |
-          if [ -n "$REDRELAY_URI" ]; then
+          if [ "$USE_LIVE_HUB" = "true" ] && [ -n "$REDRELAY_URI" ]; then
             node compat/sdk/node.js
             node compat/sdk/edge.js
             python3 compat/sdk/python.py
           else
-            echo "::warning::COMPAT_REDRELAY_URI secret not set — SDK suites skipped."
+            echo "::notice::Live-hub SDK suites skipped (run workflow_dispatch with use_live_hub=true and COMPAT_REDRELAY_URI set)."
           fi
 
       - name: Generate compatibility matrix

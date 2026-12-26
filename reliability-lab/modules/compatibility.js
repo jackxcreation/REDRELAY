@@ -35,7 +35,8 @@ async function runCompatibility(opts = {}, emit = () => {}) {
 
   // 2. Real Redis differential run (ephemeral local redis-server OR REDIS_URL)
   let ephRedis = null;
-  let resp = null;
+  let redisResp = null;
+  let relayResp = null;
   let gwHarness = null;
   let relayClient = null;
   let redisUrl = process.env.REDIS_URL || null;
@@ -57,8 +58,10 @@ async function runCompatibility(opts = {}, emit = () => {}) {
         emit({ module: "compatibility", message: "Started ephemeral local redis-server on " + redisUrl });
       }
 
-      resp = new RespClient(redisUrl, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
-      await resp.connect();
+      redisResp = new RespClient(redisUrl, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+      await redisResp.connect();
+      await redisResp.call(["SELECT", "0"], 5000);
+      if (ephRedis) await redisResp.call(["FLUSHDB"], 5000);
 
       let execRelay;
       if (process.env.REDRELAY_URI) {
@@ -67,6 +70,13 @@ async function runCompatibility(opts = {}, emit = () => {}) {
         execRelay = (args) => relayClient.call(args);
         mode = "live_redrelay_uri";
       } else {
+        // Use an independent RespClient on DB 1 for the relay side so execRedis
+        // (DB 0) and execRelay (DB 1) never mutate each other's keys.
+        relayResp = new RespClient(redisUrl, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+        await relayResp.connect();
+        await relayResp.call(["SELECT", "1"], 5000);
+        if (ephRedis) await relayResp.call(["FLUSHDB"], 5000);
+
         // Mirror both Central Hub range/blocklist gate AND the edge agent allowlist
         // so QUIT/MULTI/WATCH/FLUSHDB never mutate or close the shared RESP socket.
         const allowedCmds = new Set(
@@ -84,7 +94,7 @@ async function runCompatibility(opts = {}, emit = () => {}) {
                   { statusCode: 403 }
                 );
               }
-              return resp.call(args, 5000);
+              return relayResp.call(args, 5000);
             }
           }
         });
@@ -100,7 +110,7 @@ async function runCompatibility(opts = {}, emit = () => {}) {
 
       const subset = opts.only || null;
       matrixReport = await runCorpus({
-        execRedis: (args) => resp.call(args, 5000),
+        execRedis: (args) => redisResp.call(args, 5000),
         execRelay,
         label: mode,
         only: subset,
@@ -118,7 +128,8 @@ async function runCompatibility(opts = {}, emit = () => {}) {
         detail: `mode=${mode} pass=${matrixReport.summary.pass} blocked=${matrixReport.summary.blocked} skip=${matrixReport.summary.skip} fail=${matrixReport.summary.fail}`
       });
     } finally {
-      if (resp) resp.close();
+      if (redisResp) redisResp.close();
+      if (relayResp) relayResp.close();
       if (relayClient) relayClient.close();
       if (gwHarness) await gwHarness.stop();
       if (ephRedis) await ephRedis.stopAndClean();

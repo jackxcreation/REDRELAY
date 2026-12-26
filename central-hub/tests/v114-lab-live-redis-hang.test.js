@@ -138,6 +138,8 @@ test("v114 compat engine & compatibility.js: never send blocked commands (BLPOP/
   const dangerous = new Set(["BLPOP", "BRPOP", "MULTI", "WATCH", "QUIT", "FLUSHDB", "FLUSHALL", "SELECT"]);
   const mock = await startMockRespServer((cmd) => {
     const cu = cmd[0].toUpperCase();
+    // SELECT is now explicitly used to isolate DB 0 (execRedis) vs DB 1 (execRelay)
+    if (cu === "SELECT") return "OK";
     if (dangerous.has(cu)) {
       // If engine/compatibility ever sends these, hang forever to prove the bug is dead!
       return undefined;
@@ -158,8 +160,12 @@ test("v114 compat engine & compatibility.js: never send blocked commands (BLPOP/
     });
     const sentCmds = mock.received.map((c) => c[0].toUpperCase());
     for (const d of dangerous) {
+      if (d === "SELECT") continue;
       assert.equal(sentCmds.includes(d), false, `Dangerous blocked command '${d}' must NEVER be sent to Redis`);
     }
+    // Verify the SELECT commands were strictly setup calls: DB 0 and DB 1 (never user vector SELECT 1)
+    const selectArgs = mock.received.filter((c) => c[0].toUpperCase() === "SELECT").map((c) => c[1]);
+    assert.deepEqual(selectArgs.sort(), ["0", "1"]);
     assert.equal(report.status, "PASS");
     assert.equal(report.differential.summary.pass, 1);
     assert.equal(report.differential.summary.blocked, 8);
@@ -170,6 +176,73 @@ test("v114 compat engine & compatibility.js: never send blocked commands (BLPOP/
     if (prevUri === undefined) delete process.env.REDRELAY_URI;
     else process.env.REDRELAY_URI = prevUri;
     await mock.close();
+  }
+});
+
+test("v114 compatibility.js: isolates execRedis (DB 0) and execRelay (DB 1) so INCR/DEL/SET NX match", async () => {
+  const dbs = new Map([["0", new Map()], ["1", new Map()]]);
+  const connDb = new WeakMap();
+  const sockets = new Set();
+  const server = net.createServer((sock) => {
+    sockets.add(sock);
+    connDb.set(sock, "0");
+    sock.on("close", () => sockets.delete(sock));
+    let buf = Buffer.alloc(0);
+    sock.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const parsed = parseCommands(buf);
+      buf = parsed.rest;
+      for (const cmd of parsed.cmds) {
+        const cu = cmd[0].toUpperCase();
+        const curDb = connDb.get(sock) || "0";
+        if (!dbs.has(curDb)) dbs.set(curDb, new Map());
+        const store = dbs.get(curDb);
+        let reply;
+        if (cu === "SELECT") { connDb.set(sock, String(cmd[1])); reply = "OK"; }
+        else if (cu === "SET") {
+          const hasNx = cmd.slice(3).some((a) => String(a).toUpperCase() === "NX");
+          const hasXx = cmd.slice(3).some((a) => String(a).toUpperCase() === "XX");
+          if (cmd.length < 3) reply = new Error("ERR wrong number of arguments for 'set' command");
+          else if (hasNx && store.has(cmd[1])) reply = null;
+          else if (hasXx && !store.has(cmd[1])) reply = null;
+          else { store.set(cmd[1], cmd[2]); reply = "OK"; }
+        } else if (cu === "GET") {
+          reply = store.has(cmd[1]) ? store.get(cmd[1]) : null;
+        } else if (cu === "DEL") {
+          let n = 0;
+          for (const k of cmd.slice(1)) { if (store.delete(k)) n++; }
+          reply = n;
+        } else if (cu === "INCR") {
+          const raw = store.get(cmd[1]);
+          if (raw !== undefined && !/^-?\d+$/.test(raw)) reply = new Error("ERR value is not an integer or out of range");
+          else { const next = Number(raw || "0") + 1; store.set(cmd[1], String(next)); reply = next; }
+        } else {
+          reply = "OK";
+        }
+        sock.write(encodeResp(reply));
+      }
+    });
+  });
+
+  await new Promise((res) => server.listen(0, "127.0.0.1", res));
+  const url = "redis://127.0.0.1:" + server.address().port;
+  const prevRedisUrl = process.env.REDIS_URL;
+  const prevUri = process.env.REDRELAY_URI;
+  process.env.REDIS_URL = url;
+  delete process.env.REDRELAY_URI;
+
+  try {
+    const report = await runCompatibility({ only: ["SET", "DEL", "INCR"] });
+    assert.equal(report.status, "PASS", JSON.stringify(report.differential.results, null, 2));
+    assert.equal(report.differential.summary.pass, 3);
+    assert.equal(report.differential.summary.fail, 0);
+  } finally {
+    if (prevRedisUrl === undefined) delete process.env.REDIS_URL;
+    else process.env.REDIS_URL = prevRedisUrl;
+    if (prevUri === undefined) delete process.env.REDRELAY_URI;
+    else process.env.REDRELAY_URI = prevUri;
+    for (const s of sockets) { try { s.destroy(); } catch {} }
+    await new Promise((res) => server.close(() => res()));
   }
 });
 

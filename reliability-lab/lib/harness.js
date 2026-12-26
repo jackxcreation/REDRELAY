@@ -6,9 +6,14 @@ const net = require("net");
 const http = require("http");
 const path = require("path");
 const { spawn } = require("child_process");
-const { WebSocketServer } = require("ws");
 const { REPO_ROOT, probeBin } = require("./env");
 const { reaper } = require("./safety");
+let WebSocketServer;
+try {
+  ({ WebSocketServer } = require("ws"));
+} catch {
+  ({ WebSocketServer } = require(path.join(REPO_ROOT, "central-hub", "node_modules", "ws")));
+}
 const { RespClient } = require(path.join(REPO_ROOT, "compat", "runner", "lib", "resp"));
 
 function getFreePort() {
