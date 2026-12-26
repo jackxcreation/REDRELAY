@@ -1,5 +1,6 @@
 {
   "dependencies": {
     "dotenv": "^18.0.10"
-  }
+  },
+  "license": "Apache-2.0"
 }

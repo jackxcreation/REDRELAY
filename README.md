@@ -1,21 +1,21 @@
 <div align="center">
 
-# ⚡ REDRELAY (`v8.3` Production Hardened)
+# ⚡ REDRELAY (Hub `v3.0.0`)
 
-### Turn Any Android Phone, PC, Render Cloud Container, or GitHub Actions Runner Into a 24×7 Private Edge Redis Cloud — With Zero Open Ports
+### Turn Any Android Phone, PC, or Render Cloud Container Into a Private Edge Redis Cloud — With Zero Open Ports
 
-**One-Line `.env` `REDRELAY_URI` · Real-Time WSS/HTTP Pub/Sub · Node.js + Python (`redrelay-py`) + Edge/Workers SDKs · Personal BYO MongoDB Storage · Physical Redis 7/8 ACL Split-Brain Fencing · AES-256-GCM (RRB3) + S3/R2 DR · Stealth Zero-Trust Admin Vault**
+**One-Line `.env` `REDRELAY_URI` · Real-Time WSS/HTTP Pub/Sub · 6 SDKs — Node, Edge, Python, Go, Rust, and Java (beta) · Personal BYO MongoDB Storage · Physical Redis 7/8 ACL Split-Brain Fencing · AES-256-GCM (RRB3) + S3/R2 DR · Stealth Zero-Trust Admin Vault**
 
 [![Live Platform](https://img.shields.io/badge/Live%20Console-redrelay.onrender.com-ff4b4b?style=for-the-badge&logo=redis&logoColor=white)](https://redrelay.onrender.com)
 [![redrelay npm](https://img.shields.io/npm/v/redrelay?style=for-the-badge&color=00e599&label=redrelay%20CLI&logo=npm)](https://www.npmjs.com/package/redrelay)
 [![redrelay-sdk npm](https://img.shields.io/npm/v/redrelay-sdk?style=for-the-badge&color=38bdf8&label=redrelay-sdk&logo=npm)](https://www.npmjs.com/package/redrelay-sdk)
-[![Platform](https://img.shields.io/badge/Platform-v8.3%20Hardened-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
+[![Hub](https://img.shields.io/badge/Hub-v3.0.0-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
 [![CI Gate](https://img.shields.io/badge/CI%20Gate-130%2B%20Automated%20Tests-f59e0b?style=for-the-badge)](#-automated-verification--ci-gate-130-tests)
-[![Node & Python](https://img.shields.io/badge/SDKs-Node%20%7C%20Python%20%7C%20Edge-a78bfa?style=for-the-badge)](#-connect-apps-with-one-env-line-redrelay_uri)
-[![Platforms](https://img.shields.io/badge/Targets-Termux%20%7C%20Win%2FMac%2FLinux%20%7C%20Render%20%7C%20GH%20Actions-10b981?style=for-the-badge)](#-smart-cross-platform--multi-cloud-engine)
-[![License](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#-license)
+[![SDKs](https://img.shields.io/badge/SDKs-Node%20%7C%20Edge%20%7C%20Python%20%7C%20Go%20%7C%20Rust%20%7C%20Java%20beta-a78bfa?style=for-the-badge)](#-connect-apps-with-one-env-line-redrelay_uri)
+[![Platforms](https://img.shields.io/badge/Targets-Termux%20%7C%20Win%2FMac%2FLinux%20%7C%20Render-10b981?style=for-the-badge)](#-smart-cross-platform--multi-cloud-engine)
+[![License](https://img.shields.io/badge/License-Apache%202.0-10b981?style=for-the-badge)](#-license)
 
-[**🚀 Live Cloud Console**](https://redrelay.onrender.com/console) · [**⚡ 60s Quickstart**](#-60-second-zero-config-quickstart) · [**📡 Real-Time Pub/Sub**](#-real-time-redis-pubsub-over-wss--http) · [**🔌 Node, Python & Edge SDKs**](#-connect-apps-with-one-env-line-redrelay_uri) · [**🗄️ BYO MongoDB**](#-personal-byo-mongodb-storage--atlas-512-mb-auto-guard) · [**🛡️ Security & Stealth Vault**](#-zero-trust-security-acl-fencing--stealth-admin-vault) · [**🔄 Auto-Failover**](#-high-availability-auto-failover--durable-mongodb-oplog-bridge) · [**💻 CLI Reference**](#-complete-cli-reference) · [**🇮🇳 Origin Story**](#-origin-story-who-built-it-why--roadmap)
+[**🚀 Live Cloud Console**](https://redrelay.onrender.com/console) · [**⚡ 60s Quickstart**](#-60-second-zero-config-quickstart) · [**📡 Real-Time Pub/Sub**](#-real-time-redis-pubsub-over-wss--http) · [**🔌 6 SDKs (Node, Edge, Python, Go, Rust, Java beta)**](#-connect-apps-with-one-env-line-redrelay_uri) · [**🗄️ BYO MongoDB**](#-personal-byo-mongodb-storage--atlas-512-mb-auto-guard) · [**🛡️ Security & Stealth Vault**](#-zero-trust-security-acl-fencing--stealth-admin-vault) · [**🔄 Auto-Failover**](#-high-availability-auto-failover--durable-mongodb-oplog-bridge) · [**💻 CLI Reference**](#-complete-cli-reference) · [**🇮🇳 Origin Story**](#-origin-story-who-built-it-why--roadmap)
 
 </div>
 
@@ -29,7 +29,9 @@ Self-hosting Redis in the real world normally hits four brutal walls:
 3. **Brittle Reverse Tunnels:** Free tunnel URLs (`ngrok`, `cloudflared`, etc.) change on reboot, drop silently when Android kills background processes, lack Redis-aware security, and offer zero failover if your phone battery dies.
 4. **Configuration Sprawl:** Managing separate `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_DB`, TLS certificates, and backup cron jobs across multiple apps is error-prone.
 
-**RedRelay (`v8.3`)** solves all four problems with a **Zero-Port Edge Redis Cloud Platform**. Install `redrelay` on an idle **Android phone (F-Droid Termux)**, a **Windows / macOS / Linux PC or VPS**, a **Render Cloud container**, or a **GitHub Actions Blue-Green standby runner**. Approve the node once on **[redrelay.onrender.com](https://redrelay.onrender.com)**, copy **one `REDRELAY_URI`**, and connect **Node.js, Python, Cloudflare Workers, Vercel Edge, or cURL** over persistent TLS 1.3 WebSockets or HTTP across **32 isolated logical databases (`DB 0–31`)** — complete with **real-time Pub/Sub**, **Personal BYO MongoDB snapshot storage**, **physical Redis 7/8 ACL split-brain fencing**, **AES-256-GCM (RRB3) + S3/R2 disaster recovery**, and **zero-`.env`-change automatic cloud failover**.
+**RedRelay** solves all four problems with a **Zero-Port Edge Redis Cloud Platform**. Install `redrelay` on an idle **Android phone (F-Droid Termux)**, a **Windows / macOS / Linux PC or VPS**, or a **Render Cloud container**. Approve the node once on **[redrelay.onrender.com](https://redrelay.onrender.com)**, copy **one `REDRELAY_URI`**, and connect with the **Node, Edge, Python, Go, Rust, or Java (beta) SDK**, or **cURL**, over persistent TLS 1.3 WebSockets or HTTP across **32 isolated logical databases (`DB 0–31`)** — complete with **real-time Pub/Sub**, **Personal BYO MongoDB snapshot storage**, **physical Redis 7/8 ACL split-brain fencing**, **AES-256-GCM (RRB3) + S3/R2 disaster recovery**, and **zero-`.env`-change automatic cloud failover**.
+
+> ⚠️ **GitHub Actions warning:** Do **not** host a long-running / 24×7 Redis node on GitHub Actions. Using Actions as a persistent server/hosting service can get the GitHub account suspended or banned — this happened in our own testing. Use a phone, PC/VPS, Render, or another proper host for the node; keep GitHub Actions for CI, tests, and short-lived builds only.
 
 ```bash
 npm install -g redrelay@latest
@@ -44,8 +46,10 @@ npm install -g redrelay@latest
 | **Inbound Router Ports Required** | **`0`** — 100% Outbound TLS 1.3 WebSocket (`port 443`), full Jio/Airtel 4G/5G CGNAT & firewall bypass |
 | **Logical Databases per Node** | **`32`** Isolated Redis DBs (`DB 0` – `DB 31`) with per-token DB allowlists & delimiter-safe Key-Prefix Guard |
 | **Real-Time Messaging** | Multi-tenant **Redis Pub/Sub** (`PUBLISH`, `SUBSCRIBE`, `PSUBSCRIBE`, `PUBSUB`) over WSS + HTTP cross-publish, Live-Switch safe |
-| **Official Client SDKs** | **Node.js (`redrelay-sdk`)** (`ioredis` drop-in + WSS Pub/Sub), **Edge/Workers (`RedRelayEdgeClient`)**, **Python (`redrelay-py`)** (zero-dependency) |
-| **Supported Node Targets** | **4 Targets:** Android Termux (F-Droid), Windows/macOS/Linux PC/VPS, Render Cloud (5m Keep-Alive), GitHub Actions (Blue-Green Standby) |
+| **Official Client SDKs** | **6 SDKs:** **Node.js (`redrelay-sdk`)** (`ioredis` drop-in + WSS Pub/Sub), **Edge/Workers (`RedRelayEdgeClient`)**, **Python (`redrelay-py`)** (zero-dependency), **Go**, **Rust**, and **Java (beta)** |
+| **Supported Node Targets** | **3 Targets:** Android Termux (F-Droid), Windows/macOS/Linux PC/VPS, Render Cloud (5m Keep-Alive) |
+| **Compatibility Lab** | Compatibility lab for checking SDK/client behaviour against RedRelay before release |
+| **Dev Environment** | **Docker + Node.js** local dev environment for development and testing |
 | **Snapshot & Bridge Storage** | **Personal BYO MongoDB Atlas** (AES-256-GCM encrypted URI, up to 64 MB snapshots, 0 KB on shared Hub) + **Atlas 512 MB Auto-Guard** |
 | **Typical End-to-End Latency** | **~16.4ms** (`Hub 0.8ms · Net 14.9ms · Agent 0.4ms · Redis 0.3ms`) & **< 5ms** with Hub Hot-Cache Reads |
 | **Backup & Disaster Recovery** | Streaming **`AES-256-GCM` (RRB3)** with `keyId` AAD, post-write **SHA-256** verification, AOF-aware restore & **Offsite S3 / Cloudflare R2 DR** |
@@ -58,20 +62,21 @@ npm install -g redrelay@latest
 
 | Package | Version | Directory / Link | Role & Core Capabilities |
 | :--- | :--- | :--- | :--- |
-| **`redrelay`** | `v3.2.7` | [`./redrelay`](./redrelay) · [npm](https://www.npmjs.com/package/redrelay) | Auto-adaptive CLI & 24×7 supervised edge daemon for Android Termux, Windows/macOS/Linux PCs, Render Cloud & GitHub Actions. Auto-heals Termux OpenSSL/Redis ABI mismatches, enforces `rr_admin`/`rr_runtime` ACLs, holds wake-lock, runs battery-aware thermal guard, streams RRB3 backups, and uploads to S3/R2. |
-| **`redrelay-sdk`** | `v3.1.0` | [`./redrelay-sdk`](./redrelay-sdk) · [npm](https://www.npmjs.com/package/redrelay-sdk) | Zero-config persistent WebSocket, Auto-Pipeline, Real-Time **Pub/Sub** (with auto-resubscribe), `ioredis`-compatible Node.js client (`RedRelayIORedis` + `RedRelayClient`), and zero-dependency **`RedRelayEdgeClient`** for Cloudflare Workers / Vercel Edge / Deno / Bun. |
-| **`redrelay-py`** | `v1.0.2` | [`./redrelay-py`](./redrelay-py) | Zero-dependency Python 3.9+ SDK (`RedRelay`). Automatically reads `REDRELAY_URI` from environment; supports Strings, Hashes, Lists, Sets, ZSets, Pipelines, `MULTI/EXEC`, and HTTP `PUBLISH` to live WSS subscribers. |
-| **`redrelay-central-hub`** | `v8.3` | [`./central-hub`](./central-hub) · [Console](https://redrelay.onrender.com/console) | Multi-tenant cloud control plane, Reverse TLS WSS Relay, Multi-Tenant Pub/Sub Broker, **Liquid Glass Console**, Personal BYO MongoDB Storage, Atlas 512 MB Auto-Guard, Daily IST Founder Digest, OTP Forgot Password, Account Self-Delete, DPDP Legal Pages, and Stealth Zero-Trust Admin Vault. |
+| **`redrelay`** | `v3.2.8` | [`./redrelay`](./redrelay) · [npm](https://www.npmjs.com/package/redrelay) | Auto-adaptive CLI & supervised edge daemon for Android Termux, Windows/macOS/Linux PCs, and Render Cloud. Auto-heals Termux OpenSSL/Redis ABI mismatches, enforces `rr_admin`/`rr_runtime` ACLs, holds wake-lock, runs battery-aware thermal guard, streams RRB3 backups, and uploads to S3/R2. |
+| **`redrelay-sdk`** | `v3.1.1` | [`./redrelay-sdk`](./redrelay-sdk) · [npm](https://www.npmjs.com/package/redrelay-sdk) | Zero-config persistent WebSocket, Auto-Pipeline, Real-Time **Pub/Sub** (with auto-resubscribe), `ioredis`-compatible Node.js client (`RedRelayIORedis` + `RedRelayClient`), and zero-dependency **`RedRelayEdgeClient`** for Cloudflare Workers / Vercel Edge / Deno / Bun. |
+| **`redrelay-py`** | `v1.0.3` | [`./redrelay-py`](./redrelay-py) | Zero-dependency Python 3.9+ SDK (`RedRelay`). Automatically reads `REDRELAY_URI` from environment; supports Strings, Hashes, Lists, Sets, ZSets, Pipelines, `MULTI/EXEC`, and HTTP `PUBLISH` to live WSS subscribers. |
+| **Go / Rust / Java SDKs** | Java: beta | — | Go and Rust SDKs, plus a Java SDK in beta — completing the 6-SDK set (Node, Edge, Python, Go, Rust, Java beta). Check client behaviour in the compatibility lab before relying on a beta SDK in production. |
+| **`redrelay-central-hub`** | `v3.0.0` | [`./central-hub`](./central-hub) · [Console](https://redrelay.onrender.com/console) | Multi-tenant cloud control plane, Reverse TLS WSS Relay, Multi-Tenant Pub/Sub Broker, **Liquid Glass Console**, Personal BYO MongoDB Storage, Atlas 512 MB Auto-Guard, Daily IST Founder Digest, OTP Forgot Password, Account Self-Delete, DPDP Legal Pages, and Stealth Zero-Trust Admin Vault. |
 
 ---
 
-## ✨ What's New in `v8.0` – `v8.3`
+## ✨ What's New
 
-* **📡 Real-Time Redis Pub/Sub over WSS & HTTP (`v8.3`):** Full `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, and `PUBSUB CHANNELS/NUMSUB/NUMPAT` with strict `(ownerId, nodeId)` isolation, `keyPrefix` channel/glob guard, `readonly` publish blocking, HTTP-to-WSS fanout, and **zero-drop subscription migration** during 1-Click Live Switch.
-* **🐍 Zero-Dependency Python SDK (`redrelay-py`) & ⚡ `RedRelayEdgeClient` (`v8.3`):** Native Python 3.9+ client (FastAPI, Django, Telegram/WhatsApp bots, AI agents) and pure-`fetch()` Edge client (Cloudflare Workers, Vercel Edge, Deno, Bun) — plus an in-Console **Starter Recipes** drawer.
-* **🗄️ Personal BYO MongoDB Storage + Atlas 512 MB Auto-Guard (`v8.1`):** Users can link their own free MongoDB Atlas URI in **Settings** (SSRF-validated + AES-256-GCM encrypted) so cloud snapshots and failover bridges use **0 bytes** on the shared Hub Atlas. Includes automated 15-minute Atlas storage pruning (75% standard / 85% aggressive) and a **Daily 9:00 AM IST Morning Founder Digest** via Telegram/Email.
-* **🔐 Self-Service Auth & DPDP Legal Compliance (`v8.2`):** Upgraded `/privacy` and `/terms` pages with in-page Quick Summary modal and mandatory consent checkboxes on `/login` & `/signup`, **6-Digit Email/Telegram OTP Forgot Password**, and **1-Click Permanent Account Self-Delete**.
-* **🕵️ Stealth Zero-Trust Super Admin Command Center (`v8.0`):** Standard `/admin*` paths return stealth `404 Not Found` (with probe logging), admin UI assets live strictly outside `public/`, and founder access requires a secret knock + multi-factor Vault unlock (account password + Master Vault Passphrase + 6-digit Telegram/Email 2FA OTP) with a 10-module control plane and Read-Only Support User Inspector.
+* **📡 Real-Time Redis Pub/Sub over WSS & HTTP:** Full `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, and `PUBSUB CHANNELS/NUMSUB/NUMPAT` with strict `(ownerId, nodeId)` isolation, `keyPrefix` channel/glob guard, `readonly` publish blocking, HTTP-to-WSS fanout, and **zero-drop subscription migration** during 1-Click Live Switch.
+* **🧩 6 SDKs — Node, Edge, Python, Go, Rust, Java (beta):** Node.js (`redrelay-sdk`), pure-`fetch()` Edge client (`RedRelayEdgeClient` for Cloudflare Workers, Vercel Edge, Deno, Bun), zero-dependency Python 3.9+ client (`redrelay-py` for FastAPI, Django, Telegram/WhatsApp bots, AI agents), Go and Rust SDKs, and a Java SDK in beta — plus an in-Console **Starter Recipes** drawer and a **compatibility lab** for checking SDK/client behaviour.
+* **🗄️ Personal BYO MongoDB Storage + Atlas 512 MB Auto-Guard:** Users can link their own free MongoDB Atlas URI in **Settings** (SSRF-validated + AES-256-GCM encrypted) so cloud snapshots and failover bridges use **0 bytes** on the shared Hub Atlas. Includes automated 15-minute Atlas storage pruning (75% standard / 85% aggressive) and a **Daily 9:00 AM IST Morning Founder Digest** via Telegram/Email.
+* **🔐 Self-Service Auth & DPDP Legal Compliance:** Upgraded `/privacy` and `/terms` pages with in-page Quick Summary modal and mandatory consent checkboxes on `/login` & `/signup`, **6-Digit Email/Telegram OTP Forgot Password**, and **1-Click Permanent Account Self-Delete**.
+* **🕵️ Stealth Zero-Trust Super Admin Command Center:** Standard `/admin*` paths return stealth `404 Not Found` (with probe logging), admin UI assets live strictly outside `public/`, and founder access requires a secret knock + multi-factor Vault unlock (account password + Master Vault Passphrase + 6-digit Telegram/Email 2FA OTP) with a 10-module control plane and Read-Only Support User Inspector.
 
 ---
 
@@ -81,8 +86,8 @@ RedRelay flips the traditional client-to-server TCP model. Instead of your backe
 
 ```text
 ┌───────────────────────────────────────────┐    TLS 1.3 HTTPS / WSS     ┌──────────────────────────────────────────────────┐
-│          Your Backend Apps / APIs         │ ─────────────────────────► │        RedRelay Central Hub (v8.3)               │
-│   Node (redrelay-sdk) · Python · Edge     │  Single REDRELAY_URI       │        https://redrelay.onrender.com             │
+│          Your Backend Apps / APIs         │ ─────────────────────────► │        RedRelay Central Hub (v3.0.0)               │
+│   Node · Edge · Python · Go · Rust · Java │  Single REDRELAY_URI       │        https://redrelay.onrender.com             │
 │   Pub/Sub · Auto-Pipeline · HTTP/cURL     │ ◄───────────────────────── │  • jrt_ HMAC Auth · DB (0-31) & Prefix Guard     │
 │   Idempotency · 429 Retry-After           │    4-Stage Latency JSON    │  • Real-Time Multi-Tenant Pub/Sub Broker         │
 └───────────────────────────────────────────┘                            │  • Bounded LRU Hot-Cache (<5ms fast reads)       │
@@ -98,11 +103,11 @@ RedRelay flips the traditional client-to-server TCP model. Instead of your backe
                                                                          ┌─────────────────────────────────────┴────────────┐
                                                                          │           RedRelay Edge Agent Daemon             │
                                                                          ├────────────────────────┬─────────────────────────┤
-                                                                         │ 📱 Android Termux Mode │ 💻 PC / Render / GH     │
+                                                                         │ 📱 Android Termux Mode │ 💻 PC / Render Mode     │
                                                                          │ • F-Droid Verifier     │ • Native / WSL2 / Docker│
                                                                          │ • OpenSSL/Redis Heal   │ • Silent OS Autostart   │
                                                                          │ • Wake-Lock 24x7       │ • Render 5m Keep-Alive  │
-                                                                         │ • Battery Thermal Guard│ • GH Blue-Green Standby │
+                                                                         │ • Battery Thermal Guard│ • Docker + Node Dev Env │
                                                                          └───────────┬────────────┴────────────┬────────────┘
                                                                                      │ Unix Socket IPC         │
                                                                                      ▼                         ▼
@@ -142,10 +147,12 @@ redrelay setup
 redrelay status && redrelay doctor --net
 ```
 
-### ☁️ Option 3: Render Cloud & ⚡ GitHub Actions Blue-Green Standby
+### ☁️ Option 3: Render Cloud
 1. Open the **[RedRelay Central Hub Console](https://redrelay.onrender.com/console)**.
-2. Navigate to **📱 Devices & Telemetry → + Add Cloud / Standby Node**.
-3. Choose **Render Cloud** (for 5-minute keep-alive cloud container) or **GitHub Actions** (for automated Blue-Green failover runners) and follow the 1-click wizard.
+2. Navigate to **📱 Devices & Telemetry → + Add Cloud Node**.
+3. Choose **Render Cloud** (5-minute keep-alive cloud container) and follow the wizard.
+
+> ⚠️ **Do not use GitHub Actions to host a 24×7 Redis node** — GitHub can suspend/ban the account for using Actions as a persistent hosting service (this happened in our own testing). Actions is for CI/tests and short-lived builds only.
 
 ---
 
@@ -200,7 +207,10 @@ export default {
 };
 ```
 
-### 4. Direct HTTP / cURL Gateway
+### 4. Go, Rust & Java (beta)
+RedRelay also ships **Go** and **Rust** SDKs and a **Java SDK in beta**, completing the 6-SDK set (Node, Edge, Python, Go, Rust, Java beta) — all connecting with the same one-line `REDRELAY_URI`. Use the **compatibility lab** to check SDK/client behaviour against your hub/node before relying on a beta SDK in production.
+
+### 5. Direct HTTP / cURL Gateway
 ```bash
 curl -X POST "https://redrelay.onrender.com/db/0" \
   -H "Authorization: Bearer YOUR_JRT_TOKEN" \
@@ -235,7 +245,7 @@ await pub.publish("chat:general", JSON.stringify({ user: "jack", text: "Hello li
 
 ## 🗄️ Personal BYO MongoDB Storage & Atlas 512 MB Auto-Guard
 
-Because RedRelay is free for personal and internal use and users host Redis on their own hardware, Central Hub protects shared storage with two layers:
+Because users host Redis on their own hardware, Central Hub protects shared storage with two layers:
 * **Personal BYO MongoDB (Settings → Personal MongoDB Storage):** Users can paste their own free MongoDB Atlas URI (`mongodb+srv://...`), test the connection, and save it (SSRF-validated + AES-256-GCM encrypted). All cloud snapshots (`NodeSnapshot`, `NodeSnapshotChunk`, `NodeSnapshotManifest`) and failover bridge OpLogs are written directly to the user's own MongoDB (lifting snapshot limits up to **64 MB** while using **0 bytes** on the shared Hub).
 * **Atlas 512 MB Auto-Guard & Daily IST Digest:** Runs every 15 minutes on the primary Hub lease — automatically prunes expired sessions, pairings, resolved errors, and orphaned snapshots at **75%** usage (and aggressive cleanup at **85%**) with Telegram/Email alerts, plus a **Daily 9:00 AM IST Morning Founder Digest**.
 
@@ -243,12 +253,12 @@ Because RedRelay is free for personal and internal use and users host Redis on t
 
 ## 🧠 Smart Cross-Platform & Multi-Cloud Engine
 
-| Capability | 📱 Android Termux (Phone Mode) | 💻 Windows / macOS / Linux (PC Mode) | ☁️ Render Cloud & ⚡ GitHub Actions |
+| Capability | 📱 Android Termux (Phone Mode) | 💻 Windows / macOS / Linux (PC Mode) | ☁️ Render Cloud |
 | :--- | :--- | :--- | :--- |
-| **Environment & Auto-Heal** | Verifies official **F-Droid Termux** (`v0.118.3+`); auto-fixes OpenSSL/Redis `libssl.so` ABI mismatches | Auto-detects Windows, macOS, or Linux OS, CPU, RAM, GPU & network | Zero-touch container/runner provisioning via Console wizard |
+| **Environment & Auto-Heal** | Verifies official **F-Droid Termux** (`v0.118.3+`); auto-fixes OpenSSL/Redis `libssl.so` ABI mismatches | Auto-detects Windows, macOS, or Linux OS, CPU, RAM, GPU & network | Container provisioning via Console wizard |
 | **Local Redis 7/8 Backend** | Installs `redis`, `termux-api` via `pkg`; Unix Domain Socket IPC + `rr_admin` / `rr_runtime` ACLs | Auto-selects **Native** (`redis-server` / `valkey` / `memurai`) → **WSL2** → **Docker** | Local Redis 7/8 hydrated from verified RRB3 snapshot + OpLog replay |
-| **Startup & Keep-Alive** | Writes `~/.termux/boot/01-redrelay.sh`, holds 24×7 wake-lock | **Windows:** Silent VBS · **macOS:** LaunchAgent · **Linux:** `systemd --user` | **Render:** 5m keep-alive · **GitHub:** Automated Blue-Green handover |
-| **Telemetry & Protection** | Battery-aware thermal guard (battery °C priority over 5G SoC), opt-in GPS (OFF by default) | CPU, RAM, disk, GPU, AC/battery, live network throughput | Container RAM/CPU, standby readiness, failover epoch & OpLog lag |
+| **Startup & Keep-Alive** | Writes `~/.termux/boot/01-redrelay.sh`, holds wake-lock | **Windows:** Silent VBS · **macOS:** LaunchAgent · **Linux:** `systemd --user` | **Render:** 5m keep-alive |
+| **Telemetry & Protection** | Battery-aware thermal guard (battery °C priority over 5G SoC), opt-in GPS (OFF by default) | CPU, RAM, disk, GPU, AC/battery, live network throughput | Container RAM/CPU, failover epoch & OpLog lag |
 
 ---
 
@@ -307,6 +317,9 @@ cp .env.example .env   # Fill MONGODB_URI, HUB_ENCRYPTION_KEY, HUB_TOKEN_PEPPER,
 npm start
 ```
 
+### 🐳 Dev Environment & Compatibility Lab
+For local development, use the **Docker + Node.js** dev environment. The **compatibility lab** checks SDK/client behaviour (Node, Edge, Python, Go, Rust, and Java beta) against RedRelay — run it before a release or before relying on a beta SDK in production.
+
 ### ✅ Automated Verification & CI Gate (130+ Tests)
 ```bash
 node --test --test-concurrency=2 central-hub/tests/*.test.js
@@ -324,13 +337,13 @@ npm --prefix redrelay test
 
 ### 🗺️ Evolution Timeline
 * **`v1` – `v2` (Early–Mid 2026):** Termux Reverse-Tunnel Redis prototype → Multi-tenant MongoDB Central Hub, 32 logical DBs, scoped `jrt_` tokens, Visual Data Browser, Web CLI, and `redrelay-sdk`.
-* **`v3.0` – `v3.9.5` (Late 2026):** Cross-platform PC support, physical Redis 7/8 ACL split-brain fencing, Render 5m keep-alive, GitHub Actions Blue-Green standby, Durable MongoDB OpLog Bridge, RRB3 + S3/R2 DR, and Liquid Glass UI.
-* **`v8.0` – `v8.3` (December 2026):** Stealth Zero-Trust Super Admin Vault, Personal BYO MongoDB Storage + Atlas 512 MB Auto-Guard + Daily IST Digest, DPDP Privacy/Terms + OTP Forgot Password + Account Self-Delete, Real-Time Multi-Tenant WSS/HTTP Pub/Sub, `RedRelayEdgeClient`, and zero-dependency Python SDK (`redrelay-py`).
+* **Late 2026:** Cross-platform PC support, physical Redis 7/8 ACL split-brain fencing, Render 5m keep-alive, Durable MongoDB OpLog Bridge, RRB3 + S3/R2 DR, and Liquid Glass UI.
+* **December 2026:** Stealth Zero-Trust Super Admin Vault, Personal BYO MongoDB Storage + Atlas 512 MB Auto-Guard + Daily IST Digest, DPDP Privacy/Terms + OTP Forgot Password + Account Self-Delete, Real-Time Multi-Tenant WSS/HTTP Pub/Sub, `RedRelayEdgeClient`, zero-dependency Python SDK (`redrelay-py`), Go/Rust SDKs and Java SDK (beta), compatibility lab, and Docker + Node.js dev environment.
 
 ---
 
 ## 📄 License
 
-Copyright © 2026 **Chandan Tripathy ([RedRelay / `@jackxcreation`](https://github.com/jackxcreation/REDRELAY))** — All Rights Reserved.  
-*Proprietary Use-Only License · Personal/internal use only; modification & resale prohibited. Crafted in Odisha, India 🇮🇳*
+Copyright © 2026 **Chandan Tripathy ([RedRelay / `@jackxcreation`](https://github.com/jackxcreation/REDRELAY))**.  
+Licensed under the **Apache License, Version 2.0** — you may use, copy, modify, and distribute this software under the terms of that license (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE); preserve the copyright, license, and NOTICE notices). The software is provided **"AS IS"**, without warranties or conditions of any kind. Crafted in Odisha, India.
 

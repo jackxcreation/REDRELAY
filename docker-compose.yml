@@ -1,0 +1,77 @@
+# RedRelay LOCAL DEV ONLY — fake values, localhost only.
+# Never point this at production. No real keys live in this file.
+# Usage: docker compose up --build   then open http://localhost:3000
+services:
+  hub:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: redrelay-local-hub
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      # LOCAL DEV ONLY fake values below. Do not reuse in production.
+      NODE_ENV: development
+      PORT: "3000"
+      MONGODB_URI: mongodb://mongo:27017/redrelay_local_dev
+      PUBLIC_BASE_URL: http://localhost:3000
+      FOUNDER_USERNAME: localdev
+      ADMIN_USERNAMES: localdev
+      METRICS_TOKEN: localdev-metrics-token
+      HUB_ENCRYPTION_KEY: localdev-only-encryption-key-change-me-32chars
+      HUB_TOKEN_PEPPER: localdev-only-token-pepper
+      ADMIN_VAULT_SECRET: localdev-only-vault-secret
+      COOKIE_SECURE: "false"
+      ALLOWED_ORIGINS: http://localhost:3000
+      REDRELAY_AGENT_NPM_VERSION: 3.2.8
+      WEB_CONCURRENCY: "1"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    container_name: redrelay-local-mongo
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - redrelay-local-mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7
+    container_name: redrelay-local-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # Optional Redis 8 for compatibility testing:
+  #   docker compose --profile redis8 up redis8
+  redis8:
+    image: redis:8
+    container_name: redrelay-local-redis8
+    profiles: ["redis8"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  redrelay-local-mongo-data:

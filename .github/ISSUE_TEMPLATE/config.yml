@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private Security Vulnerability Report
+    url: https://github.com/jackxcreation/REDRELAY/security/advisories/new
+    about: Report exploitable security vulnerabilities privately (do not open a public issue).
+  - name: RedRelay Support
+    url: https://redrelay.onrender.com/support
+    about: Setup help, questions, or general support.

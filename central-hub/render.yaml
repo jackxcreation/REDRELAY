@@ -29,7 +29,9 @@ services:
       - key: METRICS_TOKEN
         generateValue: true
       - key: REDRELAY_AGENT_NPM_VERSION
-        value: 3.2.7
+        value: 3.2.8
+      - key: FOUNDER_USERNAME
+        value: jack09
       - key: PUBLIC_BASE_URL
         value: https://redrelay.onrender.com
       - key: ALLOWED_ORIGINS

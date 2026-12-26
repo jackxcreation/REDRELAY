@@ -41,7 +41,7 @@
         '<div class="ap-legal-scroll">' +
           '<h4>Terms &amp; Conditions Summary (Effective Dec 2026)</h4>' +
           '<ul>' +
-            '<li><strong>Proprietary Use-Only License:</strong> Free for personal, educational, and internal use. No reselling, white-labeling, or commercial SaaS redistribution without written permission.</li>' +
+            '<li><strong>Open Source License (Apache-2.0):</strong> Source code is licensed under Apache License 2.0 (preserving copyright and NOTICE attribution). RedRelay branding and trademarks remain reserved.</li>' +
             '<li><strong>User Hardware &amp; Backups:</strong> You host Redis on your own hardware and remain responsible for independent backups of critical data.</li>' +
             '<li><strong>Acceptable Use:</strong> No DDoS, credential stuffing, illegal payloads, or abusing shared Hub limits.</li>' +
             '<li><strong>"As-Is" Service:</strong> Provided without uptime SLA or data-loss liability.</li>' +

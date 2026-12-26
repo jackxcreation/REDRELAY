@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RedRelay Reliability Lab &mdash; Engineering Verification &amp; Benchmarks</title>
+  <meta name="description" content="Independent engineering verification results for RedRelay: Redis compatibility, WebSocket reliability, chaos simulation, failover, integrity, SDK parity, and benchmarks." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/redrelay-lab.css" />
+</head>
+<body>
+  <header class="lab-nav">
+    <a class="lab-brand" href="/">
+      <span class="accent">REDRELAY</span>
+      <span class="sub">RELIABILITY LAB</span>
+    </a>
+    <nav class="lab-nav-links">
+      <span id="transportBadge" class="pill info">CONNECTING...</span>
+      <a class="lab-link" href="/status">Hub Status</a>
+      <a class="lab-link" href="/console">Console</a>
+      <button id="refreshBtn" class="lab-btn" type="button">Refresh</button>
+    </nav>
+  </header>
+
+  <main class="lab-wrap">
+    <section class="lab-header">
+      <div>
+        <h1 class="lab-title">RedRelay Reliability Lab</h1>
+        <p class="lab-subtitle">
+          Isolated verification service running Redis compatibility, connection stability, deterministic chaos injection,
+          failover guards, data integrity, cross-SDK parity (Node, Edge, Python), and P50/P95/P99 benchmarks.
+          Every value below originates from a real test run artifact.
+        </p>
+      </div>
+      <div class="lab-pills">
+        <span id="overallBadge" class="pill">NO RUNS</span>
+        <span id="runIdBadge" class="pill">RUN: --</span>
+      </div>
+    </section>
+
+    <div id="statusBanner" class="lab-banner hidden"></div>
+
+    <section id="adminControls" class="lab-controls hidden">
+      <strong>Founder Run Controls:</strong>
+      <select id="suiteSelect" class="lab-select" aria-label="Select suite">
+        <option value="all">All Suites (A-G)</option>
+        <option value="compatibility">Module A: Redis Compatibility</option>
+        <option value="connection">Module B: Connection Reliability</option>
+        <option value="chaos">Module C: Chaos Simulation</option>
+        <option value="failover">Module D: Failover &amp; Fencing</option>
+        <option value="integrity">Module E: Data Integrity</option>
+        <option value="sdk">Module F: SDK Consistency</option>
+        <option value="benchmarks">Module G: Performance Benchmarks</option>
+      </select>
+      <button id="runBtn" class="lab-btn primary" type="button">Trigger Run</button>
+      <button id="wakeBtn" class="lab-btn cyan" type="button">Wake Lab Service</button>
+      <button id="cancelBtn" class="lab-btn hidden" type="button">Cancel Active Run</button>
+      <select id="runHistorySelect" class="lab-select" aria-label="Select historical run"></select>
+    </section>
+
+    <section class="lab-kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Passed Checks</div>
+        <div id="kpiPass" class="kpi-val">--</div>
+        <div id="kpiTotal" class="kpi-sub">Total: --</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Failed Checks</div>
+        <div id="kpiFail" class="kpi-val">--</div>
+        <div class="kpi-sub">Zero hidden failures</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Skipped / N/A</div>
+        <div id="kpiSkip" class="kpi-val">--</div>
+        <div class="kpi-sub">Never counted as passing</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Run Duration</div>
+        <div id="kpiDuration" class="kpi-val">--</div>
+        <div id="kpiEnv" class="kpi-sub">Runtime: --</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">WS Benchmark P95</div>
+        <div id="kpiP95" class="kpi-val">--</div>
+        <div id="kpiOps" class="kpi-sub">Throughput: --</div>
+      </div>
+    </section>
+
+    <section class="lab-grid-2">
+      <div class="lab-card">
+        <h2>Module Breakdown</h2>
+        <table>
+          <thead><tr><th>Module</th><th>Status</th><th>Pass</th><th>Fail</th><th>Skip</th><th>Duration</th></tr></thead>
+          <tbody id="modulesTableBody"><tr><td colspan="6">Loading...</td></tr></tbody>
+        </table>
+      </div>
+      <div class="lab-card">
+        <h2>Performance Benchmarks (Measured)</h2>
+        <table>
+          <thead><tr><th>Workload</th><th>Ops/s</th><th>P50</th><th>P95</th><th>P99</th><th>Errors</th></tr></thead>
+          <tbody id="benchTableBody"><tr><td colspan="6">No benchmark data yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="lab-grid-2">
+      <div class="lab-card">
+        <h2>Chaos &amp; Recovery Diagnostics</h2>
+        <table>
+          <thead><tr><th>Scenario</th><th>Status</th><th>Detail</th></tr></thead>
+          <tbody id="chaosTableBody"><tr><td colspan="3">No chaos run loaded.</td></tr></tbody>
+        </table>
+      </div>
+      <div class="lab-card">
+        <h2>SDK Parity &amp; Environment Doctor</h2>
+        <table>
+          <thead><tr><th>Check</th><th>Status</th><th>Detail</th></tr></thead>
+          <tbody id="sdkDoctorBody"><tr><td colspan="3">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="lab-card">
+      <h2>Live Lab Stream (WSS Primary / HTTP Fallback)</h2>
+      <div id="eventLog" class="log-box">Waiting for lab status...</div>
+    </section>
+  </main>
+
+  <script src="/redrelay-lab.js" defer></script>
+</body>
+</html>

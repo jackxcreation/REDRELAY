@@ -1,15 +1,15 @@
 <div align="center">
 
-# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.7` · Platform `v8.3`)
+# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.8` · Platform `v8.3`)
 
-### Turn Any Android Phone (Termux), PC/VPS, Render Container, or GitHub Runner Into a 24×7 Private Redis 7/8 Cloud Node — With Zero Open Ports
+### Turn Any Android Phone (Termux), PC/VPS, or Render Container Into a Private Redis 7/8 Cloud Node — With Zero Open Ports
 
 [![npm version](https://img.shields.io/npm/v/redrelay?style=for-the-badge&color=00e599&logo=npm)](https://www.npmjs.com/package/redrelay)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-a78bfa?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/Hub%20Platform-v8.3%20Hardened-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
-[![Targets](https://img.shields.io/badge/Targets-Termux%20%7C%20Win%20%7C%20Mac%20%7C%20Linux%20%7C%20Render%20%7C%20GH-f59e0b?style=for-the-badge)](#smart-cross-platform-auto-detection)
+[![Targets](https://img.shields.io/badge/Targets-Termux%20%7C%20Win%20%7C%20Mac%20%7C%20Linux%20%7C%20Render-f59e0b?style=for-the-badge)](#smart-cross-platform-auto-detection)
 [![Zero Ports](https://img.shields.io/badge/Inbound%20Ports-0%20(Outbound%20TLS%20WSS)-10b981?style=for-the-badge)](https://redrelay.onrender.com)
-[![License](https://img.shields.io/badge/License-Proprietary%20(Use%20Only)-ff3b5c?style=for-the-badge)](#license)
+[![License](https://img.shields.io/badge/License-Apache%202.0-10b981?style=for-the-badge)](#license)
 
 [**🌐 Live Cloud Console**](https://redrelay.onrender.com/console) · [**🔌 Node.js & Edge SDK (`redrelay-sdk`)**](https://www.npmjs.com/package/redrelay-sdk) · [**🐍 Python SDK (`redrelay-py`)**](https://github.com/jackxcreation/REDRELAY/tree/main/redrelay-py) · [**📦 GitHub Monorepo**](https://github.com/jackxcreation/REDRELAY)
 
@@ -35,6 +35,9 @@ npm install -g redrelay@latest
 * **🗄️ Personal BYO MongoDB Snapshot Storage:** Link your own free MongoDB Atlas URI in Console **Settings** so your node's encrypted cloud failover snapshots and changeover bridge OpLogs store directly in your own database (up to **64 MB** per snapshot, **0 bytes** on shared Hub Atlas).
 * **🌐 Multi-Language Client Ecosystem:** Pair your node once and query it from **Node.js** (`RedRelayIORedis` / `RedRelayClient`), **Python 3.9+** (`redrelay-py`, zero dependencies), **Cloudflare Workers / Vercel Edge** (`RedRelayEdgeClient`), or direct HTTP/cURL.
 * **🛡️ Physical Redis 7/8 ACL Split-Brain Fencing & RRB3 Backups:** Hardened `rr_admin` + `rr_runtime` ACL isolation, `-@write` split-brain fencing, streaming constant-RAM `AES-256-GCM` (`RRB3`) backups with SHA-256 verification, and 1-click Offsite S3 / Cloudflare R2 Disaster Recovery.
+* **☁️ Render Cloud Node (No Spare Phone Needed):** Deploy this package as a Render web service and it auto-detects the Render environment, auto-pairs with the Hub using a scoped `REDRELAY_CLOUD_KEY` (no browser pairing), binds `$PORT` with a `/_redrelay/ping` health/keep-alive endpoint, sizes Redis memory to the container, and self-heals Redis with a watchdog — see Option 3 below.
+* **🗂️ 32 Logical Databases (`0`–`31`):** Each node serves logical DB indexes `0`–`31`, so multiple apps/projects can stay isolated on one node (DB index is validated per command/pipeline).
+* **📱 Native Android App (In Testing):** A native Android app (Edge Node + Controller) is in testing; the supported Android path today is Termux (Option 1). The app is not a replacement for the Termux setup yet.
 
 ---
 
@@ -81,7 +84,21 @@ redrelay setup
 redrelay status && redrelay doctor --net
 ```
 
-### ☁️ Option 3: Custom / Self-Hosted Hub
+### ☁️ Option 3: Render Cloud Node (No Spare Phone / PC Needed)
+
+For users without a spare phone or always-on PC, run the node itself on Render:
+
+1. In the Hub Console, go to **+ Link Device → Render Cloud** and generate a scoped **`REDRELAY_CLOUD_KEY`**.
+2. Create a Render **Web Service** (Node) that installs this package, and set `REDRELAY_CLOUD_KEY` in its Environment Variables. Keep the key secret — never commit it to a repo.
+3. Build step runs `redrelay setup` (auto-detects Render and prepares the Redis binary non-interactively); Start Command is:
+   ```bash
+   npx redrelay start
+   ```
+4. On start it binds `$PORT` immediately, exposes `GET /_redrelay/ping` (health/keep-alive; the Hub pings it periodically), auto-pairs with the Hub using the cloud key (no Chrome/manual approval), starts local Redis over a Unix socket with container-sized `maxmemory`, and connects the outbound WSS uplink. A watchdog restarts Redis if it stops responding, and shutdown is graceful on `SIGTERM`/`SIGINT`.
+
+> **Storage honesty:** without a Render persistent disk the container filesystem is ephemeral — local data can be lost on redeploy/restart. Attach a persistent disk (or set `REDRELAY_DATA_DIR` to a persistent path) and/or keep BYO MongoDB snapshots / S3-R2 backups enabled for durability. Free-tier services may also sleep or be limited by Render's own plan rules; the keep-alive ping reduces, but does not remove, platform limits. Optional overrides: `REDRELAY_MAX_MEMORY` (e.g. `256mb`), `REDRELAY_NODE_NAME`, `REDRELAY_HUB_URL` (custom Hub).
+
+### 🏠 Option 4: Custom / Self-Hosted Hub
 ```bash
 redrelay setup --hub https://your-private-hub.onrender.com
 ```
@@ -149,8 +166,8 @@ Once your node is linked, copy your single **`REDRELAY_URI`** from [**redrelay.o
 | Command | Description |
 | :--- | :--- |
 | `redrelay` / `redrelay help` | Print CLI help (also shown for an unknown command) |
-| `redrelay setup [--hub <url>] [--force] [--no-clear]` | Auto-setup for Termux or PC + Chrome pairing (`--force` bypasses the F-Droid check, `--no-clear` keeps terminal scrollback) |
-| `redrelay start [--hub <url>]` | Start the detached 24×7 supervised background daemon (runs guided setup first if the device is not linked yet) |
+| `redrelay setup [--hub <url>] [--force] [--no-clear]` | Auto-setup for Termux or PC + Chrome pairing (`--force` bypasses the F-Droid check, `--no-clear` keeps terminal scrollback); on Render it runs non-interactive build preparation instead |
+| `redrelay start [--hub <url>]` | Start the detached supervised background daemon (runs guided setup first if the device is not linked yet); on Render it runs the foreground cloud node (`$PORT` + `/_redrelay/ping` + `REDRELAY_CLOUD_KEY` auto-pairing) |
 | `redrelay stop` | Stop the daemon cleanly (SIGTERM, then SIGKILL only if it does not exit) |
 | `redrelay restart` | Stop and relaunch the supervised daemon |
 | `redrelay status` | Daemon PID, Hub URL, linked node, durability, privacy toggles, WSS uplink & power mode |
@@ -199,6 +216,10 @@ Only these keys are editable — unknown or non-editable keys are rejected, and 
 | `REDRELAY_SKIP_POSTINSTALL=1` | Skip interactive auto-setup after `npm install -g` (CI/CD) |
 | `REDRELAY_FORCE_POSTINSTALL=1` | Run postinstall auto-setup even on a non-global install |
 | `CI=true` | Skip postinstall auto-setup (same as `REDRELAY_SKIP_POSTINSTALL=1`) |
+| `REDRELAY_CLOUD_KEY` | Scoped cloud-node key (Render Option 3) — auto-pairs the node with the Hub; generate in Hub Console, keep secret, never commit |
+| `REDRELAY_MAX_MEMORY` | Cloud-node Redis `maxmemory` override (e.g. `256mb`, `1gb`); otherwise sized from container RAM |
+| `REDRELAY_NODE_NAME` | Cloud-node display name override (max 48 chars) |
+| `REDRELAY_DATA_DIR` | Cloud-node data directory — point it at a persistent disk path for durability on Render |
 
 > Auto-setup on install runs **only for global installs** (`npm install -g redrelay`) — a local/project dependency install never triggers setup or pairing.
 
@@ -208,7 +229,7 @@ The CLI above is the primary interface, but the package also exports its buildin
 
 ```js
 const {
-  AGENT_VERSION,   // string — agent version, e.g. "3.2.7"
+  AGENT_VERSION,   // string — agent version, e.g. "3.2.8"
   config,          // loadConfig / saveConfig / validateConfigPatch / validateHubUrl /
                    // getDeviceProfile / initDeviceProfileAsync / isTermuxEnv /
                    // isDaemonRunning / acquireDaemonLock / releaseDaemonLock + path constants
@@ -242,11 +263,11 @@ console.log(AGENT_VERSION, hw.battery.percentage, hw.temperature.batteryC);
   adb shell device_config put activity_manager max_phantom_processes 2147483647
   ```
 * **CI/CD Installs:** Set `REDRELAY_SKIP_POSTINSTALL=1` or `CI=true` to skip interactive postinstall setup.
+* **⚠️ GitHub Actions Is NOT a Supported 24×7 Server:** Do not run RedRelay as a long-running Redis server on GitHub Actions/runners. That use can violate GitHub's terms and risks your GitHub account being restricted or banned. Supported always-on paths are an Android phone (Termux), a PC/VPS, or a Render cloud node (Option 3).
 * **Privacy & Terms:** Review our DPDP-aligned [Privacy Policy](https://redrelay.onrender.com/privacy) and [Terms & Conditions](https://redrelay.onrender.com/terms).
 
 ---
 
 ## 📄 License
 
-Copyright © 2026 **Chandan Tripathy (RedRelay / `@jackxcreation`)** — All Rights Reserved. Proprietary Use-Only License. Built in India 🇮🇳.
-
+Copyright © 2026 **Chandan Tripathy (RedRelay / `@jackxcreation`)**. Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). Built in India 🇮🇳.

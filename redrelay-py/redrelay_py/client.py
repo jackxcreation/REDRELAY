@@ -4,6 +4,7 @@ import json, os, ssl, threading
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import quote, urlparse
+from ._version import __version__
 from .uri import DEFAULT_CENTRAL_HUB_URL, parse_redrelay_uri
 
 class RedRelayError(RuntimeError):
@@ -13,7 +14,7 @@ class RedRelayError(RuntimeError):
         self.code = code
 
 class RedRelay:
-    def __init__(self, uri: Optional[str] = None, *, url: Optional[str] = None, token: Optional[str] = None, db: Optional[int] = None, node_id: Optional[str] = None, app: str = "python", consistency: Optional[str] = None, timeout: float = 5.0, allow_insecure: bool = False) -> None:
+    def __init__(self, uri: Optional[str] = None, *, url: Optional[str] = None, token: Optional[str] = None, db: Optional[int] = None, node_id: Optional[str] = None, app: Optional[str] = None, consistency: Optional[str] = None, timeout: float = 5.0, allow_insecure: bool = False) -> None:
         raw_uri = uri or (url if url and url.lower().startswith(("redrelay://", "redrelays://")) else None)
         if not raw_uri and not token: raw_uri = os.environ.get("REDRELAY_URI")
         parsed: Dict[str, Any] = parse_redrelay_uri(raw_uri, allow_insecure=allow_insecure) if raw_uri else {}
@@ -70,7 +71,7 @@ class RedRelay:
 
     def _post(self, path_suffix: str, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
-        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": "redrelay-py/1.0.2", "X-App-Name": self.app, "X-RedRelay-Consistency": self.consistency, "X-Timeout-Ms": str(int(self.timeout * 1000)), "Connection": "keep-alive", "Content-Length": str(len(body))}
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": f"redrelay-py/{__version__}", "X-App-Name": self.app, "X-RedRelay-Consistency": self.consistency, "X-Timeout-Ms": str(int(self.timeout * 1000)), "Connection": "keep-alive", "Content-Length": str(len(body))}
         if extra_headers: headers.update(extra_headers)
         path = urlparse(self._endpoint(path_suffix)).path or "/"
         with self._lock:

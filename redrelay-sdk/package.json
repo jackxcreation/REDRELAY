@@ -1,6 +1,6 @@
 {
   "name": "redrelay-sdk",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "Ultra-low-latency persistent WebSocket, Auto-Pipeline & ioredis-compatible client SDK for RedRelay Cloud Hub",
   "main": "src/index.js",
   "types": "types/index.d.ts",
@@ -28,7 +28,7 @@
     "sdk",
     "edge-database"
   ],
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -40,6 +40,7 @@
     "types/",
     "benchmark.js",
     "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "author": {

@@ -30,13 +30,13 @@ class RedRelayClient {
     } else if (opts && typeof opts === "object") {
       rawOpts = opts;
       if (rawOpts.uri || (typeof rawOpts.url === "string" && /^redrelays?:\/\//i.test(rawOpts.url))) {
-        parsedUri = parseRedRelayUri(rawOpts.uri || rawOpts.url);
+        parsedUri = parseRedRelayUri(rawOpts.uri || rawOpts.url, { allowInsecure: Boolean(rawOpts.allowInsecure) });
       }
     }
 
     // Zero-config fallback: automatically read single REDRELAY_URI from .env if nothing passed!
     if (!parsedUri.token && !rawOpts.token && !rawOpts.ticket && process.env.REDRELAY_URI) {
-      parsedUri = parseRedRelayUri(process.env.REDRELAY_URI);
+      parsedUri = parseRedRelayUri(process.env.REDRELAY_URI, { allowInsecure: Boolean(rawOpts.allowInsecure) });
     }
 
     const o = Object.assign({}, parsedUri, rawOpts);
@@ -54,7 +54,12 @@ class RedRelayClient {
     this.token = o.token ? String(o.token).trim() : null;
     this.nodeId = o.nodeId ? String(o.nodeId).trim() : null;
     this.useTicketAuth = Boolean(o.useTicketAuth);
-    this.db = Number(o.db || 0);
+    const rawDb = (o.db === undefined || o.db === null) ? 0 : o.db;
+    const dbNum = (typeof rawDb === "boolean" || (typeof rawDb === "string" && rawDb.trim() === "")) ? NaN : Number(rawDb);
+    if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > 31) {
+      throw new RangeError("RedRelayClient: db must be an integer between 0 and 31");
+    }
+    this.db = dbNum;
     this.app = String(o.app || "app").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) || "app";
     this.defaultTimeoutMs = Number(o.timeoutMs || 3000);
     // Unified with Hub's 64 per-client in-flight limit!
@@ -337,7 +342,7 @@ class RedRelayClient {
       connect_ms: m.connect_ms, cold_start_ms: m.cold_start_ms, totalRequests: m.totalRequests,
       successCount: m.successCount, errorCount: m.errorCount, timeoutCount: m.timeoutCount,
       disconnectedCount: m.disconnectedCount, backpressureCount: m.backpressureCount,
-      cancelledCount: m.cancelledCount, retriedReads: m.retriedReads, fastCacheHits: m.fastCacheHits,
+      cancelledCount: m.cancelledCount, retriedReads: m.retriedReads, retriedWrites: m.retriedWrites, fastCacheHits: m.fastCacheHits,
       reconnectCount: m.reconnectCount,
       errorRatePct: Number(((m.errorCount / Math.max(1, m.totalRequests)) * 100).toFixed(2)),
       timeoutRatePct: Number(((m.timeoutCount / Math.max(1, m.totalRequests)) * 100).toFixed(2)),
@@ -513,7 +518,9 @@ class RedRelayClient {
     const opts = this._normalizeExecOpts(timeoutOrOpts, this.defaultTimeoutMs);
 
     // Use auto-pipelining when enabled and not requesting Hub fast-cache or explicit idempotencyKey
-    if (this.autoPipeline && opts.consistency !== "fast" && !opts.idempotencyKey && !opts.signal) {
+    const cmdUpper = Array.isArray(cmdArray) && cmdArray.length ? String(cmdArray[0]).toUpperCase() : "";
+    const isPubSubCtrl = cmdUpper === "SUBSCRIBE" || cmdUpper === "UNSUBSCRIBE" || cmdUpper === "PSUBSCRIBE" || cmdUpper === "PUNSUBSCRIBE";
+    if (this.autoPipeline && !isPubSubCtrl && opts.consistency !== "fast" && !opts.idempotencyKey && !opts.signal) {
       return this._enqueueAutoPipeline(cmdArray, opts);
     }
 
@@ -546,7 +553,7 @@ class RedRelayClient {
 
   async ping(opts) { return (await this.cmd(["PING"], opts)).result; }
   async get(key, opts) { return (await this.cmd(["GET", String(key)], opts)).result; }
-  async set(key, val, exSec, opts) { return (await this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts)).result; }
+  async set(key, val, exSec, opts) { if (exSec && typeof exSec === "object") { opts = exSec; exSec = undefined; } return (await this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts)).result; }
   _splitVariadicOpts(args) {
     if (args.length > 1) {
       const last = args[args.length - 1];

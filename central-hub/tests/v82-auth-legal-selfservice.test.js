@@ -35,7 +35,7 @@ test("v8.2 Legal Pages, Login/Signup Consent, Forgot Password & Account Self-Del
   assert.ok(signupHtml.includes('id="suLegalChk"') && signupHtml.includes('href="/terms"') && signupHtml.includes('href="/privacy"'));
   assert.ok(indexHtml.includes("/redrelay-account-self.js"));
   assert.ok(privacyHtml.includes("BYO MongoDB") && privacyHtml.includes("Delete My Account") === false && privacyHtml.includes("Permanent Self-Delete"));
-  assert.ok(termsHtml.includes("Proprietary Use-Only License") && termsHtml.includes("AS IS"));
+  assert.ok(termsHtml.includes("Apache License 2.0") && termsHtml.includes("AS IS"));
 
   assert.equal(/https?:\/\//i.test(legalCss), false, "redrelay-legal.css must have zero external CDNs");
   assert.match(legalCss, /prefers-reduced-motion/);

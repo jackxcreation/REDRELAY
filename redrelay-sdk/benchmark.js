@@ -52,7 +52,7 @@ async function runScenario(label, count, concurrency, fn) {
 }
 
 async function main() {
-  console.log("\n=== REDRELAY v3.0.0 — REAL REMOTE E2E BENCHMARK (" + (FULL_MODE ? "FULL" : "QUICK") + ") ===");
+  console.log("\n=== REDRELAY v3.1.1 — REAL REMOTE E2E BENCHMARK (" + (FULL_MODE ? "FULL" : "QUICK") + ") ===");
   console.log("  Machine: " + os.hostname() + " (" + os.platform() + "/" + os.arch() + ", Node " + process.version + ") | Hub: " + URL + " (DB " + DB + ")");
   console.log("  Region: " + (process.env.RENDER_REGION || "not-set") + " | Phone Net: " + (process.env.PHONE_NETWORK || "not-set") + " | Model: " + (process.env.PHONE_MODEL || "not-set") + "\n");
 

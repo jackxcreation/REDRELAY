@@ -1,0 +1,16 @@
+[package]
+name = "redrelay"
+version = "0.1.0-beta"
+edition = "2021"
+description = "BETA Rust SDK for RedRelay - Redis over the RedRelay Central Hub HTTP protocol"
+readme = "README.md"
+license = "Apache-2.0"
+keywords = ["redis", "redrelay", "cache", "database"]
+categories = ["database", "api-bindings"]
+
+# Direct dependencies only: ureq (HTTP + TLS + JSON) and serde_json.
+# ureq pulls in its own transitive dependencies for HTTP/TLS; there is
+# no async runtime and no other direct dependency.
+[dependencies]
+ureq = { version = "2.10", features = ["json", "tls"] }
+serde_json = "1.0"

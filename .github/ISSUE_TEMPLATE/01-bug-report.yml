@@ -1,0 +1,99 @@
+name: Bug Report
+description: Report a reproducible RedRelay problem.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a problem.
+
+        Search existing issues before submitting.
+        Do not include passwords, tokens, `REDRELAY_URI` secrets, private keys, or production credentials.
+        Do not report exploitable security vulnerabilities publicly. Use the private reporting process described in `.github/CONTRIBUTING.md`.
+
+  - type: checkboxes
+    id: issue-search
+    attributes:
+      label: Existing issue check
+      options:
+        - label: I searched existing issues and could not find this report.
+          required: true
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Affected package
+      options:
+        - redrelay (Edge Agent and CLI)
+        - redrelay-sdk (Node.js and Edge SDK)
+        - redrelay-py (Python SDK)
+        - central-hub (Hub Gateway and Console)
+        - android-app (Android Native App)
+        - Documentation / CI / Repository
+        - Multiple packages
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime / environment
+      options:
+        - Android Termux (F-Droid)
+        - Windows PC
+        - Linux / VPS
+        - macOS
+        - Render Cloud
+        - GitHub Actions
+        - Cloudflare Workers / Vercel Edge
+        - Not applicable / Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: RedRelay version or commit
+      description: Identify the package version or commit where the problem occurs.
+      placeholder: "Example: redrelay@3.2.8, redrelay-sdk@3.1.1, redrelay-py@1.0.3, or commit SHA"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior.
+      placeholder: Explain the problem clearly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Provide minimal, numbered reproduction steps.
+      placeholder: |
+        1. Start the relevant component.
+        2. Run the affected operation.
+        3. Observe the result.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      placeholder: Describe what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and additional context
+      description: Remove secrets, tokens, and credentials before sharing.
+      render: shell
+    validations:
+      required: false

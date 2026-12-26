@@ -1,0 +1,79 @@
+name: Feature Request
+description: Propose an improvement or new capability for RedRelay.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping shape RedRelay.
+
+        Please describe the problem first, then the proposed solution.
+        Large architectural changes should be discussed before implementation.
+
+  - type: checkboxes
+    id: issue-search
+    attributes:
+      label: Existing proposal check
+      options:
+        - label: I searched existing issues and discussions for a similar proposal.
+          required: true
+
+  - type: dropdown
+    id: package
+    attributes:
+      label: Relevant package or area
+      options:
+        - redrelay (Edge Agent and CLI)
+        - redrelay-sdk (Node.js and Edge SDK)
+        - redrelay-py (Python SDK)
+        - central-hub (Hub Gateway and Console)
+        - android-app (Android Native App)
+        - Documentation / Developer Experience
+        - Cross-package / Architecture
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What limitation or developer need would this address?
+      placeholder: Describe the problem this feature would solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Explain how you think RedRelay could address this problem.
+      placeholder: Describe the feature and its expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Mention alternatives or existing workarounds, if any.
+    validations:
+      required: false
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility and impact
+      description: Consider API compatibility, performance, security, and operational impact.
+      placeholder: Describe any known trade-offs.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution interest
+      options:
+        - label: I may be interested in implementing this feature.
+          required: false

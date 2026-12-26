@@ -41,6 +41,7 @@ const { attachUserStorageRoutes } = require("./user-storage");
 const { attachTelegramBotRoutes } = require("./telegram-bot-orchestrator");
 const { ddosShieldMiddleware } = require("./ddos-shield");
 const { detectNodeClientOrigin, loadMobileGlobalPolicyOnStartup, initMobileAppWs, attachMobileAppRoutes } = require("./mobile-app-orchestrator");
+const { attachLabRoutes, initLabBridge, stopLabBridge } = require("./lab-orchestrator");
 const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest, effectiveQuotas, effectiveQuotaLimit, IMPERSONATION_COOKIE_NAME, resolveImpersonation, setImpersonationCookie, isMutationAllowedUnderImpersonation, isSensitiveGetUnderImpersonation, impersonationStatusPayload } = require("./admin-vault-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
@@ -74,6 +75,8 @@ const hubReadiness = {
 const app = express();
 app.set("trust proxy", 1);
 app.use(ddosShieldMiddleware);
+const { attachMetricsRoutes } = require("./metrics");
+attachMetricsRoutes(app, { requireAuth, isSponsorAdminUser, renderPrometheusMetrics });
 const largeJsonBody = express.json({ limit: "6mb" });
 app.use((req, res, next) => (req.path.endsWith("/db-import") || req.path === "/api/support/tickets") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 // Prototype-pollution guard: strip __proto__/constructor/prototype keys from
@@ -2756,6 +2759,7 @@ attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp });
 attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
 attachTelegramBotRoutes(app, { extractClientIp, hitRateLimit, safeError, migrateOrFailoverNode, inspectStandbyCandidates });
 attachMobileAppRoutes(app, { requireAuth, getBaseUrl, safeError });
+attachLabRoutes(app, { requireAuth, resolveSessionUser, isSupportAdmin, safeError });
 
 // Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
 app.post("/api/webhooks/telegram-link", async (req, res) => {
@@ -2948,6 +2952,7 @@ app.get("/redis-alternative", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "
 app.get("/termux-redis-server", (req, res) => res.sendFile(path.join(PUBLIC_DIR, "termux-redis-server.html")));
 app.get("/support", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "support.html")));
 app.get("/status", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "status.html")));
+app.get("/lab", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "lab.html")));
 app.get("/privacy", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "privacy.html")));
 app.get("/terms", (_req, res) => res.sendFile(path.join(PUBLIC_DIR, "terms.html")));
 app.get("/privacy-policy", (_req, res) => res.redirect(301, "/privacy"));
@@ -2978,6 +2983,7 @@ server.maxHeadersCount = 60;
 server.on("connection", (sock) => { try { sock.setNoDelay(true); } catch {} });
 attachWebSockets(server);
 initMobileAppWs({ resolveSessionUser });
+initLabBridge();
 
 async function gracefulShutdown(sig) {
   if (isShuttingDown) return;
@@ -2986,6 +2992,7 @@ async function gracefulShutdown(sig) {
   server.close(() => {});
   stopPlatformGuard();
   stopDbRegistryScheduler();
+  stopLabBridge();
   await gracefulShutdownRelay();
   await primaryHubLease.release().catch(() => {});
   await mongoose.disconnect().catch(() => {});
@@ -3073,6 +3080,7 @@ async function start() {
     setRelayBootReady(false);
     stopFailoverEngine();
     stopDbRegistryScheduler();
+  stopLabBridge();
     stopGithubOrchestrator();
     stopCloudPingLoop();
       stopPlatformGuard();

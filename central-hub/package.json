@@ -18,7 +18,7 @@
     "mongoose": "^9.13.4",
     "ws": "^8.18.0"
   },
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "author": {
     "name": "Chandan Tripathy",
     "url": "https://github.com/jackxcreation"

@@ -1,0 +1,14 @@
+# Keep secrets and heavy folders out of the local dev image.
+**/node_modules
+/env.js
+/reliability-lab/env.js
+.env
+.env.*
+!dev/env.local-dev.example
+txt
+project_full.txt
+android-app
+compat/results
+*.apk
+*.log
+.git

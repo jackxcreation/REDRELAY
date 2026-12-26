@@ -1,0 +1,186 @@
+name: RedRelay Compatibility Lab (Redis 7 + 8)
+
+# CI testing only: minutes-long differential tests against real Redis.
+# This workflow never hosts a server.
+
+on:
+  push:
+    branches: ["main", "release/**"]
+    paths:
+      - "compat/**"
+      - "redrelay/**"
+      - "redrelay-sdk/**"
+      - "redrelay-py/**"
+      - "redrelay-go/**"
+      - "redrelay-rust/**"
+      - "redrelay-java/**"
+      - "central-hub/**"
+      - ".github/workflows/compat.yml"
+  pull_request:
+    paths:
+      - "compat/**"
+      - "redrelay/**"
+      - "redrelay-sdk/**"
+      - "redrelay-py/**"
+      - "redrelay-go/**"
+      - "redrelay-rust/**"
+      - "redrelay-java/**"
+      - "central-hub/**"
+      - ".github/workflows/compat.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: Compatibility vs Redis ${{ matrix.redis }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        redis: ["7", "8"]
+    services:
+      redis:
+        image: redis:${{ matrix.redis }}-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' | grep 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Validate corpus (no servers needed)
+        run: node compat/runner/run.js --validate
+
+      - name: Install SDK dependencies
+        run: |
+          if [ -f redrelay-sdk/package-lock.json ]; then
+            npm --prefix redrelay-sdk ci
+          else
+            npm --prefix redrelay-sdk install --no-audit --no-fund
+          fi
+
+      # Full differential needs a live hub + node + token. Provide the
+      # COMPAT_REDRELAY_URI repository secret to enable it; without it the
+      # job still records the real-Redis baseline and builds the matrix,
+      # and says so loudly instead of pretending to pass.
+      - name: Differential run vs Redis ${{ matrix.redis }}
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+          REDRELAY_URI: ${{ secrets.COMPAT_REDRELAY_URI }}
+        run: |
+          if [ -n "$REDRELAY_URI" ]; then
+            node compat/runner/run.js --label redis${{ matrix.redis }} \
+              --out compat/results/redis${{ matrix.redis }}.json
+          else
+            echo "::warning::COMPAT_REDRELAY_URI secret not set — recording Redis ${{ matrix.redis }} baseline only. Full differential NOT run."
+            node compat/runner/run.js --redis-only --label redis${{ matrix.redis }} \
+              --out compat/results/redis${{ matrix.redis }}.json
+          fi
+
+      - name: SDK suites (Node + Edge + Python)
+        if: ${{ matrix.redis == '7' }}
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+          REDRELAY_URI: ${{ secrets.COMPAT_REDRELAY_URI }}
+        run: |
+          if [ -n "$REDRELAY_URI" ]; then
+            node compat/sdk/node.js
+            node compat/sdk/edge.js
+            python3 compat/sdk/python.py
+          else
+            echo "::warning::COMPAT_REDRELAY_URI secret not set — SDK suites skipped."
+          fi
+
+      - name: Generate compatibility matrix
+        if: always()
+        run: node compat/report/generate.js
+
+      - name: Upload compatibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-report-redis${{ matrix.redis }}
+          path: |
+            compat/results/
+            compat/report/COMPATIBILITY.md
+            compat/report/compatibility.html
+          if-no-files-found: warn
+
+  sdk-go:
+    name: Go SDK (vet + test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.21"
+          cache: false
+
+      - name: Vet and test Go SDK
+        working-directory: redrelay-go
+        run: |
+          go vet ./...
+          go test ./...
+
+  sdk-rust:
+    name: Rust SDK (cargo test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust SDK
+        working-directory: redrelay-rust
+        run: cargo test
+
+  sdk-java:
+    name: Java SDK (compile + test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Zero-dependency SDK: tests are plain main-based assertions
+      # (no JUnit), so compile with Maven and run the test main.
+      - name: Compile and test Java SDK
+        working-directory: redrelay-java
+        run: |
+          mvn -q test-compile
+          java -cp target/classes:target/test-classes com.redrelay.UriTest

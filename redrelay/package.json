@@ -1,7 +1,7 @@
 {
   "name": "redrelay",
-  "version": "3.2.7",
-  "description": "Hardened 24x7 self-hosted Android Termux Redis edge node via reverse WebSocket uplink.",
+  "version": "3.2.8",
+  "description": "Autonomous 24x7 self-hosted Edge Redis daemon & CLI for Android Termux, PC/VPS, Render & GitHub Runners via outbound TLS WebSocket.",
   "main": "src/index.js",
   "bin": {
     "redrelay": "bin/redrelay.js"
@@ -20,7 +20,7 @@
     "self-hosted",
     "redrelay"
   ],
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "engines": {
     "node": ">=20.0.0"
   },
@@ -33,6 +33,7 @@
     "scripts/",
     "src/",
     "LICENSE",
+    "NOTICE",
     "README.md"
   ],
   "author": {

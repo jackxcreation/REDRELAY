@@ -1,0 +1,22 @@
+# RedRelay Central Hub — LOCAL DEV ONLY image.
+# Build context is the repo root; only central-hub/ is copied in.
+FROM node:20-alpine
+
+WORKDIR /app
+ENV NODE_ENV=development
+
+# Install dependencies first (better layer caching).
+COPY central-hub/package.json central-hub/package-lock.json ./
+RUN npm ci --omit=dev || npm install --omit=dev
+
+# Copy hub source (node_modules / env files excluded via .dockerignore).
+COPY central-hub/ ./
+
+# Run as non-root.
+USER node
+
+EXPOSE 3000
+HEALTHCHECK --interval=15s --timeout=5s --retries=5 \
+  CMD wget -qO- http://127.0.0.1:3000/health || exit 1
+
+CMD ["node", "src/server.js"]

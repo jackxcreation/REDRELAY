@@ -8,7 +8,7 @@
 - GitHub Repository: https://github.com/jackxcreation/REDRELAY
 - Edge Agent CLI (npm): https://www.npmjs.com/package/redrelay
 - Node.js Drop-in SDK (npm): https://www.npmjs.com/package/redrelay-sdk
-- License: Proprietary Use-Only (Free for personal and internal operational use)
+- License: Apache-2.0 (see LICENSE and NOTICE)
 
 ## Core Capabilities
 - Zero Port Forwarding: Outbound TLS WebSocket (WSS) reverse tunnel works behind 4G/5G CGNAT (Jio, Airtel, Wi-Fi, NAT).

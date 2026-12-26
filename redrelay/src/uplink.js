@@ -88,7 +88,7 @@ class HubUplink {
     return {
       connected: this.connected,
       nodeId: this.cfg.nodeId,
-      platform: this.cfg.platformType || "termux",
+      platform: this.cfg.runtimeType || this.cfg.platformType || "termux",
       activeRequests: this.activeRequests.size,
       lastHubMsgAt: this.lastHubMsgAt,
       lastError: this.lastError

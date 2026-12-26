@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use or reference RedRelay, please cite it as below."
+title: "RedRelay"
+type: software
+version: "3.2.8"
+date-released: 2026-12-26
+authors:
+  - family-names: "Tripathy"
+    given-names: "Chandan"
+    alias: "jackxcreation"
+repository-code: "https://github.com/jackxcreation/REDRELAY"
+url: "https://redrelay.onrender.com"
+license: Apache-2.0
+license-url: "https://github.com/jackxcreation/REDRELAY/blob/main/LICENSE"
+abstract: "Zero-port Edge Redis Cloud Platform for Android Termux, Desktop PC, Render Cloud, and GitHub Actions."
+keywords:
+  - redis
+  - termux
+  - edge-database
+  - websocket
+  - redrelay

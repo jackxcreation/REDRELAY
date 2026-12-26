@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: redrelay-reliability-lab
+    runtime: docker
+    dockerfilePath: ./reliability-lab/Dockerfile
+    dockerContext: .
+    region: singapore
+    plan: free
+    numInstances: 1
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4050"
+      - key: LAB_API_SECRET
+        generateValue: true
+      - key: LAB_MAX_REDIS_MB
+        value: "64"
+      - key: LAB_ALLOWED_HUB_ORIGINS
+        value: https://redrelay.onrender.com

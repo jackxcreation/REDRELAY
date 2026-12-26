@@ -300,8 +300,8 @@ async function runCli(argv) {
     case "backup": return handleBackupCli(rest);
     case "bench": {
       const ops = rest[0] === undefined ? 150 : (/^\d+$/.test(rest[0]) ? Number(rest[0]) : NaN);
-      if (!Number.isInteger(ops) || ops < 1 || ops > 10000) {
-        console.log(C.r + "Usage: redrelay bench [ops 1-10000]" + C.n);
+      if (!Number.isInteger(ops) || ops < 20 || ops > 500) {
+        console.log(C.r + "Usage: redrelay bench [ops 20-500]" + C.n);
         process.exitCode = 1;
         return;
       }

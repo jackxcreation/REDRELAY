@@ -2,7 +2,7 @@ import json, unittest
 from unittest.mock import patch
 import redrelay_py.client as client_mod
 from redrelay_py import RedRelayError
-from redrelay_py import RedRelay, parse_redrelay_uri, mask_redrelay_uri
+from redrelay_py import RedRelay, parse_redrelay_uri, mask_redrelay_uri, __version__
 
 class TestRedRelayPy(unittest.TestCase):
     def test_uri_parse_and_mask(self):
@@ -33,6 +33,10 @@ class TestRedRelayPy(unittest.TestCase):
                 RedRelay(token="jrt_tok1234567890", db=bad)
         self.assertEqual(RedRelay(token="jrt_tok1234567890", db=0).db, 0)
         self.assertEqual(RedRelay(token="jrt_tok1234567890", db=31).db, 31)
+
+    def test_uri_app_param_preserved(self):
+        c = RedRelay("redrelay://jrt_tok1234567890@redrelay.onrender.com/2?node=nd_test99&app=mybot")
+        self.assertEqual(c.app, "mybot")
 
     def test_client_endpoint_build(self):
         c = RedRelay("redrelay://jrt_tok1234567890@redrelay.onrender.com/2?node=nd_test99")
@@ -96,7 +100,7 @@ class TestPersistentConnection(unittest.TestCase):
         method, path, body, headers = conn.requests[0]
         self.assertEqual((method, path), ("POST", "/v1/nd_test99/db/2"))
         self.assertEqual(json.loads(body), ["PING"])
-        self.assertEqual(headers["User-Agent"], "redrelay-py/1.0.2")
+        self.assertEqual(headers["User-Agent"], f"redrelay-py/{__version__}")
         self.assertEqual(headers["Connection"], "keep-alive")
         self.assertFalse(conn.closed)
 

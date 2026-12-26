@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 .env
 *.env
 *.log
@@ -8,13 +8,15 @@ apply-*.js
 .redrelay-patch-backups*
 .tg-patch-backups*
 .DS_Store
-env.js
+/env.js
+/reliability-lab/env.js
 *.bak
 redrelay-*.txt
 all-code.txt
 gh-fix.txt
 project_full.txt
 project_full*.txt
+lab_context.txt
 .v9*-backup-*
 android-app-backup-20261223-secperf
 android-app-backup-*
@@ -56,3 +58,32 @@ hub_core_*.txt
 # Build & Dependencies
 android-app/build/
 android-app/app/build/
+android-app/keystore.properties
+
+# Dependencies & caches
+*.py[cod]
+.pytest_cache/
+
+# Build & distribution outputs
+dist/
+build/
+coverage/
+*.egg-info/
+
+# Secrets & local environment
+
+# Binaries, logs & local source dumps
+REDRELAY-FULL-SOURCE-*.txt
+apply-release-patch.js
+Thumbs.db
+
+
+export-project.ps1
+
+# Reliability Lab local run artifacts
+reliability-results/
+
+# Local code dumps & rename staging (never commit)
+txt/
+*.js.txt
+

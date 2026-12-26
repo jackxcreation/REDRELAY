@@ -1,0 +1,22 @@
+{
+  "name": "redrelay-reliability-lab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated Reliability, Compatibility, Chaos, Failover, Integrity, SDK Parity & Benchmark Lab for RedRelay",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "redrelay-lab": "./bin/redrelay-lab.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "doctor": "node bin/redrelay-lab.js doctor",
+    "run:all": "node bin/redrelay-lab.js run --suite all",
+    "test": "node bin/redrelay-lab.js run --suite connection,chaos,failover,integrity,sdk"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

@@ -127,5 +127,8 @@
     injectSelfDeleteAndLegalLinks();
     setTimeout(injectSelfDeleteAndLegalLinks, 1200);
   }
-  document.addEventListener("click", () => setTimeout(injectSelfDeleteAndLegalLinks, 250));
+  document.addEventListener("click", () => {
+    if (document.getElementById("rrSetDeleteAccWrap") && document.getElementById("rrSideLegalLinks") && (!document.getElementById("rrPfPanicAllBtn") || document.getElementById("rrPfDelAccBtn"))) return;
+    setTimeout(injectSelfDeleteAndLegalLinks, 250);
+  });
 })();

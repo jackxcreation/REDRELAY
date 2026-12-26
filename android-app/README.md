@@ -11,3 +11,7 @@ Standalone Pure Kotlin Android application combining:
 If you want to run the native C Redis binary instead of the built-in Pure Kotlin RESP2 engine, place the Android ARM64 ELF binary as:
 `app/src/main/jniLibs/arm64-v8a/libredis-server.so`
 (along with any shared `.so` libraries like `libssl.so` / `libcrypto.so` if dynamically linked). `RedisManager` automatically detects and executes it from `nativeLibraryDir`.
+
+## License
+
+Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). You may use, copy, modify, and distribute this app under the terms of the Apache License, Version 2.0, provided you keep the required copyright, license, and NOTICE attributions.

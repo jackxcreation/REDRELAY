@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "description": "Shared behavioral consistency spec executed against Node WS SDK, Edge HTTP SDK, and Python SDK.",
+  "cases": [
+    { "id": "ping", "cmd": ["PING"], "expected": "PONG" },
+    { "id": "set_string", "cmd": ["SET", "sdk:key:1", "hello-redrelay"], "expected": "OK" },
+    { "id": "get_string", "cmd": ["GET", "sdk:key:1"], "expected": "hello-redrelay" },
+    { "id": "get_missing", "cmd": ["GET", "sdk:key:missing"], "expected": null },
+    { "id": "incr_counter", "cmd": ["INCR", "sdk:counter"], "expected": 1 },
+    { "id": "incr_counter_2", "cmd": ["INCR", "sdk:counter"], "expected": 2 },
+    { "id": "hset_fields", "cmd": ["HSET", "sdk:hash", "a", "1", "b", "two"], "expected": 2 },
+    { "id": "hgetall_normalized", "cmd": ["HGETALL", "sdk:hash"], "expectedObject": { "a": "1", "b": "two" } },
+    { "id": "blocked_eval", "cmd": ["EVAL", "return 1", "0"], "expectError": true }
+  ]
+}

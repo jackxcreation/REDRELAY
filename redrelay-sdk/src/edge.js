@@ -99,7 +99,7 @@ class RedRelayEdgeClient {
   multi(commands, opts) { return this.pipeline(commands, Object.assign({}, opts, { atomic: true })); }
   ping(opts) { return this.cmd(["PING"], opts); }
   get(key, opts) { return this.cmd(["GET", String(key)], opts); }
-  set(key, val, exSec, opts) { return this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts); }
+  set(key, val, exSec, opts) { if (exSec && typeof exSec === "object") { opts = exSec; exSec = undefined; } return this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts); }
   _splitVariadicOpts(args) {
     if (args.length > 1) {
       const last = args[args.length - 1];
