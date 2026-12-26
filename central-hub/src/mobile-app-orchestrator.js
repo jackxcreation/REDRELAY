@@ -558,7 +558,7 @@ function attachMobileAppRoutes(app, deps) {
     });
   });
 
-  // Direct APK Download endpoint (serves local APK or redirects to configured GitHub Release URL)
+  // Direct APK Download endpoint (serves local APK or redirects to sanitized GitHub Release APK URL)
   app.get("/download/android", (req, res) => {
     const gp = getMobileGlobalPolicy();
     cachedMobileGlobalPolicy.apkDownloadsCount = Number(gp.apkDownloadsCount || 0) + 1;
@@ -574,7 +574,17 @@ function attachMobileAppRoutes(app, deps) {
       res.setHeader("Content-Type", "application/vnd.android.package-archive");
       return res.sendFile(localApk);
     }
-    const target = /^https:///i.test(gp.apkUrl || "") ? gp.apkUrl : "https://github.com/jackxcreation/REDRELAY/releases/latest";
+    const fallbackApk = "https://github.com/jackxcreation/REDRELAY/releases/download/v3.2.7/RedRelay-v3.2.7.apk";
+    let rawUrl = String(gp.apkUrl || "").trim();
+    try { rawUrl = decodeURIComponent(rawUrl); } catch {}
+    rawUrl = rawUrl.replace(/^[\^%]+/, "");
+    let target = fallbackApk;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+        target = parsed.toString();
+      }
+    } catch {}
     return res.redirect(302, target);
   });
 
