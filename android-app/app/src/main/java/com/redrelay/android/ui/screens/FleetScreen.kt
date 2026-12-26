@@ -1,6 +1,7 @@
 package com.redrelay.android.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.snap
@@ -51,8 +52,11 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,7 +96,9 @@ import com.redrelay.android.ui.design.RRNodeActionSheet
 import com.redrelay.android.ui.design.RRNodeHealthIndicator
 import com.redrelay.android.ui.design.RRNodeListItem
 import com.redrelay.android.ui.design.RRSearchField
+import com.redrelay.android.ui.design.RRSegmentedControl
 import com.redrelay.android.ui.design.RRSubNavigation
+import com.redrelay.android.ui.design.RrLivePulsePill
 import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTextInput
 import com.redrelay.android.ui.design.RRTopAppBar
@@ -103,8 +109,11 @@ import com.redrelay.android.ui.design.RrResultReveal
 import com.redrelay.android.ui.design.StaggeredEntrance
 import com.redrelay.android.ui.design.RrColors
 import com.redrelay.android.ui.design.RrMenuAction
+import com.redrelay.android.ui.design.RrShapes
 import com.redrelay.android.ui.design.StatusPill
+import com.redrelay.android.ui.design.rrLiquidGlass
 import com.redrelay.android.ui.design.rememberReducedMotion
+import com.redrelay.android.ui.state.LiveUiCache
 import com.redrelay.android.ui.state.RedRelayUiState
 import com.redrelay.android.ui.state.RedRelayViewModel
 import com.redrelay.android.ui.state.RemoteNodeSummary
@@ -113,6 +122,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private enum class FleetSection(val id: String, val label: String) {
+    NODES("nodes", "Nodes"),
+    RENDER("render", "Render"),
+    GITHUB("github", "GitHub")
+}
 
 @Composable
 fun FleetScreen(
@@ -124,9 +139,10 @@ fun FleetScreen(
     onOpenBackupsForNode: (String) -> Unit,
     onOpenRender: () -> Unit = {},
     onOpenGithub: () -> Unit = {},
-    onOpenLogin: () -> Unit
+    onOpenLogin: () -> Unit,
+    initialSection: String? = null,
+    onConsumeInitialSection: () -> Unit = {}
 ) {
-    // Staggered reveal on first load only (search, filters, then node rows).
     var firstLoadRevealed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (!firstLoadRevealed) {
@@ -136,7 +152,22 @@ fun FleetScreen(
     }
     val revealFirstLoad = !firstLoadRevealed
 
+    var sectionName by rememberSaveable { mutableStateOf(FleetSection.NODES.name) }
+    val activeSection = FleetSection.entries.firstOrNull { it.name == sectionName } ?: FleetSection.NODES
+
+    LaunchedEffect(initialSection) {
+        when (initialSection?.lowercase()) {
+            "render" -> { sectionName = FleetSection.RENDER.name; onConsumeInitialSection() }
+            "github" -> { sectionName = FleetSection.GITHUB.name; onConsumeInitialSection() }
+            "nodes" -> { sectionName = FleetSection.NODES.name; onConsumeInitialSection() }
+        }
+    }
+
     val inspectedNode = inspectedNodeId?.let { id -> uiState.nodes.firstOrNull { it.nodeId == id } }
+    BackHandler(enabled = inspectedNode == null && activeSection != FleetSection.NODES) {
+        sectionName = FleetSection.NODES.name
+    }
+
     val reducedMotion = rememberReducedMotion()
     AnimatedContent(
         targetState = inspectedNode,
@@ -164,15 +195,63 @@ fun FleetScreen(
                 onBack = { onInspectNode(null) }
             )
         } else {
-            FleetListContent(
-                uiState = uiState,
-                vm = vm,
-                revealFirstLoad = revealFirstLoad,
-                onInspectNode = onInspectNode,
-                onOpenRender = onOpenRender,
-                onOpenGithub = onOpenGithub,
-                onOpenLogin = onOpenLogin
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (uiState.authenticated) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        RRSegmentedControl(
+                            options = FleetSection.entries.map { it to it.label },
+                            selected = activeSection,
+                            onSelect = { sectionName = it.name }
+                        )
+                    }
+                }
+                AnimatedContent(
+                    targetState = activeSection,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    transitionSpec = {
+                        if (reducedMotion) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        } else {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            (slideInHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { if (forward) it / 8 else -it / 8 } + fadeIn(RrMotionTokens.snappySpring())) togetherWith
+                                (slideOutHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { if (forward) -it / 10 else it / 10 } + fadeOut(RrMotionTokens.snappySpring()))
+                        }
+                    },
+                    label = "fleetSectionTransition"
+                ) { sec ->
+                    when (sec) {
+                        FleetSection.NODES -> FleetListContent(
+                            uiState = uiState,
+                            vm = vm,
+                            revealFirstLoad = revealFirstLoad,
+                            onInspectNode = onInspectNode,
+                            onOpenRender = { sectionName = FleetSection.RENDER.name },
+                            onOpenGithub = { sectionName = FleetSection.GITHUB.name },
+                            onOpenLogin = onOpenLogin
+                        )
+                        FleetSection.RENDER -> key("fleet_render") {
+                            IntegrationsScreen(
+                                uiState = uiState,
+                                initialTab = "render",
+                                onBack = { sectionName = FleetSection.NODES.name },
+                                embeddedInFleet = true
+                            )
+                        }
+                        FleetSection.GITHUB -> key("fleet_github") {
+                            IntegrationsScreen(
+                                uiState = uiState,
+                                initialTab = "github",
+                                onBack = { sectionName = FleetSection.NODES.name },
+                                embeddedInFleet = true
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -342,7 +421,7 @@ private fun FleetListContent(
     }
 
     val listState = rememberLazyListState()
-    val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+    val isScrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
     val reducedMotion = rememberReducedMotion()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -353,6 +432,13 @@ private fun FleetListContent(
             elevatedOnScroll = isScrolled,
             trailingActions = {
                 if (uiState.authenticated) {
+                    val fleetSyncing by vm.liveSyncInFlightFlow.collectAsState()
+                    RrLivePulsePill(
+                        isLive = uiState.liveStreamEnabled,
+                        isSyncing = fleetSyncing,
+                        lastSyncedAtMs = uiState.lastSyncedAtMs,
+                        onToggle = { vm.toggleLiveStream() }
+                    )
                     RRIconButton(Icons.Outlined.FilterList, "Filter & Sort", { showFilterSheet = true })
                     Box {
                         RRIconButton(Icons.Outlined.MoreVert, "Batch Fleet Actions", { showBatchMenu = true })
@@ -430,19 +516,7 @@ private fun FleetListContent(
             contentPadding = PaddingValues(top = 12.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (uiState.authenticated) {
-                item {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        item { RRChip("All Nodes", true, { statusFilter = "all"; platformFilter = "all" }, RrColors.Crimson) }
-                        item { RRChip("Render Cloud", false, onOpenRender, RrColors.Info) }
-                        item { RRChip("GitHub Actions", false, onOpenGithub, RrColors.Purple) }
-                        item { RRChip("Live Switch", false, { showLiveSwitchWizard = true }, RrColors.Success) }
-                    }
-                }
-            }
+            // Render & GitHub live in the top Nodes | Render | GitHub segmented switcher.
             if (!uiState.authenticated) {
                 item {
                     RREmptyState(
@@ -558,38 +632,38 @@ private fun FleetListContent(
                     }
                 }
 
-                // Grouped Hairline-Divided Fleet Rows
-                item {
-                    RRGroupedList {
-                        filtered.forEachIndexed { idx, node ->
-                            if (idx > 0) RRDivider()
-                            val checked = node.nodeId in selectedBulkIds
-                            StaggeredEntrance(index = 2 + idx, animate = revealFirstLoad) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (bulkMode) {
-                                        RRCheckbox(
-                                            checked = checked,
-                                            onCheckedChange = { isChk ->
-                                                if (isChk) selectedBulkIds.add(node.nodeId) else selectedBulkIds.remove(node.nodeId)
-                                            },
-                                            modifier = Modifier.padding(start = 8.dp)
-                                        )
-                                    }
-                                    RRNodeListItem(
-                                        node = node,
-                                        selected = node.nodeId == uiState.selectedNodeId,
-                                        onClick = {
-                                            if (bulkMode) {
-                                                if (checked) selectedBulkIds.remove(node.nodeId) else selectedBulkIds.add(node.nodeId)
-                                            } else {
-                                                vm.selectNode(node.nodeId)
-                                                onInspectNode(node.nodeId)
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                // True Recycled LazyColumn Fleet Cards (120fps scrolling!)
+                items(filtered, key = { it.nodeId }) { node ->
+                    val checked = node.nodeId in selectedBulkIds
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .rrLiquidGlass(shape = RrShapes.medium, elevated = false)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (bulkMode) {
+                                RRCheckbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChk ->
+                                        if (isChk) selectedBulkIds.add(node.nodeId) else selectedBulkIds.remove(node.nodeId)
+                                    },
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
                             }
+                            RRNodeListItem(
+                                node = node,
+                                selected = node.nodeId == uiState.selectedNodeId,
+                                onClick = {
+                                    if (bulkMode) {
+                                        if (checked) selectedBulkIds.remove(node.nodeId) else selectedBulkIds.add(node.nodeId)
+                                    } else {
+                                        vm.selectNode(node.nodeId)
+                                        onInspectNode(node.nodeId)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -599,7 +673,7 @@ private fun FleetListContent(
     }
 
     AnimatedVisibility(
-        visible = uiState.authenticated && !bulkMode && !listState.isScrollInProgress,
+        visible = uiState.authenticated && !bulkMode,
         enter = fadeIn(RrMotionTokens.snappySpring(reducedMotion)) + scaleIn(RrMotionTokens.bouncySpring(reducedMotion), initialScale = 0.85f),
         exit = fadeOut(RrMotionTokens.snappySpring(reducedMotion)) + scaleOut(RrMotionTokens.snappySpring(reducedMotion), targetScale = 0.85f),
         modifier = Modifier
@@ -650,8 +724,8 @@ fun NodeDetailScreen(
     var groupInput by remember(node.nodeId) { mutableStateOf(node.group) }
     var tagsInput by remember(node.nodeId) { mutableStateOf(node.tags.joinToString(", ")) }
     var maintenance by remember(node.nodeId) { mutableStateOf(node.maintenance) }
-    var failoverInfo by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var candidates by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    var failoverInfo by remember(node.nodeId) { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("fo_${node.nodeId}:info")) }
+    var candidates by remember(node.nodeId) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("fo_${node.nodeId}:cand") ?: emptyList()) }
     var failoverEnabled by remember { mutableStateOf(false) }
     var failoverStandbyId by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf<String?>(null) }
@@ -661,9 +735,8 @@ fun NodeDetailScreen(
     var showActionSheet by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
-    suspend fun loadFailoverData() {
-        loadingFailover = true
-        err = null
+    suspend fun loadFailoverData(silent: Boolean = true) {
+        if (!silent && failoverInfo == null) { loadingFailover = true; err = null }
         try {
             val (foRes, candRes) = coroutineScope {
                 val foDef = async { runCatching { app.hubApi.getNodeFailover(node.nodeId) } }
@@ -673,6 +746,7 @@ fun NodeDetailScreen(
             val errors = mutableListOf<String>()
             foRes.onSuccess { info ->
                 failoverInfo = info
+                LiveUiCache.put("fo_${node.nodeId}:info", info)
                 val fo = info["failover"] as? Map<*, *>
                 failoverEnabled = fo?.get("enabled") == true
                 @Suppress("UNCHECKED_CAST")
@@ -684,7 +758,9 @@ fun NodeDetailScreen(
             }
             candRes.onSuccess { cr ->
                 @Suppress("UNCHECKED_CAST")
-                candidates = (cr["candidates"] as? List<Map<*, *>>).orEmpty()
+                val cList = (cr["candidates"] as? List<Map<*, *>>).orEmpty()
+                candidates = cList
+                LiveUiCache.put("fo_${node.nodeId}:cand", cList)
             }.onFailure { e ->
                 if (e is CancellationException) throw e
                 errors.add(e.message ?: "Failed to load switch candidates")
@@ -763,7 +839,7 @@ fun NodeDetailScreen(
     val cloudMeta = node.rawMap["cloudMeta"] as? Map<*, *>
 
     val detailListState = rememberLazyListState()
-    val detailScrolled = detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 8
+    val detailScrolled by remember(detailListState) { derivedStateOf { detailListState.firstVisibleItemIndex > 0 || detailListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -944,7 +1020,18 @@ fun NodeDetailScreen(
                                     title = "Maintenance Mode",
                                     subtitle = "Suppress non-critical incident alerts during maintenance",
                                     checked = maintenance,
-                                    onCheckedChange = { maintenance = it }
+                                    onCheckedChange = { next ->
+                                        val prev = maintenance
+                                        maintenance = next
+                                        scope.launch {
+                                            runCatching { app.hubApi.fleetNodeAction(node.nodeId, "update_meta", groupInput.trim(), tagsInput, next) }
+                                                .onSuccess {
+                                                    msg = "Maintenance Mode: ${if (next) "ON" else "OFF"}"
+                                                    vm.refreshFleetAndOverview(silent = true)
+                                                }
+                                                .onFailure { maintenance = prev; err = it.message }
+                                        }
+                                    }
                                 )
                             }
                             Spacer(Modifier.height(10.dp))
@@ -985,6 +1072,23 @@ fun NodeDetailScreen(
                         RRFlatSection(title = "High Availability Failover", subtitle = "Seamless standby routing and snapshot mirroring") {
                             Spacer(Modifier.height(0.dp))
                         }
+                        fun saveFailoverInstant(nextArmed: Boolean, nextStandby: String, label: String, onRevert: () -> Unit) {
+                            scope.launch {
+                                runCatching {
+                                    val prefList = if (nextStandby.isNotBlank()) listOf(nextStandby) else emptyList()
+                                    app.hubApi.updateFailoverConfig(
+                                        node.nodeId,
+                                        mapOf(
+                                            "enabled" to nextArmed,
+                                            "preferredBackupNodeIds" to prefList,
+                                            "autoFailoverAfterSec" to 30,
+                                            "snapshotIntervalMin" to 15
+                                        )
+                                    )
+                                }.onSuccess { msg = label }
+                                    .onFailure { onRevert(); err = it.message }
+                            }
+                        }
                         RRGroupedList {
                             KeyValueRow("Active Route", activeRoute?.get("targetNodeId")?.toString() ?: "Direct Primary")
                             RRDivider()
@@ -992,49 +1096,42 @@ fun NodeDetailScreen(
                                 title = "Auto-Failover Armed",
                                 subtitle = "Automatically migrate SDK clients when node misses heartbeat",
                                 checked = failoverEnabled,
-                                onCheckedChange = { failoverEnabled = it }
+                                onCheckedChange = { next ->
+                                    val prev = failoverEnabled
+                                    failoverEnabled = next
+                                    saveFailoverInstant(next, failoverStandbyId, "Auto-Failover: ${if (next) "ARMED" else "OFF"}") {
+                                        failoverEnabled = prev
+                                    }
+                                }
                             )
                         }
                         Spacer(Modifier.height(10.dp))
                         val standbyPeers = allNodes.filter { it.nodeId != node.nodeId }
                         if (standbyPeers.isNotEmpty()) {
                             Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Select Standby Target", style = MaterialTheme.typography.labelSmall, color = RrColors.TextSecondary)
+                                Text("Select Standby Target (auto-saves on tap)", style = MaterialTheme.typography.labelSmall, color = RrColors.TextSecondary)
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     items(standbyPeers, key = { it.nodeId }) { peer ->
-                                        RRChip(peer.nodeName, failoverStandbyId == peer.nodeId, { failoverStandbyId = peer.nodeId }, RrColors.Success)
+                                        RRChip(peer.nodeName, failoverStandbyId == peer.nodeId, {
+                                            val prev = failoverStandbyId
+                                            failoverStandbyId = peer.nodeId
+                                            saveFailoverInstant(failoverEnabled, peer.nodeId, "Standby set to ${peer.nodeName}") {
+                                                failoverStandbyId = prev
+                                            }
+                                        }, RrColors.Success)
                                     }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    RRButtonPrimary(
-                                        text = "Save Failover Policy",
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching {
-                                                    val prefList = if (failoverStandbyId.isNotBlank()) listOf(failoverStandbyId) else emptyList()
-                                                    app.hubApi.updateFailoverConfig(
-                                                        node.nodeId,
-                                                        mapOf(
-                                                            "enabled" to failoverEnabled,
-                                                            "preferredBackupNodeIds" to prefList,
-                                                            "autoFailoverAfterSec" to 30,
-                                                            "snapshotIntervalMin" to 15
-                                                        )
-                                                    )
-                                                }.onSuccess { msg = "Saved failover configuration" }
-                                                    .onFailure { err = it.message }
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    RRButtonSecondary("Mirror Snapshot", onClick = {
+                                RRButtonPrimary(
+                                    text = "Mirror Snapshot to Hub Now",
+                                    onClick = {
                                         scope.launch {
                                             runCatching { app.hubApi.syncNodeSnapshot(node.nodeId) }
                                                 .onSuccess { msg = "Snapshot mirrored to Hub" }
                                                 .onFailure { err = it.message }
                                         }
-                                    })
-                                }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                                 if (activeRoute?.get("targetNodeId") != null) {
                                     RRButtonPrimary(
                                         text = "Trigger Failback to Primary",

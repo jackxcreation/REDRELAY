@@ -4,6 +4,12 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -65,10 +71,13 @@ import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTextInput
 import com.redrelay.android.ui.design.RRTopAppBar
 import com.redrelay.android.ui.design.RrColors
+import com.redrelay.android.ui.design.RrMotionTokens
 import com.redrelay.android.ui.design.StatusPill
+import com.redrelay.android.ui.design.rememberReducedMotion
 import com.redrelay.android.ui.state.RedRelayUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -660,9 +669,8 @@ fun SetupGuidesAndStatusScreen(
         prefs.edit().putString("done_ids", serialized).apply()
     }
 
-    suspend fun refreshStatus() {
-        loading = true
-        err = null
+    suspend fun refreshStatus(silent: Boolean = true) {
+        if (!silent && publicStatus == null) { loading = true; err = null }
         val t0 = System.currentTimeMillis()
         try {
             val res = app.hubApi.getPublicStatus()
@@ -679,7 +687,11 @@ fun SetupGuidesAndStatusScreen(
 
     LaunchedEffect(Unit) {
         loadProgress()
-        refreshStatus()
+        refreshStatus(silent = false)
+        while (true) {
+            delay(10_000L)
+            refreshStatus(silent = true)
+        }
     }
 
     if (showRecipes) {
@@ -790,10 +802,7 @@ fun SetupGuidesAndStatusScreen(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RRButtonSecondary("Refresh Status", onClick = { scope.launch { refreshStatus() } }, modifier = Modifier.weight(1f))
-                        RRButtonSecondary("Open /status", onClick = onOpenWebStatus, modifier = Modifier.weight(1f))
-                    }
+                    RRButtonSecondary("Open Public /status Page", onClick = onOpenWebStatus, modifier = Modifier.fillMaxWidth())
                 }
             }
 
@@ -850,12 +859,26 @@ fun SetupGuidesAndStatusScreen(
             item {
                 RRFlatSection(title = "Troubleshooting FAQs") { Spacer(Modifier.height(0.dp)) }
                 RRGroupedList {
+                    val reducedFaqMotion = rememberReducedMotion()
                     faqs.forEachIndexed { idx, faq ->
                         if (idx > 0) RRDivider()
                         val open = expandedFaq == idx
-                        Column(modifier = Modifier.fillMaxWidth().clickable { expandedFaq = if (open) -1 else idx }.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(RrMotionTokens.sizeSpring(reducedFaqMotion))
+                                .clickable { expandedFaq = if (open) -1 else idx }
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(faq.q, style = MaterialTheme.typography.titleSmall, color = RrColors.TextPrimary)
-                            if (open) Text(faq.a, style = MaterialTheme.typography.bodySmall, color = RrColors.TextSecondary)
+                            AnimatedVisibility(
+                                visible = open,
+                                enter = expandVertically(RrMotionTokens.sizeSpring(reducedFaqMotion)) + fadeIn(RrMotionTokens.snappySpring(reducedFaqMotion)),
+                                exit = shrinkVertically(RrMotionTokens.sizeSpring(reducedFaqMotion)) + fadeOut(RrMotionTokens.snappySpring(reducedFaqMotion))
+                            ) {
+                                Text(faq.a, style = MaterialTheme.typography.bodySmall, color = RrColors.TextSecondary)
+                            }
                         }
                     }
                 }

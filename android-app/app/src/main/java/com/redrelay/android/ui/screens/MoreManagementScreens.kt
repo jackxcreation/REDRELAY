@@ -7,6 +7,11 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,16 +33,43 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,13 +114,19 @@ import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTextInput
 import com.redrelay.android.ui.design.RRTopAppBar
 import com.redrelay.android.ui.design.RrColors
+import com.redrelay.android.ui.design.RrLivePulsePill
+import com.redrelay.android.ui.design.RrMotionTokens
+import com.redrelay.android.ui.design.RrPullToRefresh
+import com.redrelay.android.ui.design.rememberReducedMotion
 import com.redrelay.android.ui.design.StatusPill
+import com.redrelay.android.ui.state.LiveUiCache
 import com.redrelay.android.ui.state.RedRelayUiState
 import com.redrelay.android.ui.state.RedRelayViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -124,14 +162,15 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
     var section by remember { mutableStateOf(TokensTab.DBS) }
-    var dbsList by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var tokens by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var appsList by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var blocklist by remember { mutableStateOf<List<String>>(emptyList()) }
-    var allowlist by remember { mutableStateOf<List<String>>(emptyList()) }
-    var recentBlocks by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var callerIp by remember { mutableStateOf<String?>(null) }
-    var strictAllow by remember { mutableStateOf(false) }
+    val tokCacheKey = "tokens_apps_${node?.nodeId ?: "none"}"
+    var dbsList by remember(tokCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$tokCacheKey:dbs") ?: emptyList()) }
+    var tokens by remember(tokCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$tokCacheKey:tokens") ?: emptyList()) }
+    var appsList by remember(tokCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$tokCacheKey:apps") ?: emptyList()) }
+    var blocklist by remember(tokCacheKey) { mutableStateOf<List<String>>(LiveUiCache.get("$tokCacheKey:block") ?: emptyList()) }
+    var allowlist by remember(tokCacheKey) { mutableStateOf<List<String>>(LiveUiCache.get("$tokCacheKey:allow") ?: emptyList()) }
+    var recentBlocks by remember(tokCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$tokCacheKey:recent") ?: emptyList()) }
+    var callerIp by remember(tokCacheKey) { mutableStateOf<String?>(LiveUiCache.get("$tokCacheKey:ip")) }
+    var strictAllow by remember(tokCacheKey) { mutableStateOf(LiveUiCache.get<Boolean>("$tokCacheKey:strict") == true) }
 
     // DB management dialogs
     var editDbIdx by remember { mutableStateOf<Int?>(null) }
@@ -179,6 +218,9 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var broadcastMsg by remember { mutableStateOf("") }
     var disconnectIpFilter by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
@@ -187,10 +229,12 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         onError = { err = it }
     )
 
-    suspend fun refreshAll() {
+    suspend fun refreshAll(silent: Boolean = true) {
         if (!uiState.authenticated || node == null) return
-        loading = true
-        err = null
+        if (silent && syncInFlight) return
+        val isCold = dbsList.isEmpty() && tokens.isEmpty() && appsList.isEmpty()
+        if (!silent && isCold) { loading = true; err = null }
+        syncInFlight = true
         try {
             coroutineScope {
                 val dbsDef = async { runCatching { app.hubApi.getDbsLiveSync(node.nodeId) } }
@@ -200,46 +244,68 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 val errors = mutableListOf<String>()
                 dbsDef.await().onSuccess { res ->
                     @Suppress("UNCHECKED_CAST")
-                    dbsList = (res["dbs"] as? List<Map<*, *>>).orEmpty()
+                    val nextDbs = (res["dbs"] as? List<Map<*, *>>).orEmpty()
+                    dbsList = nextDbs
+                    LiveUiCache.put("$tokCacheKey:dbs", nextDbs)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load DBs")
+                    if (!silent) errors.add(e.message ?: "Failed to load DBs")
                 }
                 tokDef.await().onSuccess { res ->
                     @Suppress("UNCHECKED_CAST")
-                    tokens = (res["tokens"] as? List<Map<*, *>>).orEmpty()
+                    val nextToks = (res["tokens"] as? List<Map<*, *>>).orEmpty()
+                    tokens = nextToks
+                    LiveUiCache.put("$tokCacheKey:tokens", nextToks)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load tokens")
+                    if (!silent) errors.add(e.message ?: "Failed to load tokens")
                 }
                 appsDef.await().onSuccess { res ->
                     @Suppress("UNCHECKED_CAST")
-                    appsList = (res["connections"] as? List<Map<*, *>>).orEmpty()
+                    val nextApps = (res["connections"] as? List<Map<*, *>>).orEmpty()
+                    appsList = nextApps
+                    LiveUiCache.put("$tokCacheKey:apps", nextApps)
                     val fw = res["firewall"] as? Map<*, *>
                     @Suppress("UNCHECKED_CAST")
-                    blocklist = (fw?.get("blocklist") as? List<String>).orEmpty()
+                    val bl = (fw?.get("blocklist") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
-                    allowlist = (fw?.get("allowlist") as? List<String>).orEmpty()
+                    val al = (fw?.get("allowlist") as? List<String>).orEmpty()
                     @Suppress("UNCHECKED_CAST")
-                    recentBlocks = (fw?.get("recentBlocks") as? List<Map<*, *>>).orEmpty()
+                    val rb = (fw?.get("recentBlocks") as? List<Map<*, *>>).orEmpty()
+                    blocklist = bl; allowlist = al; recentBlocks = rb
                     callerIp = (res["callerIp"] ?: fw?.get("callerIp"))?.toString()
                     strictAllow = fw?.get("strictAllowlist") == true
+                    LiveUiCache.put("$tokCacheKey:block", bl)
+                    LiveUiCache.put("$tokCacheKey:allow", al)
+                    LiveUiCache.put("$tokCacheKey:recent", rb)
+                    LiveUiCache.put("$tokCacheKey:ip", callerIp)
+                    LiveUiCache.put("$tokCacheKey:strict", strictAllow)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load apps")
+                    if (!silent) errors.add(e.message ?: "Failed to load apps")
                 }
-                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
+                lastSyncedAtMs = System.currentTimeMillis()
+                if (!silent && errors.isNotEmpty()) err = errors.joinToString(" · ")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            err = e.message ?: "Failed to refresh tokens and apps"
+            if (!silent) err = e.message ?: "Failed to refresh tokens and apps"
         } finally {
             loading = false
+            syncInFlight = false
         }
     }
 
-    LaunchedEffect(node?.nodeId) { refreshAll() }
+    LaunchedEffect(node?.nodeId) { refreshAll(silent = dbsList.isNotEmpty() || tokens.isNotEmpty()) }
+
+    LaunchedEffect(uiState.authenticated, node?.nodeId, liveEnabled) {
+        if (!uiState.authenticated || node == null || !liveEnabled) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            refreshAll(silent = true)
+        }
+    }
 
     if (showRecipesSheet && node != null) {
         SdkSnippetsAndRecipesSheet(
@@ -439,7 +505,7 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     }
 
     val tokensListState = rememberLazyListState()
-    val tokensScrolled = tokensListState.firstVisibleItemIndex > 0 || tokensListState.firstVisibleItemScrollOffset > 8
+    val tokensScrolled by remember(tokensListState) { derivedStateOf { tokensListState.firstVisibleItemIndex > 0 || tokensListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -448,11 +514,24 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             elevatedOnScroll = tokensScrolled,
             onBack = onBack,
             trailingActions = {
+                if (uiState.authenticated && node != null) {
+                    RrLivePulsePill(
+                        isLive = liveEnabled,
+                        isSyncing = syncInFlight,
+                        lastSyncedAtMs = lastSyncedAtMs,
+                        onToggle = { liveEnabled = !liveEnabled }
+                    )
+                }
                 RRButtonSecondary("Recipes", onClick = { showRecipesSheet = true })
-            },
-            onRefresh = { scope.launch { refreshAll() } }
+            }
         )
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { refreshAll(silent = false) } },
+            enabled = uiState.authenticated && node != null,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             state = tokensListState,
             modifier = Modifier.fillMaxSize(),
@@ -783,8 +862,13 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                     subtitle = "Reject IPs not explicitly allowlisted",
                                     checked = strictAllow,
                                     onCheckedChange = { chk ->
+                                        val prev = strictAllow
                                         strictAllow = chk
-                                        scope.launch { runCatching { app.hubApi.updateIpFirewall(node.nodeId, "toggle", strictAllowlist = chk) } }
+                                        scope.launch {
+                                            runCatching { app.hubApi.updateIpFirewall(node.nodeId, "toggle", strictAllowlist = chk) }
+                                                .onSuccess { msg = if (chk) "Strict Allowlist enabled" else "Strict Allowlist disabled" }
+                                                .onFailure { strictAllow = prev; err = it.message }
+                                        }
                                     }
                                 )
                             }
@@ -850,7 +934,7 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                 recentBlocks.take(25).forEachIndexed { idx, rb ->
                                     if (idx > 0) RRDivider()
                                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-                                        Text("${rb["ip"] ?: "--"} • ${rb["reason"] ?: "Blocked"}", style = MaterialTheme.typography.labelMedium, color = RrColors.Warning)
+                                        Text("${rb["ip"] ?: "--"} · ${rb["reason"] ?: "Blocked"}", style = MaterialTheme.typography.labelMedium, color = RrColors.Warning)
                                         Text(rb["at"]?.toString()?.take(19)?.replace("T", " ") ?: "", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
@@ -859,6 +943,7 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -874,7 +959,8 @@ private enum class IntegTab(val label: String) {
 fun IntegrationsScreen(
     uiState: RedRelayUiState,
     initialTab: String = "render",
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    embeddedInFleet: Boolean = false
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RedRelayApp
@@ -883,13 +969,13 @@ fun IntegrationsScreen(
     var tab by remember(initialTab) {
         mutableStateOf(if (initialTab.equals("github", ignoreCase = true)) IntegTab.GITHUB else IntegTab.RENDER)
     }
-    var renderNodes by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var cloudCreds by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var ghStatus by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var ghHealth by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var ghWorkflows by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var bridgeOps by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var dlqList by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    var renderNodes by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("integ:renderNodes") ?: emptyList()) }
+    var cloudCreds by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("integ:cloudCreds") ?: emptyList()) }
+    var ghStatus by remember { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("integ:ghStatus")) }
+    var ghHealth by remember { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("integ:ghHealth")) }
+    var ghWorkflows by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("integ:ghWorkflows") ?: emptyList()) }
+    var bridgeOps by remember { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("integ:bridgeOps")) }
+    var dlqList by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("integ:dlqList") ?: emptyList()) }
 
     // GitHub OAuth & pool config
     var oauthUrl by remember { mutableStateOf<String?>(null) }
@@ -926,15 +1012,21 @@ fun IntegrationsScreen(
     var memPolicy by remember { mutableStateOf("allkeys-lru") }
     var attachPrimaryId by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
+    var ghFormSeeded by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
     val saveExport = rememberExportSaver(onSaved = { msg = it }, onError = { err = it })
 
-    suspend fun loadData() {
+    suspend fun loadData(silent: Boolean = true) {
         if (!uiState.authenticated) return
-        loading = true
-        err = null
+        if (silent && syncInFlight) return
+        val isCold = renderNodes.isEmpty() && ghStatus == null && ghWorkflows.isEmpty()
+        if (!silent && isCold) { loading = true; err = null }
+        syncInFlight = true
         try {
             coroutineScope {
                 val renderDef = async { runCatching { app.hubApi.getRenderOverview() } }
@@ -947,22 +1039,27 @@ fun IntegrationsScreen(
                 val errors = mutableListOf<String>()
                 renderDef.await().onSuccess {
                     @Suppress("UNCHECKED_CAST")
-                    renderNodes = (it["nodes"] as? List<Map<*, *>>).orEmpty()
+                    val rn = (it["nodes"] as? List<Map<*, *>>).orEmpty()
+                    renderNodes = rn
+                    LiveUiCache.put("integ:renderNodes", rn)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load Render nodes")
+                    if (!silent) errors.add(e.message ?: "Failed to load Render nodes")
                 }
                 credsDef.await().onSuccess {
                     @Suppress("UNCHECKED_CAST")
-                    cloudCreds = (it["credentials"] as? List<Map<*, *>>).orEmpty()
+                    val cc = (it["credentials"] as? List<Map<*, *>>).orEmpty()
+                    cloudCreds = cc
+                    LiveUiCache.put("integ:cloudCreds", cc)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load cloud credentials")
+                    if (!silent) errors.add(e.message ?: "Failed to load cloud credentials")
                 }
                 ghStatusDef.await().onSuccess { st ->
                     ghStatus = st
+                    LiveUiCache.put("integ:ghStatus", st)
                     val gh = st["github"] as? Map<*, *>
-                    if (gh != null) {
+                    if (gh != null && !ghFormSeeded) {
                         repoInput = listOfNotNull(
                             gh["repoOwner"]?.toString()?.takeIf { it.isNotBlank() },
                             gh["repoName"]?.toString()?.takeIf { it.isNotBlank() }
@@ -973,39 +1070,58 @@ fun IntegrationsScreen(
                         ghUseAsBackup = gh["useAsBackup"] == true
                         ghAlertFail = gh["alertOnFailure"] != false
                         ghAutoClean = gh["autoCleanupFailedRuns"] != false
+                        ghFormSeeded = true
                     }
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load GitHub status")
+                    if (!silent) errors.add(e.message ?: "Failed to load GitHub status")
                 }
-                ghHealthDef.await().onSuccess { ghHealth = it }.onFailure { e ->
+                ghHealthDef.await().onSuccess {
+                    ghHealth = it
+                    LiveUiCache.put("integ:ghHealth", it)
+                }.onFailure { e ->
                     if (e is CancellationException) throw e
                 }
                 ghWfDef.await().onSuccess {
                     @Suppress("UNCHECKED_CAST")
-                    ghWorkflows = (it["runs"] as? List<Map<*, *>>).orEmpty()
+                    val runs = (it["runs"] as? List<Map<*, *>>).orEmpty()
+                    ghWorkflows = runs
+                    LiveUiCache.put("integ:ghWorkflows", runs)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
                 }
                 bridgeDef.await().onSuccess {
                     bridgeOps = it
+                    LiveUiCache.put("integ:bridgeOps", it)
                     @Suppress("UNCHECKED_CAST")
-                    dlqList = (it["dlq"] as? List<Map<*, *>>).orEmpty()
+                    val d = (it["dlq"] as? List<Map<*, *>>).orEmpty()
+                    dlqList = d
+                    LiveUiCache.put("integ:dlqList", d)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
                 }
-                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
+                lastSyncedAtMs = System.currentTimeMillis()
+                if (!silent && errors.isNotEmpty()) err = errors.joinToString(" · ")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            err = e.message ?: "Failed to load integrations"
+            if (!silent) err = e.message ?: "Failed to load integrations"
         } finally {
             loading = false
+            syncInFlight = false
         }
     }
 
-    LaunchedEffect(uiState.authenticated) { loadData() }
+    LaunchedEffect(uiState.authenticated) { loadData(silent = renderNodes.isNotEmpty() || ghStatus != null) }
+
+    LaunchedEffect(uiState.authenticated, liveEnabled) {
+        if (!uiState.authenticated || !liveEnabled) return@LaunchedEffect
+        while (true) {
+            delay(6000L)
+            loadData(silent = true)
+        }
+    }
 
     if (!oauthUrl.isNullOrBlank()) {
         InAppOAuthDialog(
@@ -1134,19 +1250,65 @@ fun IntegrationsScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        RRTopAppBar(
-            title = "GitHub & Render Cloud",
-            subtitle = "Standby runners, keep-alive & rrc_ credentials",
-            onBack = onBack,
-            onRefresh = { scope.launch { loadData() } }
-        )
+        if (!embeddedInFleet) {
+            RRTopAppBar(
+                title = "GitHub & Render Cloud",
+                subtitle = "Standby runners, keep-alive & rrc_ credentials",
+                onBack = onBack,
+                trailingActions = {
+                    if (uiState.authenticated) {
+                        RrLivePulsePill(
+                            isLive = liveEnabled,
+                            isSyncing = syncInFlight,
+                            lastSyncedAtMs = lastSyncedAtMs,
+                            onToggle = { liveEnabled = !liveEnabled }
+                        )
+                    }
+                }
+            )
+        }
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { loadData(silent = false) } },
+            enabled = uiState.authenticated,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 14.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadData() } }, onDismiss = { err = null }) }
+            if (embeddedInFleet && uiState.authenticated) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (tab == IntegTab.RENDER) "Render Cloud Nodes" else "GitHub Runner Pool",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (tab == IntegTab.RENDER) "${renderNodes.size} service(s) · ${cloudCreds.size} rrc_ key(s)"
+                                else "${ghWorkflows.size} recent run(s) · ${dlqList.size} DLQ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RrColors.TextSecondary
+                            )
+                        }
+                        RrLivePulsePill(
+                            isLive = liveEnabled,
+                            isSyncing = syncInFlight,
+                            lastSyncedAtMs = lastSyncedAtMs,
+                            onToggle = { liveEnabled = !liveEnabled }
+                        )
+                    }
+                }
+            }
+
+            if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadData(silent = false) } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
             if (!uiState.authenticated) {
@@ -1158,16 +1320,29 @@ fun IntegrationsScreen(
                 item { RRLoadingSkeleton(3) }
             }
 
-            item {
-                RRSubNavigation(
-                    tabs = listOf(
-                        IntegTab.RENDER to "Render (${renderNodes.size})",
-                        IntegTab.GITHUB to "GitHub (${ghWorkflows.size})",
-                        IntegTab.BRIDGE to "Bridge DLQ (${dlqList.size})"
-                    ),
-                    selected = tab,
-                    onSelect = { tab = it }
-                )
+            if (!embeddedInFleet) {
+                item {
+                    RRSubNavigation(
+                        tabs = listOf(
+                            IntegTab.RENDER to "Render (${renderNodes.size})",
+                            IntegTab.GITHUB to "GitHub (${ghWorkflows.size})",
+                            IntegTab.BRIDGE to "Bridge DLQ (${dlqList.size})"
+                        ),
+                        selected = tab,
+                        onSelect = { tab = it }
+                    )
+                }
+            } else if (initialTab.equals("github", ignoreCase = true)) {
+                item {
+                    RRSubNavigation(
+                        tabs = listOf(
+                            IntegTab.GITHUB to "Runner Pool (${ghWorkflows.size})",
+                            IntegTab.BRIDGE to "Bridge & DLQ (${dlqList.size})"
+                        ),
+                        selected = if (tab == IntegTab.BRIDGE) IntegTab.BRIDGE else IntegTab.GITHUB,
+                        onSelect = { tab = it }
+                    )
+                }
             }
 
             when (tab) {
@@ -1221,8 +1396,18 @@ fun IntegrationsScreen(
                                             Text(rn["nodeName"]?.toString() ?: rid, style = MaterialTheme.typography.titleSmall)
                                             StatusPill(if (rn["online"] == true) "ONLINE" else "OFFLINE", if (rn["online"] == true) RrColors.Success else RrColors.TextSecondary)
                                         }
-                                        RRSystemSettingRow("5-Minute Keep-Alive Ping", checked = ka, onCheckedChange = { enabled ->
-                                            scope.launch { runCatching { app.hubApi.toggleRenderKeepalive(rid, enabled) }.onSuccess { loadData() }.onFailure { err = it.message } }
+                                        var kaLocal by remember(rid, ka) { mutableStateOf(ka) }
+                                        RRSystemSettingRow("5-Minute Keep-Alive Ping", checked = kaLocal, onCheckedChange = { enabled ->
+                                            val prev = kaLocal
+                                            kaLocal = enabled
+                                            scope.launch {
+                                                runCatching { app.hubApi.toggleRenderKeepalive(rid, enabled) }
+                                                    .onSuccess {
+                                                        msg = if (enabled) "Keep-Alive enabled" else "Keep-Alive paused"
+                                                        loadData(silent = true)
+                                                    }
+                                                    .onFailure { kaLocal = prev; err = it.message }
+                                            }
                                         }, modifier = Modifier.padding(0.dp))
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             RRButtonSecondary("Ping", onClick = { scope.launch { runCatching { app.hubApi.pingRenderNow(rid) }.onSuccess { msg = "Pinged $rid" }.onFailure { err = it.message } } }, modifier = Modifier.weight(1f))
@@ -1314,19 +1499,56 @@ fun IntegrationsScreen(
                                     RRDivider()
                                     KeyValueRow("Active Slot", gh?.get("activeSlot")?.toString()?.uppercase() ?: "--", RrColors.Success)
                                     RRDivider()
-                                    RRSystemSettingRow("Pause Standby Auto-Rotation", checked = poolPaused, onCheckedChange = { paused ->
-                                        scope.launch { runCatching { app.hubApi.pauseGithubWorkflow(paused) }.onSuccess { loadData() }.onFailure { err = it.message } }
+                                    var localPaused by remember(poolPaused) { mutableStateOf(poolPaused) }
+                                    fun syncGhToggle(field: String, value: Boolean, label: String, onRevert: () -> Unit) {
+                                        scope.launch {
+                                            runCatching { app.hubApi.updateGithubSettingsFull(mapOf(field to value)) }
+                                                .onSuccess { msg = "$label: ${if (value) "ON" else "OFF"}" }
+                                                .onFailure { onRevert(); err = it.message }
+                                        }
+                                    }
+                                    RRSystemSettingRow("Pause Standby Auto-Rotation", checked = localPaused, onCheckedChange = { paused ->
+                                        val prev = localPaused
+                                        localPaused = paused
+                                        scope.launch {
+                                            runCatching { app.hubApi.pauseGithubWorkflow(paused) }
+                                                .onSuccess {
+                                                    msg = if (paused) "Standby rotation paused" else "Standby rotation active"
+                                                    loadData(silent = true)
+                                                }
+                                                .onFailure { localPaused = prev; err = it.message }
+                                        }
                                     })
                                     RRDivider()
-                                    RRSystemSettingRow("Auto-Rotate Slots", checked = ghAutoRotate, onCheckedChange = { ghAutoRotate = it })
+                                    RRSystemSettingRow("Auto-Rotate Slots", checked = ghAutoRotate, onCheckedChange = { next ->
+                                        val prev = ghAutoRotate
+                                        ghAutoRotate = next
+                                        syncGhToggle("autoRotate", next, "Auto-Rotate Slots") { ghAutoRotate = prev }
+                                    })
                                     RRDivider()
-                                    RRSystemSettingRow("Bridge Buffer Enabled", checked = ghBridgeEnabled, onCheckedChange = { ghBridgeEnabled = it })
+                                    RRSystemSettingRow("Bridge Buffer Enabled", checked = ghBridgeEnabled, onCheckedChange = { next ->
+                                        val prev = ghBridgeEnabled
+                                        ghBridgeEnabled = next
+                                        syncGhToggle("bridgeEnabled", next, "Bridge Buffer") { ghBridgeEnabled = prev }
+                                    })
                                     RRDivider()
-                                    RRSystemSettingRow("Use as Emergency Backup Target", checked = ghUseAsBackup, onCheckedChange = { ghUseAsBackup = it })
+                                    RRSystemSettingRow("Use as Emergency Backup Target", checked = ghUseAsBackup, onCheckedChange = { next ->
+                                        val prev = ghUseAsBackup
+                                        ghUseAsBackup = next
+                                        syncGhToggle("useAsBackup", next, "Emergency Backup Target") { ghUseAsBackup = prev }
+                                    })
                                     RRDivider()
-                                    RRSystemSettingRow("Alert on Failure", checked = ghAlertFail, onCheckedChange = { ghAlertFail = it })
+                                    RRSystemSettingRow("Alert on Failure", checked = ghAlertFail, onCheckedChange = { next ->
+                                        val prev = ghAlertFail
+                                        ghAlertFail = next
+                                        syncGhToggle("alertOnFailure", next, "Failure Alerts") { ghAlertFail = prev }
+                                    })
                                     RRDivider()
-                                    RRSystemSettingRow("Auto-Cleanup Failed Runs", checked = ghAutoClean, onCheckedChange = { ghAutoClean = it })
+                                    RRSystemSettingRow("Auto-Cleanup Failed Runs", checked = ghAutoClean, onCheckedChange = { next ->
+                                        val prev = ghAutoClean
+                                        ghAutoClean = next
+                                        syncGhToggle("autoCleanupFailedRuns", next, "Auto-Cleanup Failed Runs") { ghAutoClean = prev }
+                                    })
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1334,22 +1556,13 @@ fun IntegrationsScreen(
                                     RRTextInput(branchInput, { branchInput = it }, "Branch", modifier = Modifier.weight(0.35f))
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                RRButtonSecondary("Save GitHub Pool Settings", onClick = {
+                                RRButtonSecondary("Save Repo & Branch", onClick = {
                                     scope.launch {
                                         runCatching {
                                             app.hubApi.updateGithubSettingsFull(
-                                                mapOf(
-                                                    "repo" to repoInput.trim(),
-                                                    "repoName" to repoInput.trim(),
-                                                    "branch" to branchInput.trim(),
-                                                    "autoRotate" to ghAutoRotate,
-                                                    "bridgeEnabled" to ghBridgeEnabled,
-                                                    "useAsBackup" to ghUseAsBackup,
-                                                    "alertOnFailure" to ghAlertFail,
-                                                    "autoCleanupFailedRuns" to ghAutoClean
-                                                )
+                                                mapOf("repo" to repoInput.trim(), "repoName" to repoInput.trim(), "branch" to branchInput.trim())
                                             )
-                                        }.onSuccess { msg = "Saved GitHub settings"; loadData() }.onFailure { err = it.message }
+                                        }.onSuccess { msg = "Saved Repo & Branch"; loadData(silent = true) }.onFailure { err = it.message }
                                     }
                                 }, modifier = Modifier.fillMaxWidth())
 
@@ -1503,7 +1716,7 @@ fun IntegrationsScreen(
                                             Text(item["error"]?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall)
                                         }
                                         if (did.isNotBlank()) {
-                                            RRButtonSecondary("Dismiss", onClick = { scope.launch { runCatching { app.hubApi.dismissGithubDlq(did) }.onSuccess { loadData() }.onFailure { err = it.message } } })
+                                            RRButtonSecondary("Dismiss", onClick = { scope.launch { runCatching { app.hubApi.dismissGithubDlq(did) }.onSuccess { loadData(silent = false) }.onFailure { err = it.message } } })
                                         }
                                     }
                                 }
@@ -1512,6 +1725,7 @@ fun IntegrationsScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1531,47 +1745,68 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
     val app = context.applicationContext as RedRelayApp
     val scope = rememberCoroutineScope()
     val prettyGson = remember { GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create() }
+    val reducedMotion = rememberReducedMotion()
 
-    var threats by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var sessions by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var quotas by remember { mutableStateOf<Map<*, *>?>(null) }
-    var waitlistVotes by remember { mutableStateOf<List<String>>(emptyList()) }
-    var profileEmailVerified by remember { mutableStateOf<Boolean?>(null) }
+    val acctKey = "acct_${uiState.user?.id?.ifBlank { uiState.user?.username } ?: "anon"}"
+    var threats by remember { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("$acctKey:threats")) }
+    var sessions by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$acctKey:sessions") ?: emptyList()) }
+    var quotas by remember { mutableStateOf<Map<*, *>?>(LiveUiCache.get("$acctKey:quotas")) }
+    var waitlistVotes by remember { mutableStateOf<List<String>>(LiveUiCache.get("$acctKey:waitlist") ?: emptyList()) }
+
+    val initialVerified = (uiState.user?.emailVerified == true) ||
+        LiveUiCache.isEmailVerified(uiState.user?.id, uiState.user?.username, uiState.user?.email) ||
+        (LiveUiCache.get<Boolean>("$acctKey:emailVerified") == true)
+    var profileEmailVerified by remember { mutableStateOf(initialVerified) }
+    var changingEmail by remember { mutableStateOf(false) }
     var emailVerifyInput by remember { mutableStateOf(uiState.user?.email.orEmpty()) }
     var emailOtpInput by remember { mutableStateOf("") }
     var emailStepTwo by remember { mutableStateOf(false) }
 
-    // Identity Profile Editor
-    var displayName by remember { mutableStateOf(uiState.user?.displayName.orEmpty()) }
-    var bio by remember { mutableStateOf("") }
-    var organization by remember { mutableStateOf("") }
-    var location by remember { mutableStateOf("") }
-    var timezone by remember { mutableStateOf("UTC") }
-    var website by remember { mutableStateOf("") }
-    var avatarStyle by remember { mutableStateOf("crimson") }
-    var avatarEmblem by remember { mutableStateOf("bolt") }
+    // Identity Profile Editor (seeded once so live sync never clobbers edits)
+    var profileFormSeeded by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:displayName") ?: uiState.user?.displayName.orEmpty()) }
+    var bio by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:bio").orEmpty()) }
+    var organization by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:org").orEmpty()) }
+    var location by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:loc").orEmpty()) }
+    var timezone by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:tz") ?: "UTC") }
+    var website by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:web").orEmpty()) }
+    var avatarStyle by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:avStyle") ?: uiState.user?.avatarStyle ?: "crimson") }
+    var avatarEmblem by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:avEmblem") ?: uiState.user?.avatarEmblem ?: "bolt") }
 
     // Preferences
-    var defaultConsistency by remember { mutableStateOf("strong") }
-    var alertSound by remember { mutableStateOf(true) }
-    var weeklyDigest by remember { mutableStateOf(false) }
+    var defaultConsistency by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:consist") ?: "strong") }
+    var alertSound by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:sound") != false) }
+    var weeklyDigest by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:digest") == true) }
 
-    // Email / Telegram / Webhook Integrations
-    var emailIntegAddr by remember { mutableStateOf(uiState.user?.email.orEmpty()) }
-    var emailIntegEnabled by remember { mutableStateOf(true) }
+    // Email Integration State
+    var emailConnected by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:emConn") == true) }
+    var emailIntegAddr by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:emAddr") ?: uiState.user?.email.orEmpty()) }
+    var emailIntegEnabled by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:emEn") != false) }
+    var editingEmail by remember { mutableStateOf(false) }
     val emailEvents = remember { mutableStateMapOf("critical" to true, "nodeOffline" to true, "failover" to true, "backup" to false, "security" to true) }
 
+    // Telegram Integration State
+    var tgConnected by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:tgConn") == true) }
+    var tgMode by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:tgMode").orEmpty()) }
+    var tgDisplayName by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:tgName").orEmpty()) }
+    var tgChatDisplay by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:tgChat").orEmpty()) }
+    var tgTokenHint by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:tgHint").orEmpty()) }
+    var editingTelegram by remember { mutableStateOf(false) }
     var tgBotToken by remember { mutableStateOf("") }
     var tgChatId by remember { mutableStateOf("") }
-    var tgEnabled by remember { mutableStateOf(true) }
+    var tgEnabled by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:tgEn") != false) }
     var tgOfficialLink by remember { mutableStateOf<String?>(null) }
-    var tgInteractiveEnabled by remember { mutableStateOf(false) }
-    var tgInteractiveFailover by remember { mutableStateOf(true) }
-    var tgInteractivePanic by remember { mutableStateOf(false) }
+    var tgInteractiveEnabled by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:tgIntEn") == true) }
+    var tgInteractiveFailover by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:tgIntFo") != false) }
+    var tgInteractivePanic by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:tgIntPan") == true) }
     val tgEvents = remember { mutableStateMapOf("critical" to true, "nodeOffline" to true, "failover" to true, "backup" to false, "security" to true) }
 
+    // Webhook Integration State
+    var whConnected by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:whConn") == true) }
+    var whUrlDisplay by remember { mutableStateOf(LiveUiCache.get<String>("$acctKey:whUrl").orEmpty()) }
+    var editingWebhook by remember { mutableStateOf(false) }
     var whUrl by remember { mutableStateOf("") }
-    var whEnabled by remember { mutableStateOf(true) }
+    var whEnabled by remember { mutableStateOf(LiveUiCache.get<Boolean>("$acctKey:whEn") != false) }
     val whEvents = remember { mutableStateMapOf("critical" to true, "nodeOffline" to true, "failover" to true, "backup" to false, "security" to true) }
 
     var curPw by remember { mutableStateOf("") }
@@ -1582,82 +1817,257 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
     var confirmPanic by remember { mutableStateOf(false) }
     var confirmDeleteAcct by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
+    var syncInFlight by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
     val saveExport = rememberExportSaver(onSaved = { msg = it }, onError = { err = it })
 
-    suspend fun refreshSecurity() {
+    fun pickStr(keys: List<String>, vararg maps: Map<*, *>?): String {
+        for (m in maps) {
+            if (m == null) continue
+            for (k in keys) {
+                val v = m[k]?.toString()?.trim()
+                if (!v.isNullOrBlank()) return v
+            }
+        }
+        return ""
+    }
+
+    fun isVerifiedMap(m: Map<*, *>?): Boolean {
+        if (m == null) return false
+        if (m["emailVerified"] == true || m["verified"] == true || m["isEmailVerified"] == true) return true
+        val evAt = m["emailVerifiedAt"] ?: m["verifiedAt"]
+        if (evAt != null && evAt.toString().trim().isNotBlank() && evAt.toString() != "null") return true
+        val st = m["emailStatus"]?.toString() ?: m["status"]?.toString()
+        return st.equals("verified", ignoreCase = true)
+    }
+
+    fun hydrateEvents(target: MutableMap<String, Boolean>, src: Any?) {
+        val m = src as? Map<*, *> ?: return
+        INTEGRATION_EVENTS.forEach { (k, _) ->
+            (m[k] as? Boolean)?.let { target[k] = it }
+        }
+    }
+
+    suspend fun refreshSecurity(silent: Boolean = true) {
         if (!uiState.authenticated) return
-        loading = true
-        err = null
+        if (silent && syncInFlight) return
+        val isCold = threats == null && sessions.isEmpty()
+        if (!silent && isCold) { loading = true; err = null }
+        syncInFlight = true
         try {
             coroutineScope {
                 val threatsDef = async { runCatching { app.hubApi.getSecurityThreats() } }
                 val sessDef = async { runCatching { app.hubApi.getSessions() } }
                 val profDef = async { runCatching { app.hubApi.getProfileOverview() } }
+                val meDef = async { runCatching { app.hubApi.getMe() } }
 
                 val errors = mutableListOf<String>()
-                threatsDef.await().onSuccess { threats = it }.onFailure { e ->
+                threatsDef.await().onSuccess {
+                    threats = it
+                    LiveUiCache.put("$acctKey:threats", it)
+                }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load threat status")
+                    if (!silent) errors.add(e.message ?: "Failed to load threat status")
                 }
                 sessDef.await().onSuccess { sRes ->
                     @Suppress("UNCHECKED_CAST")
-                    sessions = (sRes["sessions"] as? List<Map<*, *>>).orEmpty()
+                    val list = (sRes["sessions"] as? List<Map<*, *>>).orEmpty()
+                    sessions = list
+                    LiveUiCache.put("$acctKey:sessions", list)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load sessions")
+                    if (!silent) errors.add(e.message ?: "Failed to load sessions")
                 }
-                profDef.await().onSuccess { prof ->
-                    val u = prof["user"] as? Map<*, *>
-                    if (u != null) {
-                        profileEmailVerified = u["emailVerified"] == true
-                        displayName = u["displayName"]?.toString().orEmpty()
-                        bio = u["bio"]?.toString().orEmpty()
-                        organization = u["organization"]?.toString().orEmpty()
-                        location = u["location"]?.toString().orEmpty()
-                        timezone = u["timezone"]?.toString() ?: "UTC"
-                        website = u["website"]?.toString().orEmpty()
-                        avatarStyle = u["avatarStyle"]?.toString() ?: "crimson"
-                        avatarEmblem = u["avatarEmblem"]?.toString() ?: "bolt"
-                        val prefs = u["preferences"] as? Map<*, *>
+
+                val meUser = meDef.await().getOrNull()?.get("user") as? Map<*, *>
+                val profRes = profDef.await()
+
+                profRes.onSuccess { prof ->
+                    val u = (prof["user"] as? Map<*, *>) ?: (prof["profile"] as? Map<*, *>)
+                    val pm = (u?.get("profileMeta") as? Map<*, *>) ?: (prof["profileMeta"] as? Map<*, *>)
+                    val acctMap = prof["account"] as? Map<*, *>
+                    val secMap = prof["security"] as? Map<*, *>
+                    val verMap = (prof["emailVerification"] as? Map<*, *>) ?: (u?.get("emailVerification") as? Map<*, *>)
+                    val integ = (prof["integrations"] as? Map<*, *>)
+                        ?: (u?.get("integrations") as? Map<*, *>)
+                        ?: (u?.get("alertIntegrations") as? Map<*, *>)
+                    val em = (integ?.get("email") as? Map<*, *>) ?: (prof["emailIntegration"] as? Map<*, *>)
+
+                    val confirmedVerified = isVerifiedMap(meUser) ||
+                        isVerifiedMap(u) ||
+                        isVerifiedMap(pm) ||
+                        isVerifiedMap(prof) ||
+                        isVerifiedMap(acctMap) ||
+                        isVerifiedMap(secMap) ||
+                        isVerifiedMap(verMap) ||
+                        isVerifiedMap(em) ||
+                        (uiState.user?.emailVerified == true) ||
+                        LiveUiCache.isEmailVerified(uiState.user?.id, uiState.user?.username, uiState.user?.email)
+
+                    if (confirmedVerified) {
+                        profileEmailVerified = true
+                        LiveUiCache.put("$acctKey:emailVerified", true)
+                        vm.markEmailVerified(pickStr(listOf("email"), meUser, u, acctMap).ifBlank { null })
+                    }
+
+                    val canonicalEmail = pickStr(listOf("email"), meUser, u, acctMap)
+                    if (canonicalEmail.isNotBlank() && !changingEmail) {
+                        emailVerifyInput = canonicalEmail
+                    }
+
+                    if ((u != null || pm != null) && !profileFormSeeded) {
+                        pickStr(listOf("displayName"), pm, u, prof).takeIf { it.isNotBlank() }?.let { displayName = it }
+                        bio = pickStr(listOf("bio"), pm, u, prof)
+                        organization = pickStr(listOf("organization", "org"), pm, u, prof)
+                        location = pickStr(listOf("location"), pm, u, prof)
+                        timezone = pickStr(listOf("timezone"), pm, u, prof).ifBlank { "UTC" }
+                        website = pickStr(listOf("website"), pm, u, prof)
+                        avatarStyle = pickStr(listOf("avatarStyle"), pm, u, prof).ifBlank { "crimson" }
+                        avatarEmblem = pickStr(listOf("avatarEmblem"), pm, u, prof).ifBlank { "bolt" }
+                        LiveUiCache.put("$acctKey:displayName", displayName)
+                        LiveUiCache.put("$acctKey:bio", bio)
+                        LiveUiCache.put("$acctKey:org", organization)
+                        LiveUiCache.put("$acctKey:loc", location)
+                        LiveUiCache.put("$acctKey:tz", timezone)
+                        LiveUiCache.put("$acctKey:web", website)
+                        LiveUiCache.put("$acctKey:avStyle", avatarStyle)
+                        LiveUiCache.put("$acctKey:avEmblem", avatarEmblem)
+                        vm.updateLocalUserProfile(displayName, avatarStyle, avatarEmblem)
+
+                        val prefs = (u?.get("preferences") as? Map<*, *>) ?: (prof["preferences"] as? Map<*, *>)
                         if (prefs != null) {
                             defaultConsistency = prefs["defaultConsistency"]?.toString() ?: "strong"
                             alertSound = prefs["alertSound"] != false
                             weeklyDigest = prefs["weeklyDigest"] == true
+                            LiveUiCache.put("$acctKey:consist", defaultConsistency)
+                            LiveUiCache.put("$acctKey:sound", alertSound)
+                            LiveUiCache.put("$acctKey:digest", weeklyDigest)
                         }
-                        val integ = u["integrations"] as? Map<*, *>
-                        (integ?.get("email") as? Map<*, *>)?.let { em ->
-                            emailIntegAddr = em["address"]?.toString() ?: emailIntegAddr
-                            emailIntegEnabled = em["enabled"] != false
-                        }
-                        (integ?.get("telegram") as? Map<*, *>)?.let { tg ->
-                            tgEnabled = tg["enabled"] != false
-                            tgInteractiveEnabled = tg["interactiveEnabled"] == true
-                            tgInteractiveFailover = tg["allowFailover"] != false
-                            tgInteractivePanic = tg["allowPanicRevoke"] == true
-                        }
+                        profileFormSeeded = true
                     }
-                    quotas = prof["quotas"] as? Map<*, *>
+
+                    // Hydrate Email Integration
+                    if (em != null) {
+                        val addr = pickStr(listOf("address", "email"), em)
+                        if (addr.isNotBlank() && !editingEmail) emailIntegAddr = addr
+                        emailIntegEnabled = em["enabled"] != false
+                        emailConnected = (em["connected"] == true || em["configured"] == true || (em["enabled"] == true && addr.isNotBlank()))
+                        hydrateEvents(emailEvents, em["events"])
+                        LiveUiCache.put("$acctKey:emConn", emailConnected)
+                        LiveUiCache.put("$acctKey:emAddr", emailIntegAddr)
+                        LiveUiCache.put("$acctKey:emEn", emailIntegEnabled)
+                    } else {
+                        emailConnected = false
+                    }
+
+                    // Hydrate Telegram Integration
+                    val tg = (integ?.get("telegram") as? Map<*, *>) ?: (prof["telegram"] as? Map<*, *>)
+                    if (tg != null) {
+                        val chatStr = pickStr(listOf("chatId", "chatIdMasked", "maskedChatId"), tg)
+                        val handleStr = pickStr(
+                            listOf("telegramUsername", "username", "handle", "firstName", "botUsername", "botName", "linkedAccount", "label"),
+                            tg
+                        )
+                        val tokHint = pickStr(listOf("botTokenHint", "tokenHint", "maskedToken"), tg)
+                        val modeRaw = pickStr(listOf("mode", "type"), tg).lowercase()
+                        val isOfficial = modeRaw.contains("official") || tg["official"] == true || tg["isOfficial"] == true || tg["useOfficialBot"] == true
+                        val hasBotTok = tg["hasBotToken"] == true || tg["hasToken"] == true || tokHint.isNotBlank()
+                        val isConn = tg["connected"] == true || tg["configured"] == true || tg["linked"] == true ||
+                            tg["active"] == true || chatStr.isNotBlank() || handleStr.isNotBlank() || hasBotTok
+
+                        tgConnected = isConn
+                        tgMode = when {
+                            isOfficial -> "Official RedRelay Bot"
+                            isConn -> "Custom Telegram Bot"
+                            else -> ""
+                        }
+                        tgDisplayName = when {
+                            handleStr.isNotBlank() -> if (handleStr.startsWith("@") || handleStr.contains(" ")) handleStr else "@$handleStr"
+                            isOfficial -> "Official RedRelay Bot"
+                            tokHint.isNotBlank() -> "Custom Bot ($tokHint)"
+                            isConn -> "Telegram Linked"
+                            else -> ""
+                        }
+                        tgChatDisplay = chatStr
+                        tgTokenHint = tokHint
+                        if (chatStr.isNotBlank() && !chatStr.contains("*") && !editingTelegram) tgChatId = chatStr
+                        tgEnabled = tg["enabled"] != false
+                        hydrateEvents(tgEvents, tg["events"])
+
+                        val inter = tg["interactive"] as? Map<*, *>
+                        tgInteractiveEnabled = (inter?.get("enabled") == true) || (tg["interactiveEnabled"] == true)
+                        tgInteractiveFailover = if (inter != null && inter.containsKey("allowFailover")) inter["allowFailover"] != false else (tg["allowFailover"] != false)
+                        tgInteractivePanic = (inter?.get("allowPanicRevoke") == true) || (tg["allowPanicRevoke"] == true)
+
+                        LiveUiCache.put("$acctKey:tgConn", tgConnected)
+                        LiveUiCache.put("$acctKey:tgMode", tgMode)
+                        LiveUiCache.put("$acctKey:tgName", tgDisplayName)
+                        LiveUiCache.put("$acctKey:tgChat", tgChatDisplay)
+                        LiveUiCache.put("$acctKey:tgHint", tgTokenHint)
+                        LiveUiCache.put("$acctKey:tgEn", tgEnabled)
+                        LiveUiCache.put("$acctKey:tgIntEn", tgInteractiveEnabled)
+                        LiveUiCache.put("$acctKey:tgIntFo", tgInteractiveFailover)
+                        LiveUiCache.put("$acctKey:tgIntPan", tgInteractivePanic)
+                    } else {
+                        tgConnected = false
+                    }
+
+                    // Hydrate Webhook Integration
+                    val wh = (integ?.get("webhook") as? Map<*, *>) ?: (prof["webhook"] as? Map<*, *>)
+                    if (wh != null) {
+                        val urlStr = pickStr(listOf("url", "urlMasked", "maskedUrl", "endpoint", "host"), wh)
+                        whConnected = wh["connected"] == true || wh["configured"] == true || urlStr.isNotBlank()
+                        whUrlDisplay = urlStr
+                        if (urlStr.startsWith("http") && !urlStr.contains("*") && !editingWebhook) whUrl = urlStr
+                        whEnabled = wh["enabled"] != false
+                        hydrateEvents(whEvents, wh["events"])
+                        LiveUiCache.put("$acctKey:whConn", whConnected)
+                        LiveUiCache.put("$acctKey:whUrl", whUrlDisplay)
+                        LiveUiCache.put("$acctKey:whEn", whEnabled)
+                    } else {
+                        whConnected = false
+                    }
+
+                    quotas = (prof["quotas"] as? Map<*, *>) ?: (u?.get("quotas") as? Map<*, *>)
+                    LiveUiCache.put("$acctKey:quotas", quotas)
                     @Suppress("UNCHECKED_CAST")
-                    waitlistVotes = (prof["waitlistVotes"] as? List<String>).orEmpty()
+                    val wv = (prof["waitlistVotes"] as? List<String>).orEmpty()
+                    waitlistVotes = wv
+                    LiveUiCache.put("$acctKey:waitlist", wv)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load profile")
+                    if (isVerifiedMap(meUser)) {
+                        profileEmailVerified = true
+                        LiveUiCache.put("$acctKey:emailVerified", true)
+                        vm.markEmailVerified()
+                    }
+                    if (!silent) errors.add(e.message ?: "Failed to load profile")
                 }
-                if (errors.isNotEmpty()) err = errors.joinToString(" • ")
+                if (!silent && errors.isNotEmpty()) err = errors.joinToString(" · ")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            err = e.message ?: "Failed to load security overview"
+            if (!silent) err = e.message ?: "Failed to load security overview"
         } finally {
             loading = false
+            syncInFlight = false
         }
     }
 
-    LaunchedEffect(uiState.authenticated) { refreshSecurity() }
+    LaunchedEffect(uiState.authenticated) {
+        refreshSecurity(silent = threats != null || sessions.isNotEmpty())
+    }
+
+    LaunchedEffect(uiState.authenticated) {
+        if (!uiState.authenticated) return@LaunchedEffect
+        while (true) {
+            delay(8000L)
+            refreshSecurity(silent = true)
+        }
+    }
 
     if (exportedDataJson != null) {
         RRBottomSheet("Account Data Export", "JSON export from Central Hub", onDismiss = { exportedDataJson = null }) {
@@ -1714,15 +2124,26 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
         )
     }
 
+    val secListState = rememberLazyListState()
+    val secScrolled by remember(secListState) { derivedStateOf { secListState.firstVisibleItemIndex > 0 || secListState.firstVisibleItemScrollOffset > 8 } }
+
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
             title = "Account & Security",
             subtitle = uiState.user?.email ?: "Not signed in",
+            elevatedOnScroll = secScrolled,
             onBack = onBack,
             onRefresh = { scope.launch { refreshSecurity() } }
         )
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { refreshSecurity() } },
+            enabled = uiState.authenticated,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
+            state = secListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -1737,6 +2158,99 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
 
             if (loading && threats == null && sessions.isEmpty()) {
                 item { RRLoadingSkeleton(2) }
+            }
+
+            // Animated Profile Identity Hero Card (live-previews Avatar Theme & Emblem!)
+            item {
+                val haloDegState = if (!reducedMotion) {
+                    rememberInfiniteTransition(label = "profAvatarHalo").animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
+                        label = "profHaloDeg"
+                    )
+                } else null
+
+                val (gradStart, gradEnd, accentCol) = when (avatarStyle.lowercase()) {
+                    "ocean" -> Triple(RrColors.Info, Color(0xFF1D4ED8), RrColors.Info)
+                    "emerald" -> Triple(RrColors.Success, Color(0xFF047857), RrColors.Success)
+                    "violet" -> Triple(RrColors.Purple, Color(0xFF6D28D9), RrColors.Purple)
+                    else -> Triple(RrColors.CrimsonBright, RrColors.CrimsonDeep, RrColors.Crimson)
+                }
+                val emblemIcon = when (avatarEmblem.lowercase()) {
+                    "shield" -> Icons.Outlined.Shield
+                    "node" -> Icons.Outlined.Devices
+                    "terminal" -> Icons.Outlined.Terminal
+                    else -> Icons.Outlined.Bolt
+                }
+                val shownName = displayName.ifBlank { uiState.user?.username?.replaceFirstChar { it.uppercase() } ?: "Workspace" }
+
+                RRElevatedPanel(borderColor = accentCol.copy(alpha = 0.45f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(modifier = Modifier.size(64.dp), contentAlignment = Alignment.Center) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawArc(
+                                    brush = Brush.sweepGradient(listOf(accentCol, Color.White.copy(alpha = 0.7f), Color.Transparent, accentCol)),
+                                    startAngle = haloDegState?.value ?: 0f,
+                                    sweepAngle = 220f,
+                                    useCenter = false,
+                                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                                    size = Size(size.width - 4.dp.toPx(), size.height - 4.dp.toPx()),
+                                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(gradStart, gradEnd)))
+                                    .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.Icon(
+                                    imageVector = emblemIcon,
+                                    contentDescription = "Avatar Emblem",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(shownName, style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                                if (profileEmailVerified == true) {
+                                    androidx.compose.material3.Icon(
+                                        Icons.Outlined.Verified,
+                                        contentDescription = "Verified",
+                                        tint = RrColors.Success,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "@${uiState.user?.username ?: "user"} · ${uiState.user?.email.orEmpty()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RrColors.TextSecondary,
+                                maxLines = 1
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (uiState.user?.isAdmin == true) {
+                                    StatusPill("ADMIN", RrColors.Crimson)
+                                }
+                                if (tgConnected) {
+                                    StatusPill("TG LINKED", RrColors.Success)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -1755,7 +2269,7 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
                     if (quotas != null) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "Workspace Quotas: Nodes ${quotas?.get("nodesUsed") ?: 0}/${quotas?.get("nodesLimit") ?: "--"} • Tokens ${quotas?.get("tokensUsed") ?: 0}/${quotas?.get("tokensLimit") ?: "--"}",
+                            "Workspace Quotas: Nodes ${quotas?.get("nodesUsed") ?: 0}/${quotas?.get("nodesLimit") ?: "--"} · Tokens ${quotas?.get("tokensUsed") ?: 0}/${quotas?.get("tokensLimit") ?: "--"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = RrColors.TextSecondary
                         )
@@ -1810,71 +2324,135 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
                                         "avatarEmblem" to avatarEmblem
                                     )
                                 )
-                            }.onSuccess { msg = "Profile updated"; refreshSecurity() }.onFailure { err = it.message }
+                            }.onSuccess {
+                                vm.updateLocalUserProfile(displayName.trim(), avatarStyle, avatarEmblem)
+                                LiveUiCache.put("$acctKey:displayName", displayName.trim())
+                                LiveUiCache.put("$acctKey:avStyle", avatarStyle)
+                                LiveUiCache.put("$acctKey:avEmblem", avatarEmblem)
+                                msg = "Profile updated"
+                                refreshSecurity(silent = true)
+                            }.onFailure { err = it.message }
                         }
                     }, modifier = Modifier.fillMaxWidth())
                 }
             }
 
-            // Hub Preferences
+            // Hub Preferences (Instant 1-Tap Save — no Save button needed)
             item {
-                RRFlatSection(title = "Console & Gateway Preferences") {
+                fun saveHubPrefInstant(
+                    nextConsistency: String = defaultConsistency,
+                    nextSound: Boolean = alertSound,
+                    nextDigest: Boolean = weeklyDigest,
+                    label: String,
+                    onRevert: () -> Unit
+                ) {
+                    scope.launch {
+                        runCatching {
+                            app.hubApi.updateProfilePreferences(
+                                mapOf(
+                                    "defaultConsistency" to nextConsistency,
+                                    "alertSound" to nextSound,
+                                    "weeklyDigest" to nextDigest
+                                )
+                            )
+                        }.onSuccess { msg = label }
+                            .onFailure { onRevert(); err = it.message }
+                    }
+                }
+
+                RRFlatSection(title = "Console & Gateway Preferences", subtitle = "Saves automatically on toggle") {
                     Text("Default SDK Consistency", style = MaterialTheme.typography.labelMedium)
-                    RRSegmentedControl(listOf("strong" to "Strong Read", "fast" to "Fast Local"), defaultConsistency, { defaultConsistency = it })
+                    RRSegmentedControl(
+                        listOf("strong" to "Strong Read", "fast" to "Fast Local"),
+                        defaultConsistency,
+                        { next ->
+                            if (next == defaultConsistency) return@RRSegmentedControl
+                            val prev = defaultConsistency
+                            defaultConsistency = next
+                            saveHubPrefInstant(nextConsistency = next, label = "SDK Consistency: ${if (next == "strong") "Strong Read" else "Fast Local"}") {
+                                defaultConsistency = prev
+                            }
+                        }
+                    )
                     Spacer(Modifier.height(8.dp))
                     RRGroupedList(horizontalPadding = 0.dp) {
-                        RRSystemSettingRow("Alert Notification Sound", checked = alertSound, onCheckedChange = { alertSound = it })
+                        RRSystemSettingRow("Alert Notification Sound", checked = alertSound, onCheckedChange = { next ->
+                            val prev = alertSound
+                            alertSound = next
+                            saveHubPrefInstant(nextSound = next, label = "Notification Sound: ${if (next) "ON" else "OFF"}") {
+                                alertSound = prev
+                            }
+                        })
                         RRDivider()
-                        RRSystemSettingRow("Weekly Digest Summary Email", checked = weeklyDigest, onCheckedChange = { weeklyDigest = it })
+                        RRSystemSettingRow("Weekly Digest Summary Email", checked = weeklyDigest, onCheckedChange = { next ->
+                            val prev = weeklyDigest
+                            weeklyDigest = next
+                            saveHubPrefInstant(nextDigest = next, label = "Weekly Digest: ${if (next) "ON" else "OFF"}") {
+                                weeklyDigest = prev
+                            }
+                        })
                     }
-                    Spacer(Modifier.height(8.dp))
-                    RRButtonSecondary("Save Preferences", onClick = {
-                        scope.launch {
-                            runCatching {
-                                app.hubApi.updateProfilePreferences(
-                                    mapOf("defaultConsistency" to defaultConsistency, "alertSound" to alertSound, "weeklyDigest" to weeklyDigest)
-                                )
-                            }.onSuccess { msg = "Preferences synced to Hub" }.onFailure { err = it.message }
-                        }
-                    }, modifier = Modifier.fillMaxWidth())
                 }
             }
 
-            // Email Verification OTP Workflow
+            // Email Verification OTP Workflow (Synced with Web Hub)
             item {
                 RRFlatSection(
                     title = "Email Verification",
+                    subtitle = if (profileEmailVerified) "Confirmed on your Central Hub account" else "Verify your email for OTP recovery & alerts",
                     action = {
                         StatusPill(
-                            if (profileEmailVerified == true) "VERIFIED" else "UNVERIFIED",
-                            if (profileEmailVerified == true) RrColors.Success else RrColors.Warning
+                            if (profileEmailVerified) "VERIFIED" else "UNVERIFIED",
+                            if (profileEmailVerified) RrColors.Success else RrColors.Warning
                         )
                     }
                 ) {
-                    RRTextInput(emailVerifyInput, { emailVerifyInput = it }, "Account Email")
-                    Spacer(Modifier.height(8.dp))
-                    if (!emailStepTwo) {
-                        RRButtonSecondary("Send 6-Digit Verification Code", onClick = {
-                            scope.launch {
-                                runCatching { app.hubApi.sendEmailVerificationCode(emailVerifyInput.trim()) }
-                                    .onSuccess {
-                                        msg = it["message"]?.toString() ?: "Verification code requested"
-                                        emailStepTwo = true
-                                    }.onFailure { err = it.message }
-                            }
+                    if (profileEmailVerified && !changingEmail) {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            KeyValueRow("Verified Email", emailVerifyInput.ifBlank { uiState.user?.email.orEmpty() }, RrColors.Success)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        RRButtonSecondary("Change Email", onClick = {
+                            changingEmail = true
+                            emailStepTwo = false
                         }, modifier = Modifier.fillMaxWidth())
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RRTextInput(emailOtpInput, { emailOtpInput = it }, "6-Digit Code", modifier = Modifier.weight(1f))
-                            RRButtonPrimary("Verify", onClick = {
-                                scope.launch {
-                                    runCatching { app.hubApi.verifyEmailCode(emailOtpInput.trim()) }
-                                        .onSuccess {
-                                            emailStepTwo = false; emailOtpInput = ""; msg = "Email verified!"
-                                            refreshSecurity()
-                                        }.onFailure { err = it.message }
+                        RRTextInput(emailVerifyInput, { emailVerifyInput = it }, "Account Email")
+                        Spacer(Modifier.height(8.dp))
+                        if (!emailStepTwo) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                RRButtonPrimary("Send 6-Digit Code", onClick = {
+                                    scope.launch {
+                                        runCatching { app.hubApi.sendEmailVerificationCode(emailVerifyInput.trim()) }
+                                            .onSuccess {
+                                                msg = it["message"]?.toString() ?: "Verification code sent"
+                                                emailStepTwo = true
+                                            }.onFailure { err = it.message }
+                                    }
+                                }, modifier = Modifier.weight(1f))
+                                if (profileEmailVerified) {
+                                    RRButtonSecondary("Cancel", onClick = { changingEmail = false })
                                 }
-                            })
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                RRTextInput(emailOtpInput, { emailOtpInput = it }, "6-Digit Code", modifier = Modifier.weight(1f))
+                                RRButtonPrimary("Verify", onClick = {
+                                    scope.launch {
+                                        runCatching { app.hubApi.verifyEmailCode(emailOtpInput.trim()) }
+                                            .onSuccess {
+                                                emailStepTwo = false
+                                                changingEmail = false
+                                                emailOtpInput = ""
+                                                profileEmailVerified = true
+                                                LiveUiCache.put("$acctKey:emailVerified", true)
+                                                vm.markEmailVerified(emailVerifyInput.trim())
+                                                msg = "Email verified!"
+                                                refreshSecurity(silent = true)
+                                            }.onFailure { err = it.message }
+                                    }
+                                })
+                            }
                         }
                     }
                 }
@@ -1910,103 +2488,290 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
                 }
             }
 
-            // Official + Custom Telegram, Email & Webhook Integrations
+            // Alert Integrations — Connected Cards + Change Button (synced with Web Hub!)
             item {
-                RRFlatSection(title = "Alert Integrations (Telegram, Email & Webhook)") {
-                    RRButtonPrimary("1-Click Connect Official RedRelay Telegram Bot", onClick = {
-                        scope.launch {
-                            runCatching { app.hubApi.connectOfficialTelegramBot() }
-                                .onSuccess { res ->
-                                    val deep = res["deepLink"]?.toString() ?: res["url"]?.toString()
-                                    tgOfficialLink = deep
-                                    msg = res["message"]?.toString() ?: "Telegram bot link generated"
-                                    if (!deep.isNullOrBlank()) {
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, deep.toUri())) }
+                RRFlatSection(
+                    title = "Telegram Alerts",
+                    subtitle = if (tgConnected) tgMode.ifBlank { "Linked to Central Hub" } else "Not connected yet",
+                    action = {
+                        StatusPill(
+                            label = if (tgConnected) (if (tgEnabled) "CONNECTED" else "PAUSED") else "NOT LINKED",
+                            color = if (tgConnected && tgEnabled) RrColors.Success else if (tgConnected) RrColors.Warning else RrColors.TextTertiary
+                        )
+                    }
+                ) {
+                    if (tgConnected) {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            KeyValueRow("Connected Account", tgDisplayName.ifBlank { "Telegram Bot" }, RrColors.Success)
+                            if (tgChatDisplay.isNotBlank()) {
+                                RRDivider()
+                                KeyValueRow("Chat ID", tgChatDisplay, RrColors.Info)
+                            }
+                            if (tgTokenHint.isNotBlank()) {
+                                RRDivider()
+                                KeyValueRow("Bot Token", tgTokenHint)
+                            }
+                            RRDivider()
+                            RRSystemSettingRow("Telegram Alerts Active", checked = tgEnabled, onCheckedChange = { next ->
+                                tgEnabled = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateTelegramIntegration(tgBotToken.trim(), tgChatId.trim(), next, tgEvents.toMap()) }
+                                        .onSuccess { msg = if (next) "Telegram alerts resumed" else "Telegram alerts paused"; refreshSecurity() }
+                                        .onFailure { err = it.message }
+                                }
+                            })
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRButtonPrimary(
+                                text = if (editingTelegram) "Done" else "Change",
+                                icon = Icons.Outlined.Edit,
+                                containerColor = if (editingTelegram) RrColors.Info else RrColors.Crimson,
+                                onClick = { editingTelegram = !editingTelegram },
+                                modifier = Modifier.weight(1f)
+                            )
+                            RRButtonSecondary("Test", onClick = {
+                                scope.launch { runCatching { app.hubApi.testTelegramIntegration() }.onSuccess { msg = "Telegram test sent" }.onFailure { err = it.message } }
+                            })
+                            RRButtonSecondary("Unlink", contentColor = RrColors.Danger, onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateTelegramIntegration("", "", false, disconnect = true) }
+                                        .onSuccess {
+                                            editingTelegram = false
+                                            tgBotToken = ""; tgChatId = ""
+                                            msg = "Telegram unlinked"
+                                            refreshSecurity()
+                                        }.onFailure { err = it.message }
+                                }
+                            })
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            RRSystemSettingRow("Interactive Bot Remote Commands", checked = tgInteractiveEnabled, onCheckedChange = { next ->
+                                val prev = tgInteractiveEnabled
+                                tgInteractiveEnabled = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateInteractiveTelegramBot(next, tgInteractiveFailover, tgInteractivePanic) }
+                                        .onSuccess { msg = "Interactive Bot: ${if (next) "ON" else "OFF"}" }
+                                        .onFailure { tgInteractiveEnabled = prev; err = it.message }
+                                }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Allow /failover in Telegram", checked = tgInteractiveFailover, onCheckedChange = { next ->
+                                val prev = tgInteractiveFailover
+                                tgInteractiveFailover = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateInteractiveTelegramBot(tgInteractiveEnabled, next, tgInteractivePanic) }
+                                        .onSuccess { msg = "Telegram /failover: ${if (next) "ON" else "OFF"}" }
+                                        .onFailure { tgInteractiveFailover = prev; err = it.message }
+                                }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Allow /panic-revoke in Telegram", checked = tgInteractivePanic, onCheckedChange = { next ->
+                                val prev = tgInteractivePanic
+                                tgInteractivePanic = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateInteractiveTelegramBot(tgInteractiveEnabled, tgInteractiveFailover, next) }
+                                        .onSuccess { msg = "Telegram /panic-revoke: ${if (next) "ON" else "OFF"}" }
+                                        .onFailure { tgInteractivePanic = prev; err = it.message }
+                                }
+                            })
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = !tgConnected || editingTelegram,
+                        enter = expandVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeIn(RrMotionTokens.snappySpring(reducedMotion)),
+                        exit = shrinkVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeOut(RrMotionTokens.snappySpring(reducedMotion))
+                    ) {
+                        Column(modifier = Modifier.padding(top = if (tgConnected) 12.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRButtonPrimary(
+                                text = if (tgConnected) "Switch to Official RedRelay Telegram Bot" else "1-Click Connect Official RedRelay Telegram Bot",
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { app.hubApi.connectOfficialTelegramBot() }
+                                            .onSuccess { res ->
+                                                val deep = res["deepLink"]?.toString() ?: res["url"]?.toString()
+                                                tgOfficialLink = deep
+                                                msg = res["message"]?.toString() ?: "Telegram bot link generated"
+                                                if (!deep.isNullOrBlank()) {
+                                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, deep.toUri())) }
+                                                }
+                                            }.onFailure { err = it.message }
                                     }
-                                }.onFailure { err = it.message }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (!tgOfficialLink.isNullOrBlank()) {
+                                Text(tgOfficialLink!!, style = MaterialTheme.typography.labelMedium, color = RrColors.Info)
+                            }
+                            RRTextInput(tgBotToken, { tgBotToken = it }, if (tgConnected) "New Bot Token (leave blank to keep)" else "Custom Bot Token", visualTransformation = PasswordVisualTransformation())
+                            RRTextInput(tgChatId, { tgChatId = it }, "Telegram Chat ID")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                INTEGRATION_EVENTS.forEach { (k, lbl) ->
+                                    RRChip(lbl, tgEvents[k] == true, { tgEvents[k] = !(tgEvents[k] ?: false) }, RrColors.Info)
+                                }
+                            }
+                            RRButtonPrimary(if (tgConnected) "Save Telegram Changes" else "Connect Custom Telegram", onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateTelegramIntegration(tgBotToken.trim(), tgChatId.trim(), tgEnabled, tgEvents.toMap()) }
+                                        .onSuccess {
+                                            editingTelegram = false
+                                            tgBotToken = ""
+                                            msg = "Telegram saved"
+                                            refreshSecurity()
+                                        }.onFailure { err = it.message }
+                                }
+                            }, modifier = Modifier.fillMaxWidth())
                         }
-                    }, modifier = Modifier.fillMaxWidth())
-                    if (!tgOfficialLink.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(tgOfficialLink!!, style = MaterialTheme.typography.labelMedium, color = RrColors.Info)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    RRTextInput(tgBotToken, { tgBotToken = it }, "Custom Bot Token", visualTransformation = PasswordVisualTransformation())
-                    Spacer(Modifier.height(8.dp))
-                    RRTextInput(tgChatId, { tgChatId = it }, "Telegram Chat ID")
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        INTEGRATION_EVENTS.forEach { (k, lbl) ->
-                            RRChip(lbl, tgEvents[k] == true, { tgEvents[k] = !(tgEvents[k] ?: false) }, RrColors.Info)
+                }
+            }
+
+            // Email Alerts Integration Card
+            item {
+                RRFlatSection(
+                    title = "Email Alerts",
+                    subtitle = if (emailConnected) emailIntegAddr else "Not configured",
+                    action = {
+                        StatusPill(
+                            label = if (emailConnected) (if (emailIntegEnabled) "ACTIVE" else "PAUSED") else "OFF",
+                            color = if (emailConnected && emailIntegEnabled) RrColors.Success else RrColors.TextTertiary
+                        )
+                    }
+                ) {
+                    if (emailConnected) {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            KeyValueRow("Alert Email", emailIntegAddr, RrColors.Info)
+                            RRDivider()
+                            KeyValueRow("Events", INTEGRATION_EVENTS.filter { emailEvents[it.first] == true }.joinToString(", ") { it.second }.ifBlank { "None" })
+                            RRDivider()
+                            RRSystemSettingRow("Email Alerts Active", checked = emailIntegEnabled, onCheckedChange = { next ->
+                                val prev = emailIntegEnabled
+                                emailIntegEnabled = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateEmailIntegration(emailIntegAddr.trim(), next, emailEvents.toMap()) }
+                                        .onSuccess { msg = if (next) "Email alerts enabled" else "Email alerts paused" }
+                                        .onFailure { emailIntegEnabled = prev; err = it.message }
+                                }
+                            })
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    RRGroupedList(horizontalPadding = 0.dp) {
-                        RRSystemSettingRow("Interactive Bot Remote Commands", checked = tgInteractiveEnabled, onCheckedChange = {
-                            tgInteractiveEnabled = it
-                            scope.launch { runCatching { app.hubApi.updateInteractiveTelegramBot(tgInteractiveEnabled, tgInteractiveFailover, tgInteractivePanic) } }
-                        })
-                        RRDivider()
-                        RRSystemSettingRow("Allow /failover in Telegram", checked = tgInteractiveFailover, onCheckedChange = {
-                            tgInteractiveFailover = it
-                            scope.launch { runCatching { app.hubApi.updateInteractiveTelegramBot(tgInteractiveEnabled, tgInteractiveFailover, tgInteractivePanic) } }
-                        })
-                        RRDivider()
-                        RRSystemSettingRow("Allow /panic-revoke in Telegram", checked = tgInteractivePanic, onCheckedChange = {
-                            tgInteractivePanic = it
-                            scope.launch { runCatching { app.hubApi.updateInteractiveTelegramBot(tgInteractiveEnabled, tgInteractiveFailover, tgInteractivePanic) } }
-                        })
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RRButtonPrimary("Save TG", onClick = {
-                            scope.launch { runCatching { app.hubApi.updateTelegramIntegration(tgBotToken.trim(), tgChatId.trim(), tgEnabled, tgEvents.toMap()) }.onSuccess { msg = "Telegram saved" }.onFailure { err = it.message } }
-                        }, modifier = Modifier.weight(1f))
-                        RRButtonSecondary("Test", onClick = {
-                            scope.launch { runCatching { app.hubApi.testTelegramIntegration() }.onSuccess { msg = "Telegram test sent" }.onFailure { err = it.message } }
-                        })
-                        RRButtonSecondary("Unlink", contentColor = RrColors.Danger, onClick = {
-                            scope.launch { runCatching { app.hubApi.updateTelegramIntegration("", "", false, disconnect = true) }.onSuccess { msg = "Telegram unlinked"; refreshSecurity() }.onFailure { err = it.message } }
-                        })
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRButtonPrimary(
+                                text = if (editingEmail) "Done" else "Change",
+                                icon = Icons.Outlined.Edit,
+                                containerColor = if (editingEmail) RrColors.Info else RrColors.Crimson,
+                                onClick = { editingEmail = !editingEmail },
+                                modifier = Modifier.weight(1f)
+                            )
+                            RRButtonSecondary("Test", onClick = {
+                                scope.launch { runCatching { app.hubApi.testEmailIntegration(emailIntegAddr.trim()) }.onSuccess { msg = "Test email queued" }.onFailure { err = it.message } }
+                            })
+                            RRButtonSecondary("Unlink", contentColor = RrColors.Danger, onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateEmailIntegration("", false, disconnect = true) }
+                                        .onSuccess { editingEmail = false; msg = "Email alerts disabled"; refreshSecurity() }
+                                        .onFailure { err = it.message }
+                                }
+                            })
+                        }
                     }
 
-                    RRDivider(Modifier.padding(vertical = 12.dp))
-                    RRTextInput(emailIntegAddr, { emailIntegAddr = it }, "Alert Email Address")
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        INTEGRATION_EVENTS.forEach { (k, lbl) ->
-                            RRChip(lbl, emailEvents[k] == true, { emailEvents[k] = !(emailEvents[k] ?: false) }, RrColors.Success)
+                    AnimatedVisibility(
+                        visible = !emailConnected || editingEmail,
+                        enter = expandVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeIn(RrMotionTokens.snappySpring(reducedMotion)),
+                        exit = shrinkVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeOut(RrMotionTokens.snappySpring(reducedMotion))
+                    ) {
+                        Column(modifier = Modifier.padding(top = if (emailConnected) 10.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRTextInput(emailIntegAddr, { emailIntegAddr = it }, "Alert Email Address")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                INTEGRATION_EVENTS.forEach { (k, lbl) ->
+                                    RRChip(lbl, emailEvents[k] == true, { emailEvents[k] = !(emailEvents[k] ?: false) }, RrColors.Success)
+                                }
+                            }
+                            RRButtonPrimary(if (emailConnected) "Save Email Changes" else "Save Email Alerts", onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateEmailIntegration(emailIntegAddr.trim(), emailIntegEnabled, emailEvents.toMap()) }
+                                        .onSuccess { editingEmail = false; msg = "Email alerts saved"; refreshSecurity() }
+                                        .onFailure { err = it.message }
+                                }
+                            }, modifier = Modifier.fillMaxWidth())
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RRButtonPrimary("Save Email", onClick = {
-                            scope.launch { runCatching { app.hubApi.updateEmailIntegration(emailIntegAddr.trim(), emailIntegEnabled, emailEvents.toMap()) }.onSuccess { msg = "Email alerts saved" }.onFailure { err = it.message } }
-                        }, modifier = Modifier.weight(1f))
-                        RRButtonSecondary("Test", onClick = {
-                            scope.launch { runCatching { app.hubApi.testEmailIntegration(emailIntegAddr.trim()) }.onSuccess { msg = "Test email queued" }.onFailure { err = it.message } }
-                        })
+                }
+            }
+
+            // Webhook Alerts Integration Card
+            item {
+                RRFlatSection(
+                    title = "Webhook Alerts (Discord / Slack / HTTPS)",
+                    subtitle = if (whConnected) whUrlDisplay.ifBlank { "Configured" } else "Not connected",
+                    action = {
+                        StatusPill(
+                            label = if (whConnected) (if (whEnabled) "CONNECTED" else "PAUSED") else "OFF",
+                            color = if (whConnected && whEnabled) RrColors.Purple else RrColors.TextTertiary
+                        )
+                    }
+                ) {
+                    if (whConnected) {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            KeyValueRow("Endpoint", whUrlDisplay.ifBlank { "Stored on Hub" }, RrColors.Purple)
+                            RRDivider()
+                            KeyValueRow("Events", INTEGRATION_EVENTS.filter { whEvents[it.first] == true }.joinToString(", ") { it.second }.ifBlank { "None" })
+                            RRDivider()
+                            RRSystemSettingRow("Webhook Alerts Active", checked = whEnabled, onCheckedChange = { next ->
+                                val prev = whEnabled
+                                whEnabled = next
+                                scope.launch {
+                                    runCatching { app.hubApi.updateWebhookIntegration(whUrl.trim(), next, whEvents.toMap()) }
+                                        .onSuccess { msg = if (next) "Webhook alerts enabled" else "Webhook alerts paused" }
+                                        .onFailure { whEnabled = prev; err = it.message }
+                                }
+                            })
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRButtonPrimary(
+                                text = if (editingWebhook) "Done" else "Change",
+                                icon = Icons.Outlined.Edit,
+                                containerColor = if (editingWebhook) RrColors.Info else RrColors.Crimson,
+                                onClick = { editingWebhook = !editingWebhook },
+                                modifier = Modifier.weight(1f)
+                            )
+                            RRButtonSecondary("Test", onClick = {
+                                scope.launch { runCatching { app.hubApi.testWebhookIntegration() }.onSuccess { msg = "Webhook test sent" }.onFailure { err = it.message } }
+                            })
+                            RRButtonSecondary("Clear", contentColor = RrColors.Danger, onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateWebhookIntegration("", false, disconnect = true) }
+                                        .onSuccess { whUrl = ""; editingWebhook = false; msg = "Webhook removed"; refreshSecurity() }
+                                        .onFailure { err = it.message }
+                                }
+                            })
+                        }
                     }
 
-                    RRDivider(Modifier.padding(vertical = 12.dp))
-                    RRTextInput(whUrl, { whUrl = it }, "Discord / Slack / HTTPS Webhook URL")
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        INTEGRATION_EVENTS.forEach { (k, lbl) ->
-                            RRChip(lbl, whEvents[k] == true, { whEvents[k] = !(whEvents[k] ?: false) }, RrColors.Purple)
+                    AnimatedVisibility(
+                        visible = !whConnected || editingWebhook,
+                        enter = expandVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeIn(RrMotionTokens.snappySpring(reducedMotion)),
+                        exit = shrinkVertically(RrMotionTokens.sizeSpring(reducedMotion)) + fadeOut(RrMotionTokens.snappySpring(reducedMotion))
+                    ) {
+                        Column(modifier = Modifier.padding(top = if (whConnected) 10.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            RRTextInput(whUrl, { whUrl = it }, "Discord / Slack / HTTPS Webhook URL")
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                INTEGRATION_EVENTS.forEach { (k, lbl) ->
+                                    RRChip(lbl, whEvents[k] == true, { whEvents[k] = !(whEvents[k] ?: false) }, RrColors.Purple)
+                                }
+                            }
+                            RRButtonPrimary(if (whConnected) "Save Webhook Changes" else "Save Webhook", onClick = {
+                                scope.launch {
+                                    runCatching { app.hubApi.updateWebhookIntegration(whUrl.trim(), whEnabled, whEvents.toMap()) }
+                                        .onSuccess { editingWebhook = false; msg = "Webhook saved"; refreshSecurity() }
+                                        .onFailure { err = it.message }
+                                }
+                            }, modifier = Modifier.fillMaxWidth())
                         }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        RRButtonPrimary("Save Hook", onClick = {
-                            scope.launch { runCatching { app.hubApi.updateWebhookIntegration(whUrl.trim(), whEnabled, whEvents.toMap()) }.onSuccess { msg = "Webhook saved" }.onFailure { err = it.message } }
-                        }, modifier = Modifier.weight(1f))
-                        RRButtonSecondary("Test", onClick = {
-                            scope.launch { runCatching { app.hubApi.testWebhookIntegration() }.onSuccess { msg = "Webhook test sent" }.onFailure { err = it.message } }
-                        })
-                        RRButtonSecondary("Clear", contentColor = RrColors.Danger, onClick = {
-                            scope.launch { runCatching { app.hubApi.updateWebhookIntegration("", false, disconnect = true) }.onSuccess { whUrl = ""; msg = "Webhook removed" }.onFailure { err = it.message } }
-                        })
                     }
                 }
             }
@@ -2057,6 +2822,7 @@ fun AccountSecurityScreen(uiState: RedRelayUiState, vm: RedRelayViewModel, onBac
                 }
             }
         }
+        }
     }
 }
 
@@ -2078,9 +2844,9 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
     var subTab by remember { mutableStateOf(SupportSubTab.TICKETS) }
     var isAdminUser by remember { mutableStateOf(uiState.user?.isAdmin == true) }
-    var tickets by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var adminTickets by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var adminTips by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    var tickets by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("support:tickets") ?: emptyList()) }
+    var adminTickets by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("support:adminTickets") ?: emptyList()) }
+    var adminTips by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("support:adminTips") ?: emptyList()) }
     var openedTicket by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var openedTicketId by remember { mutableStateOf<String?>(null) }
     var openedAsAdmin by remember { mutableStateOf(false) }
@@ -2136,10 +2902,9 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         }
     }
 
-    suspend fun loadTickets() {
+    suspend fun loadTickets(silent: Boolean = true) {
         if (!uiState.authenticated) return
-        loading = true
-        err = null
+        if (!silent && tickets.isEmpty()) { loading = true; err = null }
         try {
             coroutineScope {
                 val sumDef = async { runCatching { app.hubApi.getSupportSummary() } }
@@ -2160,7 +2925,9 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 }
                 tickDef.await().onSuccess {
                     @Suppress("UNCHECKED_CAST")
-                    tickets = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+                    val nextT = (it["tickets"] as? List<Map<*, *>>).orEmpty()
+                    tickets = nextT
+                    LiveUiCache.put("support:tickets", nextT)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
                     errors.add(e.message ?: "Failed to load tickets")
@@ -2201,7 +2968,14 @@ fun SupportScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(uiState.authenticated) { loadTickets() }
+    LaunchedEffect(uiState.authenticated) { loadTickets(silent = tickets.isNotEmpty()) }
+    LaunchedEffect(uiState.authenticated) {
+        if (!uiState.authenticated) return@LaunchedEffect
+        while (true) {
+            delay(10_000L)
+            loadTickets(silent = true)
+        }
+    }
 
     if (showRecipesSheet) {
         SdkSnippetsAndRecipesSheet(
@@ -2537,6 +3311,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
+    val notifPrefs by vm.notifPrefs.collectAsState()
     var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
     var maxMem by remember { mutableStateOf(cfg.redisMaxMemory) }
     var cutoff by remember { mutableFloatStateOf(cfg.thermalHardCutoffC.toFloat()) }
@@ -2544,7 +3319,7 @@ fun SettingsScreen(
 
     // Personal BYO MongoDB (exact storage/policy backend contract)
     var byoUri by remember { mutableStateOf("") }
-    var byoStatus by remember { mutableStateOf<String?>(null) }
+    var byoStatus by remember { mutableStateOf<String?>(LiveUiCache.get("settings:byoStatus")) }
     var byoSnapshots by remember { mutableStateOf(true) }
     var byoBridge by remember { mutableStateOf(true) }
 
@@ -2582,10 +3357,9 @@ fun SettingsScreen(
         }
     }
 
-    suspend fun loadSettings() {
+    suspend fun loadSettings(silent: Boolean = true) {
         if (!uiState.authenticated) return
-        loading = true
-        err = null
+        if (!silent && byoStatus == null) { loading = true; err = null }
         try {
             coroutineScope {
                 val byoDef = async { runCatching { app.hubApi.getByoMongoStatus() } }
@@ -2597,7 +3371,9 @@ fun SettingsScreen(
                     val hint = st?.get("hint")?.toString() ?: "Personal Atlas"
                     byoSnapshots = st?.get("useForSnapshots") != false
                     byoBridge = st?.get("useForBridge") != false
-                    byoStatus = if (connected) "Connected ($hint)" else "Shared Hub Storage"
+                    val stTxt = if (connected) "Connected ($hint)" else "Shared Hub Storage"
+                    byoStatus = stTxt
+                    LiveUiCache.put("settings:byoStatus", stTxt)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
                     errors.add(e.message ?: "Failed to load storage status")
@@ -2661,7 +3437,7 @@ fun SettingsScreen(
     }
 
     val settingsListState = rememberLazyListState()
-    val settingsScrolled = settingsListState.firstVisibleItemIndex > 0 || settingsListState.firstVisibleItemScrollOffset > 8
+    val settingsScrolled by remember(settingsListState) { derivedStateOf { settingsListState.firstVisibleItemIndex > 0 || settingsListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -2702,6 +3478,81 @@ fun SettingsScreen(
                         selected = uiState.operatingMode,
                         onSelect = { vm.setOperatingMode(it) }
                     )
+                }
+            }
+
+            // 1b. Mobile Push Notifications (Telegram-style Android Alerts)
+            item {
+                RRFlatSection(
+                    title = "Mobile Push Alerts",
+                    subtitle = "Get clean phone notifications for logins, security & node alerts",
+                    action = {
+                        StatusPill(
+                            label = if (notifPrefs.enabled && permStatus.notificationsGranted) "ACTIVE" else if (!permStatus.notificationsGranted) "PERM OFF" else "PAUSED",
+                            color = if (notifPrefs.enabled && permStatus.notificationsGranted) RrColors.Success else RrColors.Warning
+                        )
+                    }
+                ) {
+                    if (!permStatus.notificationsGranted) {
+                        RRAlertBanner(
+                            message = "Android notification permission is turned off. Enable it to receive mobile alerts.",
+                            severity = AlertBannerSeverity.WARNING,
+                            onRetry = onOpenPermissionCenter,
+                            horizontalPadding = 0.dp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    RRGroupedList(horizontalPadding = 0.dp) {
+                        RRSystemSettingRow(
+                            title = "Enable Mobile Alert Notifications",
+                            subtitle = "Mirrors Telegram-style alerts directly to your phone",
+                            checked = notifPrefs.enabled,
+                            onCheckedChange = { on -> vm.updateNotificationPrefs { it.copy(enabled = on) } }
+                        )
+                        RRDivider()
+                        RRSystemSettingRow(
+                            title = "Login & New Session Alerts",
+                            subtitle = "Instant alert with IP & device when someone signs in",
+                            checked = notifPrefs.loginAlerts,
+                            onCheckedChange = { on -> vm.updateNotificationPrefs { it.copy(loginAlerts = on) } }
+                        )
+                        RRDivider()
+                        RRSystemSettingRow(
+                            title = "Security & API Token Alerts",
+                            subtitle = "Password changes, token revocations & firewall denials",
+                            checked = notifPrefs.securityAlerts,
+                            onCheckedChange = { on -> vm.updateNotificationPrefs { it.copy(securityAlerts = on) } }
+                        )
+                        RRDivider()
+                        RRSystemSettingRow(
+                            title = "Node Offline & Incident Alerts",
+                            subtitle = "Alerts when a phone, Render, or GitHub node drops",
+                            checked = notifPrefs.nodeAlerts,
+                            onCheckedChange = { on -> vm.updateNotificationPrefs { it.copy(nodeAlerts = on) } }
+                        )
+                        RRDivider()
+                        RRSystemSettingRow(
+                            title = "Backups & Cloud Events",
+                            subtitle = "RRB3 backup completions & cloud runner updates",
+                            checked = notifPrefs.opsAlerts,
+                            onCheckedChange = { on -> vm.updateNotificationPrefs { it.copy(opsAlerts = on) } }
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        RRButtonPrimary(
+                            text = "Send Test Alert",
+                            onClick = {
+                                vm.sendTestMobileNotification()
+                                msg = "Test alert sent to your notification bar!"
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        RRButtonSecondary(
+                            text = "OS Perms",
+                            onClick = onOpenPermissionCenter
+                        )
+                    }
                 }
             }
 
@@ -2758,49 +3609,74 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Remote Node Cloud Sync & Privacy Maintenance
+            // 4. Remote Node Cloud Sync & Privacy Maintenance (Instant Auto-Save Toggles)
             if (uiState.authenticated && node != null) {
                 item {
-                    RRFlatSection(title = "Remote Node Settings & Privacy", subtitle = node.nodeName) {
-                        RRGroupedList(horizontalPadding = 0.dp) {
-                            RRSystemSettingRow("AOF Persistence Enabled", checked = remoteAof, onCheckedChange = { remoteAof = it })
-                            RRDivider()
-                            RRSystemSettingRow("Audit Log Writes", checked = remoteAuditWrites, onCheckedChange = { remoteAuditWrites = it })
-                            RRDivider()
-                            RRSystemSettingRow("Audit Log Reads (Verbose)", checked = remoteAuditReads, onCheckedChange = { remoteAuditReads = it })
-                            RRDivider()
-                            RRSystemSettingRow("Thermal Eco Mode", checked = remoteEco, onCheckedChange = { remoteEco = it })
-                            RRDivider()
-                            RRSystemSettingRow("Thermal Write Throttle", checked = remoteThrottle, onCheckedChange = { remoteThrottle = it })
-                            RRDivider()
-                            RRSystemSettingRow("Hide Sensitive Device IP/Host", checked = remoteHideSensitive, onCheckedChange = { remoteHideSensitive = it })
-                            RRDivider()
-                            RRSystemSettingRow("Redact Redis Values in Hub Logs", checked = remoteRedactValues, onCheckedChange = { remoteRedactValues = it })
+                    fun syncRemoteNodeSetting(patch: Map<String, Any?>, label: String, onRevert: () -> Unit) {
+                        scope.launch {
+                            runCatching { app.hubApi.saveNodeSettings(node.nodeId, patch) }
+                                .onSuccess { msg = label }
+                                .onFailure { onRevert(); err = it.message }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        RRTextInput(remotePipelineCap, { remotePipelineCap = it.filter { c -> c.isDigit() } }, "Max Pipeline Batch Size")
-                        Spacer(Modifier.height(8.dp))
-                        RRButtonPrimary("Save Node Settings & Privacy", onClick = {
-                            scope.launch {
-                                runCatching {
-                                    app.hubApi.saveNodeSettings(
-                                        node.nodeId,
-                                        mapOf(
-                                            "aofEnabled" to remoteAof,
-                                            "auditLogWrites" to remoteAuditWrites,
-                                            "auditLogReads" to remoteAuditReads,
-                                            "thermalEcoOn" to remoteEco,
-                                            "thermalThrottleOn" to remoteThrottle,
-                                            "maxPipelineSize" to (remotePipelineCap.toIntOrNull() ?: 200)
-                                        )
-                                    )
-                                    app.hubApi.saveNodePrivacy(
-                                        node.nodeId,
-                                        mapOf("hideSensitiveTelemetry" to remoteHideSensitive, "redactValuesInLogs" to remoteRedactValues)
-                                    )
-                                }.onSuccess { msg = "Synced remote node settings" }.onFailure { err = it.message }
-                            }
-                        }, modifier = Modifier.fillMaxWidth())
+                    }
+                    fun syncRemotePrivacy(nextHide: Boolean, nextRedact: Boolean, label: String, onRevert: () -> Unit) {
+                        scope.launch {
+                            runCatching {
+                                app.hubApi.saveNodePrivacy(
+                                    node.nodeId,
+                                    mapOf("hideSensitiveTelemetry" to nextHide, "redactValuesInLogs" to nextRedact)
+                                )
+                            }.onSuccess { msg = label }
+                                .onFailure { onRevert(); err = it.message }
+                        }
+                    }
+
+                    RRFlatSection(title = "Remote Node Settings & Privacy", subtitle = "${node.nodeName} · Instant toggle sync") {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            RRSystemSettingRow("AOF Persistence Enabled", checked = remoteAof, onCheckedChange = { next ->
+                                val prev = remoteAof; remoteAof = next
+                                syncRemoteNodeSetting(mapOf("aofEnabled" to next), "AOF Persistence: ${if (next) "ON" else "OFF"}") { remoteAof = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Audit Log Writes", checked = remoteAuditWrites, onCheckedChange = { next ->
+                                val prev = remoteAuditWrites; remoteAuditWrites = next
+                                syncRemoteNodeSetting(mapOf("auditLogWrites" to next), "Audit Log Writes: ${if (next) "ON" else "OFF"}") { remoteAuditWrites = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Audit Log Reads (Verbose)", checked = remoteAuditReads, onCheckedChange = { next ->
+                                val prev = remoteAuditReads; remoteAuditReads = next
+                                syncRemoteNodeSetting(mapOf("auditLogReads" to next), "Audit Log Reads: ${if (next) "ON" else "OFF"}") { remoteAuditReads = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Thermal Eco Mode", checked = remoteEco, onCheckedChange = { next ->
+                                val prev = remoteEco; remoteEco = next
+                                syncRemoteNodeSetting(mapOf("thermalEcoOn" to next), "Thermal Eco: ${if (next) "ON" else "OFF"}") { remoteEco = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Thermal Write Throttle", checked = remoteThrottle, onCheckedChange = { next ->
+                                val prev = remoteThrottle; remoteThrottle = next
+                                syncRemoteNodeSetting(mapOf("thermalThrottleOn" to next), "Thermal Throttle: ${if (next) "ON" else "OFF"}") { remoteThrottle = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Hide Sensitive Device IP/Host", checked = remoteHideSensitive, onCheckedChange = { next ->
+                                val prev = remoteHideSensitive; remoteHideSensitive = next
+                                syncRemotePrivacy(next, remoteRedactValues, "Hide Device IP: ${if (next) "ON" else "OFF"}") { remoteHideSensitive = prev }
+                            })
+                            RRDivider()
+                            RRSystemSettingRow("Redact Redis Values in Hub Logs", checked = remoteRedactValues, onCheckedChange = { next ->
+                                val prev = remoteRedactValues; remoteRedactValues = next
+                                syncRemotePrivacy(remoteHideSensitive, next, "Redact Log Values: ${if (next) "ON" else "OFF"}") { remoteRedactValues = prev }
+                            })
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RRTextInput(remotePipelineCap, { remotePipelineCap = it.filter { c -> c.isDigit() } }, "Max Pipeline Batch Size", modifier = Modifier.weight(1f))
+                            RRButtonPrimary("Apply", onClick = {
+                                val cap = remotePipelineCap.toIntOrNull()?.coerceIn(10, 500) ?: 200
+                                remotePipelineCap = cap.toString()
+                                syncRemoteNodeSetting(mapOf("maxPipelineSize" to cap), "Pipeline cap updated to $cap") {}
+                            })
+                        }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             RRButtonSecondary("Rotate Password", onClick = { confirmRotateMaster = true }, modifier = Modifier.weight(1f))
@@ -2816,10 +3692,31 @@ fun SettingsScreen(
                     RRFlatSection(title = "Personal BYO MongoDB", subtitle = byoStatus ?: "Loading status...") {
                         RRTextInput(byoUri, { byoUri = it }, "mongodb+srv://...", visualTransformation = PasswordVisualTransformation())
                         Spacer(Modifier.height(8.dp))
+                        val byoConnectedNow = byoStatus?.startsWith("Connected") == true
                         RRGroupedList(horizontalPadding = 0.dp) {
-                            RRSystemSettingRow("Use Personal DB for RRB3 Snapshots", checked = byoSnapshots, onCheckedChange = { byoSnapshots = it })
+                            RRSystemSettingRow("Use Personal DB for RRB3 Snapshots", checked = byoSnapshots, onCheckedChange = { next ->
+                                val prev = byoSnapshots
+                                byoSnapshots = next
+                                if (byoConnectedNow) {
+                                    scope.launch {
+                                        runCatching { app.hubApi.saveByoMongo(byoUri.trim(), next, byoBridge) }
+                                            .onSuccess { msg = "Personal DB Snapshots: ${if (next) "ON" else "OFF"}" }
+                                            .onFailure { byoSnapshots = prev; err = it.message }
+                                    }
+                                }
+                            })
                             RRDivider()
-                            RRSystemSettingRow("Use Personal DB for GitHub Bridge Queue", checked = byoBridge, onCheckedChange = { byoBridge = it })
+                            RRSystemSettingRow("Use Personal DB for GitHub Bridge Queue", checked = byoBridge, onCheckedChange = { next ->
+                                val prev = byoBridge
+                                byoBridge = next
+                                if (byoConnectedNow) {
+                                    scope.launch {
+                                        runCatching { app.hubApi.saveByoMongo(byoUri.trim(), byoSnapshots, next) }
+                                            .onSuccess { msg = "Personal DB Bridge Queue: ${if (next) "ON" else "OFF"}" }
+                                            .onFailure { byoBridge = prev; err = it.message }
+                                    }
+                                }
+                            })
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

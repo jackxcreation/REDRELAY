@@ -257,4 +257,17 @@ class HubUplinkFrameContractTest {
             tmpStore.delete()
         }
     }
+
+    @Test
+    fun `parseJsonObject handles live Hub frames without Void cast error`() {
+        val adminRaw = """{"type":"admin_op","op":"audit_list","reqId":"req_abc123","correlationId":"cid_1","timeoutMs":12000,"payload":{}}"""
+        val parsed = HubFrameContract.parseJsonObject(gson, adminRaw)
+        assertTrue(parsed != null)
+        assertEquals("admin_op", parsed!!["type"])
+        assertEquals("audit_list", parsed["op"])
+        assertEquals("req_abc123", HubFrameContract.reqIdOf(parsed))
+        val pingRaw = """{"type":"redis_cmd","db":0,"cmd":["PING"],"reqId":"req_p1","timeoutMs":10000}"""
+        val pingParsed = HubFrameContract.parseJsonObject(gson, pingRaw)
+        assertEquals(listOf("PING"), HubFrameContract.cmdOf(pingParsed!!))
+    }
 }

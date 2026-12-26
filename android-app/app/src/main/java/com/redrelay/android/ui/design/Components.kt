@@ -42,26 +42,11 @@ fun StatusPill(
     color: Color,
     modifier: Modifier = Modifier
 ) {
-    val reducedMotion = rememberReducedMotion()
-    val animColor by animateColorAsState(
-        targetValue = color,
-        animationSpec = RrMotionTokens.colorSpring(reducedMotion),
-        label = "statusPillColor"
-    )
-    val dotScale = remember { Animatable(1f) }
-    LaunchedEffect(label, color, reducedMotion) {
-        if (!reducedMotion) {
-            dotScale.snapTo(0.55f)
-            dotScale.animateTo(1f, RrMotionTokens.bouncySpring())
-        } else {
-            dotScale.snapTo(1f)
-        }
-    }
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(animColor.copy(alpha = 0.14f))
-            .border(1.dp, animColor.copy(alpha = 0.36f), CircleShape)
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.36f), CircleShape)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -69,15 +54,16 @@ fun StatusPill(
         Box(
             modifier = Modifier
                 .size(5.dp)
-                .graphicsLayer { scaleX = dotScale.value; scaleY = dotScale.value }
                 .clip(CircleShape)
-                .background(animColor)
+                .background(color)
         )
-        RrMorphText(
+        Text(
             text = label,
-            color = animColor,
+            color = color,
             style = MaterialTheme.typography.labelSmall,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -105,17 +91,11 @@ fun KeyValueRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        val reducedMotion = rememberReducedMotion()
-        val animValueColor by animateColorAsState(
-            targetValue = valueColor,
-            animationSpec = RrMotionTokens.colorSpring(reducedMotion),
-            label = "keyValueColor"
-        )
-        RrMorphText(
+        Text(
             text = value,
             style = MaterialTheme.typography.labelMedium,
             fontFamily = FontFamily.Monospace,
-            color = animValueColor,
+            color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import com.redrelay.android.ui.design.RRBottomSheet
+import com.redrelay.android.ui.design.RrLivePulsePill
 import com.redrelay.android.ui.design.RrPullToRefresh
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -55,8 +56,10 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -100,6 +103,7 @@ import com.redrelay.android.ui.design.RrShapes
 import com.redrelay.android.ui.design.StaggeredEntrance
 import com.redrelay.android.ui.design.StatusPill
 import com.redrelay.android.ui.design.rememberReducedMotion
+import com.redrelay.android.ui.state.LiveUiCache
 import com.redrelay.android.ui.state.RedRelayUiState
 import java.time.Instant
 import java.time.LocalDate
@@ -109,6 +113,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -137,11 +142,15 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     val reducedMotion = rememberReducedMotion()
 
     var tab by remember { mutableStateOf(DbTab.DATABASES) }
-    var dbs by remember { mutableStateOf<List<DbRecord>>(emptyList()) }
-    var nodes by remember { mutableStateOf<List<DbNodeOption>>(emptyList()) }
-    var schedules by remember { mutableStateOf<List<DbScheduleRecord>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
+    val cachedDbs = remember { LiveUiCache.get<List<DbRecord>>("dbreg:dbs") }
+    var dbs by remember { mutableStateOf(cachedDbs ?: emptyList()) }
+    var nodes by remember { mutableStateOf(LiveUiCache.get<List<DbNodeOption>>("dbreg:nodes") ?: emptyList()) }
+    var schedules by remember { mutableStateOf(LiveUiCache.get<List<DbScheduleRecord>>("dbreg:sched") ?: emptyList()) }
+    var loaded by remember { mutableStateOf(cachedDbs != null) }
     var refreshing by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
     var busy by remember { mutableStateOf<String?>(null) }
     var errMsg by remember { mutableStateOf<String?>(null) }
     var okMsg by remember { mutableStateOf<String?>(null) }
@@ -189,22 +198,31 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     val toNode = nodes.firstOrNull { it.id == toNodeId }
     val sameNode = toNodeId != null && fromNodeIds.size == 1 && fromNodeIds[0] == toNodeId
 
-    suspend fun loadAll() {
-        refreshing = true
+    suspend fun loadAll(silent: Boolean = true) {
+        if (silent && (syncInFlight || busy != null)) return
+        if (!silent && !loaded) refreshing = true
+        syncInFlight = true
         runCatching { app.hubApi.getDbRegistry() }
             .onSuccess { snap ->
                 dbs = snap.dbs
                 nodes = snap.nodes
+                LiveUiCache.put("dbreg:dbs", snap.dbs)
+                LiveUiCache.put("dbreg:nodes", snap.nodes)
                 selectedIds = selectedIds.intersect(snap.dbs.map { it.id }.toSet())
                 loaded = true
+                lastSyncedAtMs = System.currentTimeMillis()
             }
-            .onFailure { errMsg = it.message ?: "Failed to load databases from hub"; loaded = true }
-        runCatching { app.hubApi.getDbSchedules() }
-            .onSuccess { schedules = it }
             .onFailure {
-                if (errMsg == null) errMsg = it.message ?: "Failed to load schedules from hub"
+                if (!silent) errMsg = it.message ?: "Failed to load databases from hub"
+                loaded = true
             }
-        refreshing = false
+        runCatching { app.hubApi.getDbSchedules() }
+            .onSuccess { schedules = it; LiveUiCache.put("dbreg:sched", it) }
+            .onFailure {
+                if (!silent && errMsg == null) errMsg = it.message ?: "Failed to load schedules from hub"
+            }
+        if (!silent) refreshing = false
+        syncInFlight = false
     }
 
     fun runAction(key: String, block: suspend () -> Unit) {
@@ -222,7 +240,15 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     }
 
     LaunchedEffect(uiState.authenticated) {
-        if (uiState.authenticated && !loaded) loadAll()
+        if (uiState.authenticated && !loaded) loadAll(silent = false)
+    }
+
+    LaunchedEffect(uiState.authenticated, liveEnabled) {
+        if (!uiState.authenticated || !liveEnabled) return@LaunchedEffect
+        while (true) {
+            delay(6000L)
+            loadAll(silent = true)
+        }
     }
 
     // --- Sheets & dialogs ---
@@ -439,19 +465,29 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     }
 
     val listState = rememberLazyListState()
-    val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+    val isScrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
 
     Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
             title = "DBs & Live Switch",
             subtitle = if (uiState.authenticated) {
-                "${dbs.size} databases • ${nodes.count { it.online }}/${nodes.size} nodes online"
+                "${dbs.size} databases · ${nodes.count { it.online }}/${nodes.size} nodes online"
             } else {
                 "Hub sign-in required"
             },
             elevatedOnScroll = isScrolled,
-            onBack = onBack
+            onBack = onBack,
+            trailingActions = {
+                if (uiState.authenticated) {
+                    RrLivePulsePill(
+                        isLive = liveEnabled,
+                        isSyncing = syncInFlight,
+                        lastSyncedAtMs = lastSyncedAtMs,
+                        onToggle = { liveEnabled = !liveEnabled }
+                    )
+                }
+            }
         )
 
         if (!uiState.authenticated) {
@@ -568,9 +604,7 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                     RRChip("Clear selection", selectedIds.isEmpty(), {
                                         selectedIds = emptySet()
                                     }, RrColors.TextSecondary)
-                                    if (refreshing) {
-                                        StatusPill("REFRESHING", RrColors.Info)
-                                    }
+                                    // Pure live sync — no jarring REFRESHING pill.
                                 }
                             }
                         }
@@ -1068,7 +1102,7 @@ fun DbRegistryScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     }
 
     AnimatedVisibility(
-        visible = uiState.authenticated && !listState.isScrollInProgress,
+        visible = uiState.authenticated,
         enter = fadeIn(RrMotionTokens.snappySpring(reducedMotion)) + scaleIn(RrMotionTokens.bouncySpring(reducedMotion), initialScale = 0.85f),
         exit = fadeOut(RrMotionTokens.snappySpring(reducedMotion)) + scaleOut(RrMotionTokens.snappySpring(reducedMotion), targetScale = 0.85f),
         modifier = Modifier

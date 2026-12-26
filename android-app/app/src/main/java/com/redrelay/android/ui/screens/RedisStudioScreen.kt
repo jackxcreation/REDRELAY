@@ -3,8 +3,14 @@ package com.redrelay.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -52,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -109,6 +116,7 @@ import com.redrelay.android.ui.design.rrLiquidGlass
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.redrelay.android.ui.state.LiveUiCache
 import com.redrelay.android.ui.state.RedRelayUiState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -120,14 +128,17 @@ private enum class StudioSubTab(val label: String) {
     PIPELINE("Pipeline"),
     PUBSUB("Pub/Sub"),
     SNIPPETS("Macros"),
-    INSIGHTS("Insights")
+    INSIGHTS("Insights"),
+    DB_SWITCH("DB Switch")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RedisStudioScreen(
     uiState: RedRelayUiState,
-    onClearRequestedDb: () -> Unit = {}
+    onClearRequestedDb: () -> Unit = {},
+    initialSubTab: String? = null,
+    onConsumeInitialSubTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as RedRelayApp
@@ -151,6 +162,13 @@ fun RedisStudioScreen(
         }
     }
 
+    LaunchedEffect(initialSubTab) {
+        if (initialSubTab == "db_switch") {
+            studioTab = StudioSubTab.DB_SWITCH
+            onConsumeInitialSubTab()
+        }
+    }
+
     var errMsg by remember { mutableStateOf<String?>(null) }
     var okMsg by remember { mutableStateOf<String?>(null) }
 
@@ -160,11 +178,12 @@ fun RedisStudioScreen(
     var ttlFilter by remember { mutableStateOf("all") } // all, expiring, permanent, soon
     var sortBy by remember { mutableStateOf("name") } // name, mem_desc, ttl_asc, type
     var delimiter by remember { mutableStateOf(":") }
-    var folderPrefixes by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var bookmarks by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var dbSize by remember { mutableLongStateOf(0L) }
-    var nextCursor by remember { mutableStateOf("0") }
-    var keysList by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    val redisCacheKey = "redis_${if (useRemote) activeRemote?.nodeId ?: "rem" else "loc"}_db$selectedDb"
+    var folderPrefixes by remember(redisCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$redisCacheKey:folders") ?: emptyList()) }
+    var bookmarks by remember(redisCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$redisCacheKey:pins") ?: emptyList()) }
+    var dbSize by remember(redisCacheKey) { mutableLongStateOf(LiveUiCache.get<Long>("$redisCacheKey:size") ?: 0L) }
+    var nextCursor by remember(redisCacheKey) { mutableStateOf("0") }
+    var keysList by remember(redisCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$redisCacheKey:keys") ?: emptyList()) }
     var scanning by remember { mutableStateOf(false) }
     var scanActionState by remember { mutableStateOf(RrActionState.IDLE) }
     var cliActionState by remember { mutableStateOf(RrActionState.IDLE) }
@@ -229,9 +248,12 @@ fun RedisStudioScreen(
         }
     }
 
-    suspend fun runScan(appendCursor: String? = null) {
-        scanning = true; errMsg = null
-        scanActionState = RrActionState.LOADING
+    suspend fun runScan(appendCursor: String? = null, silent: Boolean = true) {
+        if (silent && scanning) return
+        if (!silent && keysList.isEmpty()) {
+            scanning = true; errMsg = null
+            scanActionState = RrActionState.LOADING
+        }
         try {
             val cursorToUse = appendCursor ?: "0"
             val res: Map<*, *> = if (useRemote && activeRemote != null) {
@@ -277,17 +299,25 @@ fun RedisStudioScreen(
                     else -> list.sortedBy { it["key"]?.toString().orEmpty() }
                 }
             }
-            keysList = if (appendCursor != null) (keysList + filteredLocal).distinctBy { it["key"]?.toString() } else filteredLocal
-            if (appendCursor == null) selectedKeys.clear()
-            scanActionState = RrActionState.SUCCESS
+            val nextKeys = if (appendCursor != null) (keysList + filteredLocal).distinctBy { it["key"]?.toString() } else filteredLocal
+            keysList = nextKeys
+            LiveUiCache.put("$redisCacheKey:keys", nextKeys)
+            LiveUiCache.put("$redisCacheKey:size", dbSize)
+            LiveUiCache.put("$redisCacheKey:folders", folderPrefixes)
+            if (appendCursor == null && !silent) selectedKeys.clear()
+            if (!silent) scanActionState = RrActionState.SUCCESS
         } catch (e: Exception) {
-            errMsg = e.message ?: "Scan failed"
-            scanActionState = RrActionState.FAILURE
+            if (!silent) {
+                errMsg = e.message ?: "Scan failed"
+                scanActionState = RrActionState.FAILURE
+            }
         } finally {
             scanning = false
-            scope.launch {
-                delay(1500)
-                if (scanActionState != RrActionState.LOADING) scanActionState = RrActionState.IDLE
+            if (!silent) {
+                scope.launch {
+                    delay(1500)
+                    if (scanActionState != RrActionState.LOADING) scanActionState = RrActionState.IDLE
+                }
             }
         }
     }
@@ -319,10 +349,21 @@ fun RedisStudioScreen(
     LaunchedEffect(useRemote, activeRemote?.nodeId, selectedDb, sortBy, ttlFilter) {
         coroutineScope {
             if ((useRemote && activeRemote != null) || (!useRemote && canUseLocal)) {
-                launch { runScan() }
+                launch { runScan(silent = keysList.isNotEmpty()) }
                 launch { loadBookmarks() }
             }
             launch { loadSnippetsAndHistory() }
+        }
+    }
+
+    LaunchedEffect(studioTab, useRemote, activeRemote?.nodeId, selectedDb, scanPattern, typeFilter, ttlFilter, sortBy) {
+        if (studioTab != StudioSubTab.BROWSER) return@LaunchedEffect
+        if (!((useRemote && activeRemote != null) || (!useRemote && canUseLocal))) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            if (selectedKeys.isEmpty() && inspectedKey == null && !showAddDialog && !showImportSheet && nextCursor == "0") {
+                runScan(silent = true)
+            }
         }
     }
 
@@ -495,7 +536,7 @@ fun RedisStudioScreen(
     var showDbPickerSheet by remember { mutableStateOf(false) }
     var showFiltersAndToolsSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+    val isScrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
     val hasActiveFilter = typeFilter != "all" || sortBy != "name" || ttlFilter != "all"
     val reducedMotion = rememberReducedMotion()
 
@@ -633,6 +674,31 @@ fun RedisStudioScreen(
         }
     }
 
+    BackHandler(enabled = studioTab == StudioSubTab.DB_SWITCH) {
+        studioTab = StudioSubTab.BROWSER
+    }
+
+    AnimatedContent(
+        targetState = studioTab == StudioSubTab.DB_SWITCH,
+        transitionSpec = {
+            if (reducedMotion) {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            } else if (targetState) {
+                (slideInHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { it / 4 } + fadeIn(RrMotionTokens.snappySpring())) togetherWith
+                    (slideOutHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { -it / 6 } + fadeOut(RrMotionTokens.snappySpring()))
+            } else {
+                (slideInHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { -it / 6 } + fadeIn(RrMotionTokens.snappySpring())) togetherWith
+                    (slideOutHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { it / 4 } + fadeOut(RrMotionTokens.snappySpring()))
+            }
+        },
+        label = "redisDbSwitchTransition"
+    ) { inDbSwitch ->
+    if (inDbSwitch) {
+        DbRegistryScreen(
+            uiState = uiState,
+            onBack = { studioTab = StudioSubTab.BROWSER }
+        )
+    } else {
     Box(modifier = Modifier.fillMaxSize().imePadding()) {
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -792,73 +858,68 @@ fun RedisStudioScreen(
                             )
                         }
                     } else {
-                        item {
-                            RRGroupedList {
-                                keysList.forEachIndexed { idx, itemMap ->
-                                    if (idx > 0) RRDivider()
-                                    val k = itemMap["key"]?.toString().orEmpty()
-                                    val t = itemMap["type"]?.toString() ?: "string"
-                                    val ttl = (itemMap["ttl"] as? Number)?.toLong() ?: -1L
-                                    val mem = (itemMap["memBytes"] as? Number)?.toLong() ?: 0L
-                                    val checked = k in selectedKeys
-
-                                    StaggeredEntrance(index = idx) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                scope.launch {
-                                                    runCatching {
-                                                        val res = if (useRemote && activeRemote != null) {
-                                                            @Suppress("UNCHECKED_CAST")
-                                                            (app.hubApi.nodeAdminOp(activeRemote.nodeId, "key_get", mapOf("db" to selectedDb, "key" to k))["data"] as? Map<String, Any?>)
-                                                                ?: emptyMap()
-                                                        } else {
-                                                            @Suppress("UNCHECKED_CAST")
-                                                            app.redisManager.handleAdminOp("key_get", mapOf("db" to selectedDb, "key" to k)) as Map<String, Any?>
-                                                        }
-                                                        inspectedKey = res
-                                                    }.onFailure { errMsg = it.message }
-                                                }
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        val typeAccent = when (t.lowercase()) {
-                                            "string" -> RrColors.Info
-                                            "hash" -> RrColors.Purple
-                                            "list" -> RrColors.Success
-                                            "set" -> RrColors.Warning
-                                            "zset" -> RrColors.Crimson
-                                            else -> RrColors.TextSecondary
-                                        }
-                                        val typeShort = when (t.lowercase()) {
-                                            "string" -> "STR"
-                                            "hash" -> "HASH"
-                                            "list" -> "LIST"
-                                            "set" -> "SET"
-                                            "zset" -> "ZSET"
-                                            else -> t.uppercase()
-                                        }
-                                        RRCheckbox(
-                                            checked = checked,
-                                            onCheckedChange = { isChk -> if (isChk) selectedKeys.add(k) else selectedKeys.remove(k) }
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(k, style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("TTL ${if (ttl < 0) "∞" else "${ttl}s"} • ${mem}B", style = MaterialTheme.typography.bodySmall, color = RrColors.TextTertiary)
-                                        }
-                                        StatusPill(typeShort, typeAccent)
-                                    }
-                                    }
-                                }
+                        items(keysList, key = { it["key"]?.toString() ?: it.hashCode().toString() }) { itemMap ->
+                            val k = itemMap["key"]?.toString().orEmpty()
+                            val t = itemMap["type"]?.toString() ?: "string"
+                            val ttl = (itemMap["ttl"] as? Number)?.toLong() ?: -1L
+                            val mem = (itemMap["memBytes"] as? Number)?.toLong() ?: 0L
+                            val checked = k in selectedKeys
+                            val typeAccent = when (t.lowercase()) {
+                                "string" -> RrColors.Info
+                                "hash" -> RrColors.Purple
+                                "list" -> RrColors.Success
+                                "set" -> RrColors.Warning
+                                "zset" -> RrColors.Crimson
+                                else -> RrColors.TextSecondary
                             }
-                            if (nextCursor != "0" && nextCursor.isNotBlank()) {
-                                Spacer(Modifier.height(10.dp))
+                            val typeShort = when (t.lowercase()) {
+                                "string" -> "STR"
+                                "hash" -> "HASH"
+                                "list" -> "LIST"
+                                "set" -> "SET"
+                                "zset" -> "ZSET"
+                                else -> t.uppercase()
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .rrLiquidGlass(shape = RrShapes.small, elevated = false)
+                                    .clickable {
+                                        scope.launch {
+                                            runCatching {
+                                                val res = if (useRemote && activeRemote != null) {
+                                                    @Suppress("UNCHECKED_CAST")
+                                                    (app.hubApi.nodeAdminOp(activeRemote.nodeId, "key_get", mapOf("db" to selectedDb, "key" to k))["data"] as? Map<String, Any?>)
+                                                        ?: emptyMap()
+                                                } else {
+                                                    @Suppress("UNCHECKED_CAST")
+                                                    app.redisManager.handleAdminOp("key_get", mapOf("db" to selectedDb, "key" to k)) as Map<String, Any?>
+                                                }
+                                                inspectedKey = res
+                                            }.onFailure { errMsg = it.message }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RRCheckbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChk -> if (isChk) selectedKeys.add(k) else selectedKeys.remove(k) }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(k, style = MaterialTheme.typography.titleSmall, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("TTL ${if (ttl < 0) "∞" else "${ttl}s"} · ${mem}B", style = MaterialTheme.typography.bodySmall, color = RrColors.TextTertiary)
+                                }
+                                StatusPill(typeShort, typeAccent)
+                            }
+                        }
+                        if (nextCursor != "0" && nextCursor.isNotBlank()) {
+                            item {
                                 RRButtonSecondary(
                                     text = "Scan More (Cursor $nextCursor)",
-                                    onClick = { scope.launch { runScan(appendCursor = nextCursor) } },
+                                    onClick = { scope.launch { runScan(appendCursor = nextCursor, silent = false) } },
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
                                 )
                             }
@@ -1196,14 +1257,15 @@ fun RedisStudioScreen(
                         }
                     }
                 }
+                StudioSubTab.DB_SWITCH -> Unit
             }
         }
         }
     }
 
-    // Crimson Gradient FAB (+ Add Key) — hidden when empty state already renders its own + Add Key CTA
+    // Crimson Gradient FAB (+ Add Key)
     AnimatedVisibility(
-        visible = studioTab == StudioSubTab.BROWSER && (useRemote || canUseLocal) && keysList.isNotEmpty() && selectedKeys.isEmpty() && !listState.isScrollInProgress,
+        visible = studioTab == StudioSubTab.BROWSER && (useRemote || canUseLocal) && keysList.isNotEmpty() && selectedKeys.isEmpty(),
         enter = fadeIn(RrMotionTokens.snappySpring(reducedMotion)) + scaleIn(RrMotionTokens.bouncySpring(reducedMotion), initialScale = 0.85f),
         exit = fadeOut(RrMotionTokens.snappySpring(reducedMotion)) + scaleOut(RrMotionTokens.snappySpring(reducedMotion), targetScale = 0.85f),
         modifier = Modifier
@@ -1287,6 +1349,8 @@ fun RedisStudioScreen(
                 Icon(Icons.Outlined.Close, contentDescription = "Clear selection", tint = RrColors.TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
+    }
+    }
     }
     }
 }

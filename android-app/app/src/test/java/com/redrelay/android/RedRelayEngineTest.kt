@@ -107,6 +107,14 @@ class RedRelayEngineTest {
                 // Snapshot persistence test
                 server.saveSnapshotToDisk(tmpStore)
                 assertTrue(tmpStore.exists() && tmpStore.readText().startsWith("RRDB0001"))
+                // snapshot round-trip reload restores keys without Void cast error
+                val server2 = EmbeddedRedisServer(tmpStore) { cfg }
+                server2.loadSnapshotFromDisk(tmpStore)
+                val tmpStore2 = File.createTempFile("rr_engine_reload_", ".json").apply { deleteOnExit() }
+                server2.saveSnapshotToDisk(tmpStore2)
+                val reloadedJson = tmpStore2.readText()
+                assertTrue("Expected reloaded snapshot to contain key k1", reloadedJson.contains("\"k1\""))
+                assertTrue("Expected reloaded snapshot to contain value v1", reloadedJson.contains("\"v1\""))
 
                 // Write fencing enforcement test
                 cfg.writeFenced = true

@@ -80,6 +80,7 @@
           "</div>" +
           '<div class="flex gap-6 wrap items-center">' +
             '<button type="button" class="btn btn-sm" id="rrFltLinkBtn">+ Link Device</button>' +
+            '<a href="/download/android" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm" title="Download official RedRelay Android APK">' + IC.dl + ' Android APK</a>' +
             '<button type="button" class="btn btn-cyan btn-sm" id="rrFltPingAllBtn">' + IC.bolt + " Ping All</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrFltSyncAllBtn">' + IC.sync + " Sync All</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrFltBgsaveAllBtn">' + IC.save + " Fleet BGSAVE</button>" +
@@ -291,7 +292,8 @@
       const isAct = n.nodeId === activeId;
       const sel = selectedNodeIds.has(n.nodeId);
       const pr = pingResultsMap[n.nodeId];
-      const platLabel = n.platform === "termux" ? "ANDROID" : n.platform.toUpperCase();
+      const isNativeApp = n.clientOrigin === "android_app" || (n.profile && (n.profile.clientSource === "android_app" || n.profile.appPackage === "com.redrelay.android")) || String(n.agentVersion || "").toLowerCase().includes("android");
+      const platLabel = isNativeApp ? "ANDROID APP" : (n.platform === "termux" ? "TERMUX CLI" : n.platform.toUpperCase());
       const cls = "rr-flt-card" + (isAct ? " is-active" : "") + (n.maintenance ? " is-maint" : "");
       return '<div class="' + cls + '" style="animation-delay:' + Math.min(idx * 30, 180) + 'ms;">' +
         '<div class="rr-flt-card-head">' +

@@ -62,6 +62,8 @@ import com.redrelay.android.ui.design.RRNavigationDrawer
 import com.redrelay.android.ui.design.RRNavigationRail
 import com.redrelay.android.ui.design.RRConfirmationDialog
 import com.redrelay.android.ui.design.RRToast
+import com.redrelay.android.ui.design.RrInAppAlertDropBanner
+import com.redrelay.android.ui.design.RrSyncPulseStrip
 import com.redrelay.android.ui.design.RedRelayAtmosphericBackdrop
 import com.redrelay.android.ui.design.RedRelayDesignTheme
 import com.redrelay.android.ui.design.RedRelayOpeningSequence
@@ -74,6 +76,7 @@ import com.redrelay.android.ui.navigation.DeepLinkTarget
 import com.redrelay.android.ui.navigation.MoreRoute
 import com.redrelay.android.ui.navigation.PrimaryTab
 import com.redrelay.android.ui.navigation.parseRedRelayDeepLink
+import com.redrelay.android.ui.navigation.parseRedRelayDeepLinkString
 import com.redrelay.android.ui.screens.AccountSecurityScreen
 import com.redrelay.android.ui.screens.ActivityLogsScreen
 import com.redrelay.android.ui.screens.BackupsScreen
@@ -173,6 +176,20 @@ class MainActivity : ComponentActivity() {
         parseRedRelayDeepLink(intent.data)?.let { pendingDeepLink = it }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::viewModel.isInitialized) {
+            viewModel.setForegroundActive(true)
+        }
+    }
+
+    override fun onStop() {
+        if (::viewModel.isInitialized) {
+            viewModel.setForegroundActive(false)
+        }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         if (::viewModel.isInitialized) {
@@ -260,9 +277,25 @@ private fun RedRelayRootApp(
     val activeTab = PrimaryTab.entries.firstOrNull { it.name == activeTabName } ?: PrimaryTab.OVERVIEW
     var moreRoute by remember { mutableStateOf<MoreRoute>(MoreRoute.HubMenu) }
     var inspectedFleetNodeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedFleetSection by rememberSaveable { mutableStateOf<String?>(null) }
+    var requestedRedisSubTab by rememberSaveable { mutableStateOf<String?>(null) }
     val recentMoreIds = remember { mutableStateListOf<String>() }
 
     fun navigateMore(route: MoreRoute) {
+        when (route) {
+            is MoreRoute.Integrations -> {
+                requestedFleetSection = route.initialTab
+                inspectedFleetNodeId = null
+                activeTabName = PrimaryTab.FLEET.name
+                return
+            }
+            MoreRoute.DbLiveSwitch -> {
+                requestedRedisSubTab = "db_switch"
+                activeTabName = PrimaryTab.REDIS.name
+                return
+            }
+            else -> Unit
+        }
         if (route != MoreRoute.HubMenu && route !is MoreRoute.LegacyWebFallback) {
             recentMoreIds.remove(route.id)
             recentMoreIds.add(0, route.id)
@@ -279,8 +312,18 @@ private fun RedRelayRootApp(
                 vm.selectNode(deepLink.nodeId)
                 inspectedFleetNodeId = deepLink.nodeId
             }
-            if (deepLink.moreRoute != null) {
-                navigateMore(deepLink.moreRoute)
+            when (val mr = deepLink.moreRoute) {
+                is MoreRoute.Integrations -> {
+                    requestedFleetSection = mr.initialTab
+                    inspectedFleetNodeId = null
+                    activeTabName = PrimaryTab.FLEET.name
+                }
+                MoreRoute.DbLiveSwitch -> {
+                    requestedRedisSubTab = "db_switch"
+                    activeTabName = PrimaryTab.REDIS.name
+                }
+                null -> Unit
+                else -> navigateMore(mr)
             }
             if (!deepLink.pairCode.isNullOrBlank() && uiState.authenticated) {
                 pendingPairCode = deepLink.pairCode
@@ -358,10 +401,8 @@ private fun RedRelayRootApp(
                                 if (reducedMotion) {
                                     fadeIn(snap()) togetherWith fadeOut(snap())
                                 } else {
-                                    (fadeIn(RrMotionTokens.snappySpring()) +
-                                        slideInVertically(RrMotionTokens.intOffsetSpring(reducedMotion)) { it / 40 } +
-                                        scaleIn(RrMotionTokens.snappySpring(), initialScale = 0.985f)) togetherWith
-                                        fadeOut(RrMotionTokens.snappySpring())
+                                    fadeIn(androidx.compose.animation.core.tween(110)) togetherWith
+                                        fadeOut(androidx.compose.animation.core.tween(65))
                                 }
                             },
                             label = "primaryTabTransition"
@@ -381,10 +422,21 @@ private fun RedRelayRootApp(
                                     onOpenPerf = { navigateMore(MoreRoute.Performance) },
                                     onOpenLogs = { navigateMore(MoreRoute.ActivityLogs) },
                                     onOpenSettings = { navigateMore(MoreRoute.Settings) },
-                                    onOpenRender = { navigateMore(MoreRoute.Integrations("render")) },
-                                    onOpenGithub = { navigateMore(MoreRoute.Integrations("github")) },
+                                    onOpenRender = {
+                                        requestedFleetSection = "render"
+                                        inspectedFleetNodeId = null
+                                        activeTabName = PrimaryTab.FLEET.name
+                                    },
+                                    onOpenGithub = {
+                                        requestedFleetSection = "github"
+                                        inspectedFleetNodeId = null
+                                        activeTabName = PrimaryTab.FLEET.name
+                                    },
                                     onOpenTokens = { navigateMore(MoreRoute.TokensAndApps) },
-                                    onOpenDbSwitch = { navigateMore(MoreRoute.DbLiveSwitch) },
+                                    onOpenDbSwitch = {
+                                        requestedRedisSubTab = "db_switch"
+                                        activeTabName = PrimaryTab.REDIS.name
+                                    },
                                     onOpenAdminVault = {
                                         navigateMore(MoreRoute.LegacyWebFallback("${uiState.config.hubUrl}/console", "Founder Web Vault"))
                                     }
@@ -403,9 +455,11 @@ private fun RedRelayRootApp(
                                         vm.selectNode(nid)
                                         navigateMore(MoreRoute.Backups)
                                     },
-                                    onOpenRender = { navigateMore(MoreRoute.Integrations("render")) },
-                                    onOpenGithub = { navigateMore(MoreRoute.Integrations("github")) },
-                                    onOpenLogin = { authRoute = AuthRoute.Login; vm.logout() }
+                                    onOpenRender = { requestedFleetSection = "render" },
+                                    onOpenGithub = { requestedFleetSection = "github" },
+                                    onOpenLogin = { authRoute = AuthRoute.Login; vm.logout() },
+                                    initialSection = requestedFleetSection,
+                                    onConsumeInitialSection = { requestedFleetSection = null }
                                 )
                                 PrimaryTab.LOCAL_NODE -> LocalNodeScreen(
                                     uiState = uiState,
@@ -417,7 +471,9 @@ private fun RedRelayRootApp(
                                 )
                                 PrimaryTab.REDIS -> RedisStudioScreen(
                                     uiState = uiState,
-                                    onClearRequestedDb = { vm.clearRequestedRedisDb() }
+                                    onClearRequestedDb = { vm.clearRequestedRedisDb() },
+                                    initialSubTab = requestedRedisSubTab,
+                                    onConsumeInitialSubTab = { requestedRedisSubTab = null }
                                 )
                                 PrimaryTab.MORE -> AnimatedContent(
                                     targetState = moreRoute,
@@ -462,12 +518,18 @@ private fun RedRelayRootApp(
                                         onRefreshPerms = onRefreshPerms,
                                         onBack = { moreRoute = MoreRoute.HubMenu }
                                     )
-                                    MoreRoute.Diagnostics -> HardwareDiagnosticsScreen(
-                                        uiState = uiState,
-                                        permStatus = permStatus,
-                                        onOpenPermissionCenter = { navigateMore(MoreRoute.Permissions) },
-                                        onBack = { moreRoute = MoreRoute.HubMenu }
-                                    )
+                                    MoreRoute.Diagnostics -> {
+                                        val liveHw by vm.localHardwareFlow.collectAsState()
+                                        val diagState = remember(uiState, liveHw) {
+                                            if (liveHw.isNotEmpty()) uiState.copy(localHardware = liveHw) else uiState
+                                        }
+                                        HardwareDiagnosticsScreen(
+                                            uiState = diagState,
+                                            permStatus = permStatus,
+                                            onOpenPermissionCenter = { navigateMore(MoreRoute.Permissions) },
+                                            onBack = { moreRoute = MoreRoute.HubMenu }
+                                        )
+                                    }
                                     MoreRoute.Support -> SupportScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
                                     MoreRoute.GuidesAndStatus -> SetupGuidesAndStatusScreen(
                                         uiState = uiState,
@@ -495,12 +557,49 @@ private fun RedRelayRootApp(
                             }
                         }
 
+                        // Ultra-thin live sync laser sweep (isolated leaf recomposition!)
+                        LiveSyncOverlay(
+                            vm = vm,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+
                         // Global Non-Blocking Toast Banner
                         val bannerMsg = uiState.globalError ?: uiState.globalSuccess
                         RRToast(
                             message = bannerMsg,
                             isError = uiState.globalError != null,
                             onDismiss = { vm.clearBanners() },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+
+                        // Telegram-style Live In-App Alert Drop Banner (Login, Security, Node & Cloud)
+                        val liveAlertBanner by vm.inAppAlert.collectAsState()
+                        RrInAppAlertDropBanner(
+                            alert = liveAlertBanner,
+                            onOpen = { deepLinkUri ->
+                                vm.dismissInAppAlert()
+                                parseRedRelayDeepLinkString(deepLinkUri)?.let { target ->
+                                    activeTabName = target.tab.name
+                                    if (target.nodeId != null) {
+                                        vm.selectNode(target.nodeId)
+                                        inspectedFleetNodeId = target.nodeId
+                                    }
+                                    when (val mr = target.moreRoute) {
+                                        is MoreRoute.Integrations -> {
+                                            requestedFleetSection = mr.initialTab
+                                            inspectedFleetNodeId = null
+                                            activeTabName = PrimaryTab.FLEET.name
+                                        }
+                                        MoreRoute.DbLiveSwitch -> {
+                                            requestedRedisSubTab = "db_switch"
+                                            activeTabName = PrimaryTab.REDIS.name
+                                        }
+                                        null -> Unit
+                                        else -> navigateMore(mr)
+                                    }
+                                }
+                            },
+                            onDismiss = { vm.dismissInAppAlert() },
                             modifier = Modifier.align(Alignment.TopCenter)
                         )
                     }
@@ -549,4 +648,10 @@ private fun RedRelayRootApp(
             }
         }
     }
+}
+
+@Composable
+private fun LiveSyncOverlay(vm: RedRelayViewModel, modifier: Modifier = Modifier) {
+    val syncing by vm.liveSyncInFlightFlow.collectAsState()
+    RrSyncPulseStrip(visible = syncing, modifier = modifier)
 }

@@ -1,8 +1,15 @@
 package com.redrelay.android.ui.screens
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Bolt
@@ -51,6 +59,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +72,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -104,6 +116,15 @@ import com.redrelay.android.ui.design.RRTextInput
 import com.redrelay.android.ui.design.RRTopAppBar
 import com.redrelay.android.ui.design.RrActionState
 import com.redrelay.android.ui.design.RrColors
+import com.redrelay.android.ui.design.LiveChartSeries
+import com.redrelay.android.ui.design.RrAnimatedGaugeRing
+import com.redrelay.android.ui.design.RrLatencyPathVisualizer
+import com.redrelay.android.ui.design.RrLivePulsePill
+import com.redrelay.android.ui.design.RrActivityTimelineItem
+import com.redrelay.android.ui.design.RrHubActivityTimelineItem
+import com.redrelay.android.ui.design.RrLiveTrafficPulseBar
+import com.redrelay.android.ui.design.RrMultiSeriesLiveChart
+import com.redrelay.android.ui.design.parseAuditActivityLine
 import com.redrelay.android.ui.design.RrMorphText
 import com.redrelay.android.ui.design.RrMotionTokens
 import com.redrelay.android.ui.design.RrPullToRefresh
@@ -186,13 +207,7 @@ fun OverviewScreen(
         onError = { actionErr = it }
     )
 
-    LaunchedEffect(uiState.authenticated, autoSyncSec, activeNode?.nodeId) {
-        if (!uiState.authenticated || autoSyncSec <= 0) return@LaunchedEffect
-        while (true) {
-            delay(autoSyncSec * 1000L)
-            vm.refreshFleetAndOverview()
-        }
-    }
+    // Live realtime polling is driven by RedRelayViewModel (foreground-aware, zero-flicker).
 
     // Staggered card reveal plays on first load only; after it settles,
     // scrolling or returning to the tab shows sections instantly.
@@ -486,13 +501,15 @@ fun OverviewScreen(
                     scope.launch { runCatching { app.hubApi.saveOverviewPrefs(mapOf("experienceMode" to mode)) } }
                 }
             )
+            val activeLiveSec = if (uiState.liveStreamEnabled) uiState.liveIntervalSec else 0
             RRFilterBar(
-                options = listOf(0 to "Sync Off", 5 to "Live 5s", 10 to "Live 10s", 30 to "Live 30s")
+                options = listOf(0 to "Paused", 3 to "Live 3s", 4 to "Live 4s", 10 to "Live 10s", 30 to "Live 30s")
                     .map { FilterChipOption(it.first.toString(), it.second, RrColors.Info) },
-                selected = autoSyncSec.toString(),
+                selected = activeLiveSec.toString(),
                 onSelect = { secStr ->
                     val sec = secStr.toIntOrNull() ?: 0
                     autoSyncSec = sec
+                    vm.setLiveIntervalSec(sec)
                     scope.launch { runCatching { app.hubApi.saveOverviewPrefs(mapOf("autoSyncSec" to sec)) } }
                 }
             )
@@ -517,9 +534,13 @@ fun OverviewScreen(
         else -> RRConnectionState.CONNECTING
     }
     val listState = rememberLazyListState()
-    val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+    val isScrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val profileInit = remember(uiState.user) {
+            val base = uiState.user?.displayName?.takeIf { it.isNotBlank() } ?: uiState.user?.username.orEmpty()
+            base.split(" ", "_", "-").filter { it.isNotBlank() }.take(2).joinToString("") { it.first().uppercase() }.ifBlank { null }
+        }
         RRTopAppBar(
             title = activeNode?.nodeName ?: "Overview",
             subtitle = if (uiState.authenticated) "@${uiState.user?.username ?: "workspace"}" else "Offline Local Mode",
@@ -531,25 +552,33 @@ fun OverviewScreen(
             elevatedOnScroll = isScrolled,
             onAlertsClick = if (uiState.authenticated) onOpenAlerts else null,
             onProfileClick = onOpenProfile,
+            profileInitials = profileInit,
+            profileAvatarStyle = uiState.user?.avatarStyle ?: "crimson",
             trailingActions = {
                 if (activeNode != null) {
-                    IconButton(onClick = { showToolsSheet = true }) {
-                        Icon(Icons.Outlined.Tune, contentDescription = "Quick Tools", tint = RrColors.TextPrimary)
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(RrColors.GlassBg)
+                            .border(1.dp, RrColors.GlassBorder, CircleShape)
+                            .clickable { showToolsSheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "Quick Tools", tint = RrColors.TextPrimary, modifier = Modifier.size(18.dp))
                     }
                 }
                 if (uiState.user?.isAdmin == true) {
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .size(36.dp)
                             .clip(CircleShape)
                             .background(RrColors.CrimsonDim)
-                            .border(1.dp, RrColors.Crimson.copy(alpha = 0.55f), CircleShape)
-                            .clickable(onClick = onOpenAdminVault)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .border(1.dp, RrColors.Crimson.copy(alpha = 0.58f), CircleShape)
+                            .clickable(onClick = onOpenAdminVault),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.AdminPanelSettings, contentDescription = "Admin", tint = RrColors.CrimsonBright, modifier = Modifier.size(14.dp))
-                        Text("Admin", style = MaterialTheme.typography.labelSmall, color = RrColors.CrimsonBright)
+                        Icon(Icons.Outlined.AdminPanelSettings, contentDescription = "Admin Vault", tint = RrColors.CrimsonBright, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -618,25 +647,29 @@ fun OverviewScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val rttSuffix = activeNode?.ewmaRttMs?.let { " · ${"%.1f".format(it)} ms" }.orEmpty()
                             Text(
-                                text = if (activeNode != null) "${activeNode.runtimeType.uppercase()} • ${activeNode.totalKeys} keys" else "System infrastructure overview",
+                                text = if (activeNode != null) "${activeNode.runtimeType.uppercase()} · ${activeNode.totalKeys} keys$rttSuffix" else "System infrastructure overview",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RrColors.TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        StatusPill(
-                            label = when {
-                                activeNode?.online == true -> "ONLINE"
-                                uiState.hubHealthy == true -> "HUB LIVE"
-                                else -> "OFFLINE"
-                            },
-                            color = when {
-                                activeNode?.online == true || uiState.hubHealthy == true -> RrColors.Success
-                                else -> RrColors.Warning
-                            }
-                        )
+                        if (uiState.authenticated) {
+                            val liveSyncing by vm.liveSyncInFlightFlow.collectAsState()
+                            RrLivePulsePill(
+                                isLive = uiState.liveStreamEnabled,
+                                isSyncing = liveSyncing,
+                                lastSyncedAtMs = uiState.lastSyncedAtMs,
+                                onToggle = { vm.toggleLiveStream() }
+                            )
+                        } else {
+                            StatusPill(
+                                label = if (uiState.hubHealthy == true) "HUB LIVE" else "OFFLINE",
+                                color = if (uiState.hubHealthy == true) RrColors.Success else RrColors.Warning
+                            )
+                        }
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(
@@ -716,6 +749,32 @@ fun OverviewScreen(
 
             if (!uiState.authenticated) {
                 item {
+                    val lbLive by vm.localLiveTelemetryFlow.collectAsState()
+                    val lb = if (lbLive.sampleCount > 0) lbLive else uiState.localLiveTelemetry
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        RrMultiSeriesLiveChart(
+                            title = "Local Edge Redis Live Throughput",
+                            subtitle = "Ops/s, Write In & Read Out (live 2.5s)",
+                            series = listOf(
+                                LiveChartSeries("Ops", RrColors.Success, lb.opsSeries, "ops/s", lb.latestOpsPerSec),
+                                LiveChartSeries("Write", RrColors.Crimson, lb.writeInSeries, "/s", lb.latestWriteInPerSec),
+                                LiveChartSeries("Read", RrColors.Info, lb.readOutSeries, "/s", lb.latestReadOutPerSec)
+                            ),
+                            unit = "ops/s",
+                            isLive = localRt.running
+                        )
+                        RrLiveTrafficPulseBar(
+                            writeInPerSec = lb.latestWriteInPerSec,
+                            readOutPerSec = lb.latestReadOutPerSec,
+                            totalWrites = lb.totalWrites,
+                            totalReads = lb.totalReads,
+                            downKbps = lb.latestDownKbps,
+                            upKbps = lb.latestUpKbps,
+                            isLive = localRt.running
+                        )
+                    }
+                }
+                item {
                     RREmptyState(
                         icon = Icons.Outlined.CloudOff,
                         title = "Sign In for Remote Infrastructure",
@@ -763,14 +822,18 @@ fun OverviewScreen(
                                 )
                             }
                             StaggeredEntrance(index = 2, modifier = Modifier.weight(1f), animate = revealFirstLoad) {
+                                val lt = uiState.liveTelemetry
+                                val syncedOps = if (lt.sampleCount > 0) lt.latestOpsPerSec.toLong() else (activeNode?.opsPerSec ?: 0L)
+                                val syncedHit = if (lt.sampleCount > 0) lt.latestCacheHitPct.toDouble() else (activeNode?.hitRate ?: 100.0)
                                 RRMetricTile(
                                     label = "Ops / sec",
-                                    value = "${activeNode?.opsPerSec ?: "--"}",
-                                    detail = activeNode?.let { "Hit ${"%.1f".format(it.hitRate)}%" } ?: "Throughput",
+                                    value = if (activeNode != null) "$syncedOps" else "--",
+                                    detail = if (activeNode != null) "Hit ${"%.1f".format(syncedHit)}%" else "Throughput",
                                     accent = RrColors.Success,
                                     icon = Icons.Outlined.Speed,
-                                    progressFraction = ((activeNode?.hitRate ?: 35.0) / 100.0).toFloat(),
+                                    progressFraction = (syncedHit / 100.0).toFloat().coerceIn(0.05f, 1f),
                                     onClick = onOpenPerf,
+                                    pulseHighlight = syncedOps > 0L,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -805,6 +868,7 @@ fun OverviewScreen(
                                     icon = Icons.Outlined.NotificationsActive,
                                     progressFraction = if (openAlerts > 0) 0.85f else 0.15f,
                                     onClick = onOpenAlerts,
+                                    pulseHighlight = openAlerts > 0,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -812,129 +876,250 @@ fun OverviewScreen(
                     }
                 }
 
-                // 3. 4x2 Quick Feature Grid (8 instant 1-tap tiles)
+                // 3. Clean 4-Action Command Strip (Render/GitHub live in Fleet; DB Switch lives in Redis)
                 if (activeNode != null) {
                     item {
                         StaggeredEntrance(index = 5, animate = revealFirstLoad) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    QuickDockTile(
-                                        label = if (pingActionState == RrActionState.LOADING) "Pinging" else "Ping",
-                                        icon = Icons.Outlined.Bolt,
-                                        accent = RrColors.Info,
-                                        enabled = !busyAction,
-                                        onClick = {
-                                            busyAction = true; actionErr = null
-                                            pingActionState = RrActionState.LOADING
-                                            scope.launch {
-                                                runCatching { app.hubApi.quickPing(activeNode.nodeId, 0) }
-                                                    .onSuccess {
-                                                        actionResult = "PONG from ${activeNode.nodeName} in ${it["rttMs"] ?: it["ms"] ?: "--"} ms"
-                                                        pingActionState = RrActionState.SUCCESS
-                                                        vm.refreshFleetAndOverview()
-                                                    }
-                                                    .onFailure {
-                                                        actionErr = it.message ?: "Hub waking up or node unreachable"
-                                                        pingActionState = RrActionState.FAILURE
-                                                    }
-                                                busyAction = false
-                                                delay(1500)
-                                                if (pingActionState != RrActionState.LOADING) pingActionState = RrActionState.IDLE
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "Tokens & Keys",
-                                        icon = Icons.Outlined.Key,
-                                        accent = RrColors.Crimson,
-                                        onClick = onOpenTokens,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "DB Switch",
-                                        icon = Icons.Outlined.SwapHoriz,
-                                        accent = RrColors.Success,
-                                        onClick = onOpenDbSwitch,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "Backups",
-                                        icon = Icons.Outlined.Backup,
-                                        accent = RrColors.Purple,
-                                        onClick = onOpenBackups,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    QuickDockTile(
-                                        label = "Render",
-                                        icon = Icons.Outlined.CloudQueue,
-                                        accent = RrColors.Success,
-                                        onClick = onOpenRender,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "GitHub",
-                                        icon = Icons.Outlined.Code,
-                                        accent = RrColors.Crimson,
-                                        onClick = onOpenGithub,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "Alerts",
-                                        icon = Icons.Outlined.NotificationsActive,
-                                        accent = RrColors.Warning,
-                                        onClick = onOpenAlerts,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    QuickDockTile(
-                                        label = "Logs & Perf",
-                                        icon = Icons.Outlined.Speed,
-                                        accent = RrColors.Info,
-                                        onClick = onOpenPerf,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. Clean Live Telemetry Chart (Zero fake N/A range chips)
-                item {
-                    val chartPoints = if (chartMetric == "ops") uiState.throughputHistory else uiState.rttHistory
-                    StaggeredEntrance(index = 6, animate = revealFirstLoad) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                RRChip("Ops/sec", chartMetric == "ops", { chartMetric = "ops" }, RrColors.Success)
-                                RRChip("Latency RTT", chartMetric == "rtt", { chartMetric = "rtt" }, RrColors.Info)
+                                QuickDockTile(
+                                    label = if (pingActionState == RrActionState.LOADING) "Pinging" else "Ping",
+                                    icon = Icons.Outlined.Bolt,
+                                    accent = RrColors.Info,
+                                    enabled = !busyAction,
+                                    onClick = {
+                                        busyAction = true; actionErr = null
+                                        pingActionState = RrActionState.LOADING
+                                        scope.launch {
+                                            runCatching { app.hubApi.quickPing(activeNode.nodeId, 0) }
+                                                .onSuccess {
+                                                    actionResult = "PONG from ${activeNode.nodeName} in ${it["rttMs"] ?: it["ms"] ?: "--"} ms"
+                                                    pingActionState = RrActionState.SUCCESS
+                                                    vm.refreshFleetAndOverview(silent = true)
+                                                }
+                                                .onFailure {
+                                                    actionErr = it.message ?: "Hub waking up or node unreachable"
+                                                    pingActionState = RrActionState.FAILURE
+                                                }
+                                            busyAction = false
+                                            delay(1500)
+                                            if (pingActionState != RrActionState.LOADING) pingActionState = RrActionState.IDLE
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickDockTile(
+                                    label = "URI & KV",
+                                    icon = Icons.Outlined.Link,
+                                    accent = RrColors.Success,
+                                    onClick = { showUriAndKvSheet = true },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickDockTile(
+                                    label = if (doctorActionState == RrActionState.LOADING) "Checking" else "Doctor",
+                                    icon = Icons.Outlined.Speed,
+                                    accent = RrColors.Warning,
+                                    enabled = !busyAction,
+                                    onClick = {
+                                        busyAction = true; actionErr = null
+                                        doctorActionState = RrActionState.LOADING
+                                        scope.launch {
+                                            runCatching { app.hubApi.runDoctor(activeNode.nodeId) }
+                                                .onSuccess { res ->
+                                                    doctorScore = (res["score"] as? Number)?.toInt()
+                                                    @Suppress("UNCHECKED_CAST")
+                                                    doctorChecks = (res["checks"] as? List<Map<*, *>>).orEmpty()
+                                                    doctorActionState = RrActionState.SUCCESS
+                                                }
+                                                .onFailure {
+                                                    actionErr = it.message
+                                                    doctorActionState = RrActionState.FAILURE
+                                                }
+                                            busyAction = false
+                                            delay(1500)
+                                            if (doctorActionState != RrActionState.LOADING) doctorActionState = RrActionState.IDLE
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                QuickDockTile(
+                                    label = "Link Node",
+                                    icon = Icons.Outlined.Add,
+                                    accent = RrColors.Crimson,
+                                    onClick = { showLinkWizard = true },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Live Multi-Series Telemetry Studio (Ops & I/O | RTT Path | Cache & Mem | Net Speed)
+                item {
+                    val live = uiState.liveTelemetry
+                    val reducedChartMotion = rememberReducedMotion()
+                    val studioOrder = listOf("ops", "rtt", "cache", "speed")
+                    StaggeredEntrance(index = 6, animate = revealFirstLoad) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                item { RRChip("Ops & I/O", chartMetric == "ops", { chartMetric = "ops" }, RrColors.Success) }
+                                item { RRChip("RTT Path", chartMetric == "rtt", { chartMetric = "rtt" }, RrColors.Info) }
+                                item { RRChip("Cache & Mem", chartMetric == "cache", { chartMetric = "cache" }, RrColors.Purple) }
+                                item { RRChip("Data Speed", chartMetric == "speed", { chartMetric = "speed" }, RrColors.Crimson) }
                             }
 
-                            RRChartPanel(
-                                title = if (chartMetric == "ops") "Redis Throughput (${activeNode?.nodeName ?: "Node"})" else "Agent Latency",
-                                points = chartPoints,
-                                unit = if (chartMetric == "ops") "ops/s" else "ms",
-                                lineColor = if (chartMetric == "ops") RrColors.Success else RrColors.Info,
-                                selectedRange = "Live",
-                                availableRanges = emptyList(),
-                                unavailableMessage = "Waiting for at least 2 live telemetry samples."
-                            )
+                            AnimatedContent(
+                                targetState = chartMetric,
+                                transitionSpec = {
+                                    if (reducedChartMotion) {
+                                        fadeIn(snap()) togetherWith fadeOut(snap())
+                                    } else {
+                                        val forward = studioOrder.indexOf(targetState) >= studioOrder.indexOf(initialState)
+                                        (slideInHorizontally(RrMotionTokens.intOffsetSpring(reducedChartMotion)) { if (forward) it / 8 else -it / 8 } + fadeIn(RrMotionTokens.snappySpring())) togetherWith
+                                            (slideOutHorizontally(RrMotionTokens.intOffsetSpring(reducedChartMotion)) { if (forward) -it / 10 else it / 10 } + fadeOut(RrMotionTokens.snappySpring()))
+                                    }
+                                },
+                                label = "overviewTelemetryMode"
+                            ) { mode ->
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    when (mode) {
+                                        "ops" -> {
+                                            RrMultiSeriesLiveChart(
+                                                title = "Throughput",
+                                                subtitle = "Ops · Write · Read · Del",
+                                                series = listOf(
+                                                    LiveChartSeries("Ops", RrColors.Success, live.opsSeries, "ops/s", live.latestOpsPerSec),
+                                                    LiveChartSeries("Write", RrColors.Crimson, live.writeInSeries, "/s", live.latestWriteInPerSec),
+                                                    LiveChartSeries("Read", RrColors.Info, live.readOutSeries, "/s", live.latestReadOutPerSec),
+                                                    LiveChartSeries("Del", RrColors.Warning, live.deleteSeries, "/s", live.latestDeletesPerSec)
+                                                ),
+                                                unit = "ops/s",
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                            RrLiveTrafficPulseBar(
+                                                writeInPerSec = live.latestWriteInPerSec,
+                                                readOutPerSec = live.latestReadOutPerSec,
+                                                totalWrites = live.totalWrites,
+                                                totalReads = live.totalReads,
+                                                downKbps = live.latestDownKbps,
+                                                upKbps = live.latestUpKbps,
+                                                isLive = uiState.liveStreamEnabled,
+                                                deletesPerSec = live.latestDeletesPerSec,
+                                                totalDeletes = live.totalDeletes
+                                            )
+                                        }
+                                        "rtt" -> {
+                                            RrLatencyPathVisualizer(
+                                                sdkToHubMs = live.latestSdkHubRttMs,
+                                                hubToPhoneMs = live.latestHubPhoneRttMs,
+                                                redisExecMs = live.latestRedisExecMs,
+                                                totalE2eMs = live.latestSdkE2eRttMs,
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                            RrMultiSeriesLiveChart(
+                                                title = "RTT Breakdown",
+                                                subtitle = "SDK→Hub→Phone E2E vs Hub→Phone vs Redis",
+                                                series = listOf(
+                                                    LiveChartSeries("SDK E2E", RrColors.Crimson, live.sdkE2eRttSeries, "ms", live.latestSdkE2eRttMs),
+                                                    LiveChartSeries("Hub→Phone", RrColors.Info, live.hubToPhoneRttSeries, "ms", live.latestHubPhoneRttMs),
+                                                    LiveChartSeries("Redis", RrColors.Success, live.redisExecMsSeries, "ms", live.latestRedisExecMs)
+                                                ),
+                                                unit = "ms",
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                        }
+                                        "cache" -> {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                RrAnimatedGaugeRing(
+                                                    title = "Cache Hit Rate",
+                                                    valueText = "${"%.1f".format(live.latestCacheHitPct)}%",
+                                                    subtitle = live.hotCacheHitPct?.let { "HotCache ${"%.0f".format(it)}%" } ?: "Keyspace ratio",
+                                                    fraction = live.latestCacheHitPct / 100f,
+                                                    accent = RrColors.Success,
+                                                    secondaryAccent = RrColors.Info,
+                                                    isLive = uiState.liveStreamEnabled,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                RrAnimatedGaugeRing(
+                                                    title = "Redis Memory",
+                                                    valueText = activeNode?.usedMemHuman ?: "${"%.1f".format(live.latestMemoryMb)}M",
+                                                    subtitle = "Max ${activeNode?.maxMemHuman ?: "--"}",
+                                                    fraction = (live.latestMemoryPct / 100f).coerceIn(0.02f, 1f),
+                                                    accent = if (live.latestMemoryPct > 80f) RrColors.Danger else RrColors.Purple,
+                                                    secondaryAccent = RrColors.Crimson,
+                                                    isLive = uiState.liveStreamEnabled,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            RrMultiSeriesLiveChart(
+                                                title = "Cache & Memory (%)",
+                                                subtitle = "Live ratio telemetry",
+                                                series = listOf(
+                                                    LiveChartSeries("Hit Rate", RrColors.Success, live.cacheHitSeries, "%", live.latestCacheHitPct),
+                                                    LiveChartSeries("Mem Used", RrColors.Purple, live.memoryPctSeries, "%", live.latestMemoryPct)
+                                                ),
+                                                unit = "%",
+                                                fixedMax = 100f,
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                        }
+                                        else -> {
+                                            RrMultiSeriesLiveChart(
+                                                title = "Network Speed",
+                                                subtitle = "Node Downlink vs Uplink throughput",
+                                                series = listOf(
+                                                    LiveChartSeries("Downlink", RrColors.Info, live.downSpeedKbpsSeries, "KB/s", live.latestDownKbps),
+                                                    LiveChartSeries("Uplink", RrColors.Purple, live.upSpeedKbpsSeries, "KB/s", live.latestUpKbps)
+                                                ),
+                                                unit = "KB/s",
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                            RrLiveTrafficPulseBar(
+                                                writeInPerSec = live.latestWriteInPerSec,
+                                                readOutPerSec = live.latestReadOutPerSec,
+                                                totalWrites = live.totalWrites,
+                                                totalReads = live.totalReads,
+                                                downKbps = live.latestDownKbps,
+                                                upKbps = live.latestUpKbps,
+                                                isLive = uiState.liveStreamEnabled
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            @Suppress("UNCHECKED_CAST")
+                            val liveDbs = (uiState.overviewData?.get("dbs") as? List<Map<*, *>>).orEmpty()
+                                .filter { ((it["keys"] as? Number)?.toLong() ?: 0L) > 0L }
+                            if (liveDbs.isNotEmpty()) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(liveDbs, key = { (it["db"] as? Number)?.toInt() ?: 0 }) { d ->
+                                        val dbIdx = (d["db"] as? Number)?.toInt() ?: 0
+                                        val keysCnt = (d["keys"] as? Number)?.toLong() ?: 0L
+                                        RRChip(
+                                            label = "DB$dbIdx · $keysCnt keys",
+                                            selected = true,
+                                            onClick = {
+                                                vm.requestOpenRedisDb(dbIdx)
+                                                onOpenRedis()
+                                            },
+                                            accent = RrColors.Success
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -979,61 +1164,66 @@ fun OverviewScreen(
                 }
             }
 
-            // 5. Compact Recent Activity Preview (max 3 rows + "See all")
+            // 5. Native Structured Recent Activity Timeline (max 4 live rows + "See all")
             item {
                 @Suppress("UNCHECKED_CAST")
                 val hubAudits = (uiState.overviewData?.get("recentAudits") as? List<Map<*, *>>).orEmpty()
                 StaggeredEntrance(index = 7, animate = revealFirstLoad) {
-                Column {
-                RRFlatSection(
-                    title = "Recent Activity",
-                    action = {
-                        Text(
-                            text = "See all",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = RrColors.Info,
-                            modifier = Modifier
-                                .clip(RrShapes.small)
-                                .clickable(onClick = onOpenLogs)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                ) {
-                    Spacer(Modifier.height(0.dp))
-                }
-                when {
-                    hubAudits.isNotEmpty() -> {
-                        RRGroupedList {
-                            hubAudits.take(3).forEachIndexed { idx, row ->
-                                if (idx > 0) RRDivider()
-                                RRLogEntry(
-                                    timestamp = row["timestamp"]?.toString()?.take(19)?.replace("T", " ") ?: "",
-                                    badge = row["category"]?.toString() ?: "HUB",
-                                    message = row["message"]?.toString().orEmpty(),
-                                    meta = row["actor"]?.toString(),
-                                    accent = RrColors.Info
+                    Column {
+                        RRFlatSection(
+                            title = "Recent Activity",
+                            subtitle = if (hubAudits.isNotEmpty()) "Live Hub & Node events" else if (localAuditLogs.isNotEmpty()) "Live local Redis command stream" else null,
+                            action = {
+                                Text(
+                                    text = "See all",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = RrColors.Info,
+                                    modifier = Modifier
+                                        .clip(RrShapes.small)
+                                        .clickable(onClick = onOpenLogs)
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
+                            }
+                        ) {
+                            Spacer(Modifier.height(0.dp))
+                        }
+                        when {
+                            hubAudits.isNotEmpty() -> {
+                                val shown = hubAudits.take(4)
+                                RRGroupedList {
+                                    shown.forEachIndexed { idx, row ->
+                                        if (idx > 0) RRDivider()
+                                        RrHubActivityTimelineItem(
+                                            timestamp = row["timestamp"]?.toString().orEmpty(),
+                                            category = row["category"]?.toString() ?: "HUB",
+                                            message = row["message"]?.toString().orEmpty(),
+                                            actor = row["actor"]?.toString(),
+                                            level = row["level"]?.toString(),
+                                            isNewest = idx == 0,
+                                            showConnector = idx < shown.lastIndex
+                                        )
+                                    }
+                                }
+                            }
+                            localAuditLogs.isNotEmpty() -> {
+                                val shown = localAuditLogs.take(4)
+                                RRGroupedList {
+                                    shown.forEachIndexed { idx, line ->
+                                        if (idx > 0) RRDivider()
+                                        val parsed = remember(line) { parseAuditActivityLine(line) }
+                                        RrActivityTimelineItem(
+                                            event = parsed,
+                                            isNewest = idx == 0,
+                                            showConnector = idx < shown.lastIndex
+                                        )
+                                    }
+                                }
+                            }
+                            else -> {
+                                RRAlertBanner("No recent activity recorded yet.", AlertBannerSeverity.INFO)
                             }
                         }
                     }
-                    localAuditLogs.isNotEmpty() -> {
-                        RRGroupedList {
-                            localAuditLogs.take(3).forEachIndexed { idx, line ->
-                                if (idx > 0) RRDivider()
-                                RRLogEntry(
-                                    timestamp = "",
-                                    badge = "LOCAL",
-                                    message = line,
-                                    accent = RrColors.Success
-                                )
-                            }
-                        }
-                    }
-                    else -> {
-                        RRAlertBanner("No recent activity recorded yet.", AlertBannerSeverity.INFO)
-                    }
-                }
-                }
                 }
             }
         }
@@ -1054,17 +1244,28 @@ private fun QuickDockTile(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (enabled && pressed) 0.96f else 1f,
+        targetValue = if (enabled && pressed) 0.94f else 1f,
         animationSpec = RrMotionTokens.pressSpring(reducedMotion),
         label = "quickDockScale"
     )
+    val specular = RrColors.GlassSpecularTop
     Column(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .heightIn(min = 76.dp)
+            .heightIn(min = 78.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(RrColors.GlassBg)
-            .border(1.dp, RrColors.GlassBorder, RoundedCornerShape(16.dp))
+            .background(RrColors.glassCardBrush())
+            .border(1.dp, if (pressed) accent.copy(alpha = 0.55f) else RrColors.GlassBorder, RoundedCornerShape(16.dp))
+            .drawWithContent {
+                drawContent()
+                val inset = 12.dp.toPx().coerceAtMost(size.width * 0.25f)
+                drawLine(
+                    brush = Brush.horizontalGradient(listOf(Color.Transparent, specular, Color.Transparent)),
+                    start = Offset(inset, 0.8.dp.toPx()),
+                    end = Offset(size.width - inset, 0.8.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1072,9 +1273,10 @@ private fun QuickDockTile(
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(accent.copy(alpha = 0.16f)),
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.08f))))
+                .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1100,7 +1302,7 @@ private fun QuickDockTile(
 private fun HealthColumn(
     label: String,
     status: String,
-    accent: androidx.compose.ui.graphics.Color,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -1109,14 +1311,32 @@ private fun HealthColumn(
         animationSpec = RrMotionTokens.colorSpring(reducedMotion),
         label = "healthAccent"
     )
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = RrColors.TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(RrColors.SurfaceInset.copy(alpha = 0.72f))
+            .border(1.dp, animAccent.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(animAccent)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = RrColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         RrMorphText(status, style = MaterialTheme.typography.titleSmall, color = animAccent, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

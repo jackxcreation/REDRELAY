@@ -5,12 +5,19 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -18,8 +25,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -38,16 +47,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -110,8 +127,14 @@ object RrMotionTokens {
 /**
  * Observes Android's ANIMATOR_DURATION_SCALE live so reduced-motion accessibility is honored immediately.
  */
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+/**
+ * Registers ONE single ContentObserver at the root of the app instead of
+ * per-composable Binder IPC calls during LazyColumn scrolling.
+ */
 @Composable
-fun rememberReducedMotion(): Boolean {
+fun ProvideReducedMotion(content: @Composable () -> Unit) {
     val context = LocalContext.current
     fun readScale(): Boolean = runCatching {
         Settings.Global.getFloat(
@@ -140,8 +163,12 @@ fun rememberReducedMotion(): Boolean {
             runCatching { context.contentResolver.unregisterContentObserver(observer) }
         }
     }
-    return reduced
+    CompositionLocalProvider(LocalReducedMotion provides reduced, content = content)
 }
+
+@Composable
+@ReadOnlyComposable
+fun rememberReducedMotion(): Boolean = LocalReducedMotion.current
 
 /**
  * Liquid Glass volumetric 3-orb radial aura on #05070D obsidian canvas (mirrors redrelay-glass.css).
@@ -166,50 +193,29 @@ fun RedRelayAtmosphericBackdrop(
             .background(bgColor)
     ) {
         if (showSubtleTopWash) {
-            val scaleFactor = if (reducedMotion) 0.7f else 1f
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-
-                // Orb 1: Top-left Crimson glow (#FF405E ~14% alpha)
-                val r1 = w * 0.85f
-                val c1 = Offset(w * 0.10f, h * 0.04f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(topAccent.copy(alpha = 0.14f * scaleFactor), Color.Transparent),
-                        center = c1,
-                        radius = r1
-                    ),
-                    center = c1,
-                    radius = r1
-                )
-
-                // Orb 2: Top-right Telemetry Cyan glow (#38BDF8 ~12% alpha)
-                val r2 = w * 0.80f
-                val c2 = Offset(w * 0.92f, h * 0.10f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(cyanAccent.copy(alpha = 0.12f * scaleFactor), Color.Transparent),
-                        center = c2,
-                        radius = r2
-                    ),
-                    center = c2,
-                    radius = r2
-                )
-
-                // Orb 3: Bottom-center Purple glow (#A78BFA ~10% alpha)
-                val r3 = w * 0.85f
-                val c3 = Offset(w * 0.48f, h * 0.94f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(purpleAccent.copy(alpha = 0.10f * scaleFactor), Color.Transparent),
-                        center = c3,
-                        radius = r3
-                    ),
-                    center = c3,
-                    radius = r3
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val sf = if (reducedMotion) 0.72f else 1f
+                        val r1 = w * 0.86f
+                        val c1 = Offset(w * 0.12f, h * 0.04f)
+                        val b1 = Brush.radialGradient(listOf(topAccent.copy(alpha = 0.155f * sf), Color.Transparent), center = c1, radius = r1)
+                        val r2 = w * 0.80f
+                        val c2 = Offset(w * 0.90f, h * 0.11f)
+                        val b2 = Brush.radialGradient(listOf(cyanAccent.copy(alpha = 0.135f * sf), Color.Transparent), center = c2, radius = r2)
+                        val r3 = w * 0.86f
+                        val c3 = Offset(w * 0.48f, h * 0.94f)
+                        val b3 = Brush.radialGradient(listOf(purpleAccent.copy(alpha = 0.115f * sf), Color.Transparent), center = c3, radius = r3)
+                        onDrawBehind {
+                            drawCircle(brush = b1, center = c1, radius = r1)
+                            drawCircle(brush = b2, center = c2, radius = r2)
+                            drawCircle(brush = b3, center = c3, radius = r3)
+                        }
+                    }
+            )
         }
         content()
     }
@@ -476,6 +482,15 @@ fun LiveEngineArcGauge(
         animationSpec = RrMotionTokens.bouncySpring(reducedMotion),
         label = "gaugeSweep"
     )
+    val haloDegState = if (running && !reducedMotion) {
+        rememberInfiniteTransition(label = "engineGaugeSpin").animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(7500, easing = LinearEasing), RepeatMode.Restart),
+            label = "engineSpinDeg"
+        )
+    } else null
+
     val ringColor = if (running) RrColors.Success else RrColors.TextTertiary
     val trackColor = RrColors.BorderStrong.copy(alpha = 0.72f)
     val infoColor = RrColors.Info
@@ -485,9 +500,20 @@ fun LiveEngineArcGauge(
     Box(modifier = modifier.size(108.dp), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokeW = 7.dp.toPx()
-            val pad = strokeW * 0.7f
+            val pad = strokeW * 0.95f
             val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
 
+            if (haloDegState != null) {
+                drawArc(
+                    color = ringColor.copy(alpha = 0.35f),
+                    startAngle = haloDegState.value,
+                    sweepAngle = 78f,
+                    useCenter = false,
+                    topLeft = Offset(1.5.dp.toPx(), 1.5.dp.toPx()),
+                    size = Size(size.width - 3.dp.toPx(), size.height - 3.dp.toPx()),
+                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
             drawArc(
                 color = trackColor,
                 startAngle = 135f,
@@ -498,6 +524,15 @@ fun LiveEngineArcGauge(
                 style = Stroke(width = strokeW, cap = StrokeCap.Round)
             )
             if (animSweep > 0.01f) {
+                drawArc(
+                    color = ringColor.copy(alpha = 0.22f),
+                    startAngle = 135f,
+                    sweepAngle = 270f * animSweep,
+                    useCenter = false,
+                    topLeft = Offset(pad, pad),
+                    size = arcSize,
+                    style = Stroke(width = strokeW + 4.dp.toPx(), cap = StrokeCap.Round)
+                )
                 drawArc(
                     brush = Brush.sweepGradient(listOf(ringColor, infoColor, ringColor)),
                     startAngle = 135f,
@@ -724,7 +759,7 @@ fun rememberAnimatedCountText(value: String): String {
             } else {
                 animated.animateTo(
                     target,
-                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
                 )
             }
         }
@@ -740,4 +775,123 @@ fun rememberAnimatedCountText(value: String): String {
             String.format(Locale.US, "%.${parts.decimals}f", shown)
     }
     return parts.prefix + formatted + parts.suffix
+}
+
+/**
+ * Interactive real-time pulse indicator with expanding sonar ring and live 1s age ticker.
+ * Tap to pause/resume live streaming; respects Android Reduced Motion automatically.
+ */
+@Composable
+fun RrLivePulsePill(
+    isLive: Boolean,
+    isSyncing: Boolean,
+    lastSyncedAtMs: Long,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) RrMotionTokens.PressScale else 1f,
+        animationSpec = RrMotionTokens.pressSpring(reducedMotion),
+        label = "livePillScale"
+    )
+
+    val ringState = if (isLive && !reducedMotion) {
+        rememberInfiniteTransition(label = "liveSonar").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Restart),
+            label = "liveSonarRing"
+        )
+    } else null
+
+    val accent by animateColorAsState(
+        targetValue = when {
+            !isLive -> RrColors.TextTertiary
+            isSyncing -> RrColors.Info
+            else -> RrColors.Success
+        },
+        animationSpec = RrMotionTokens.colorSpring(reducedMotion),
+        label = "livePillAccent"
+    )
+
+    Row(
+        modifier = modifier
+            .graphicsLayer { val s = scaleState.value; scaleX = s; scaleY = s }
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.14f))
+            .border(1.dp, accent.copy(alpha = 0.42f), CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle()
+            }
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(modifier = Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+            if (ringState != null) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .graphicsLayer {
+                            val p = ringState.value
+                            val s = 1f + p * 1.45f
+                            scaleX = s
+                            scaleY = s
+                            alpha = (1f - p) * 0.65f
+                        }
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent)
+            )
+        }
+        LivePulseAgeText(isLive = isLive, isSyncing = isSyncing, lastSyncedAtMs = lastSyncedAtMs, accent = accent)
+    }
+}
+
+@Composable
+private fun LivePulseAgeText(
+    isLive: Boolean,
+    isSyncing: Boolean,
+    lastSyncedAtMs: Long,
+    accent: Color
+) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(isLive, lastSyncedAtMs) {
+        if (!isLive || lastSyncedAtMs <= 0L) return@LaunchedEffect
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(2000L)
+        }
+    }
+    val labelText = when {
+        !isLive -> "PAUSED"
+        lastSyncedAtMs <= 0L -> if (isSyncing) "SYNC" else "LIVE"
+        else -> {
+            val age = ((nowMs - lastSyncedAtMs) / 1000L).coerceAtLeast(0L)
+            if (age <= 4L) "LIVE" else "LIVE · ${age}s"
+        }
+    }
+    Text(
+        text = labelText,
+        style = MaterialTheme.typography.labelSmall,
+        fontFamily = FontFamily.Monospace,
+        color = accent,
+        maxLines = 1,
+        softWrap = false
+    )
 }

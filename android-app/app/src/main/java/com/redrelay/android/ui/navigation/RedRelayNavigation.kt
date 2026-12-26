@@ -74,6 +74,8 @@ fun parseRedRelayDeepLinkString(rawUrl: String?): DeepLinkTarget? {
         "permissions" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Permissions)
         "diagnostics" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Diagnostics)
         "backups" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Backups)
+        "alerts" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Reliability)
+        "logs" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.ActivityLogs)
         "dbs" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.DbLiveSwitch)
         "render" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Integrations("render"))
         "github" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Integrations("github"))

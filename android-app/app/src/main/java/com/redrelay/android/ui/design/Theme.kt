@@ -122,5 +122,9 @@ fun RedRelayDesignTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    RedRelayTheme(darkTheme = darkTheme, content = content)
+    ProvideReducedMotion {
+        RedRelayTheme(darkTheme = darkTheme) {
+            AppControlHostOverlay(content = content)
+        }
+    }
 }

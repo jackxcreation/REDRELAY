@@ -366,20 +366,21 @@ fun RRToast(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(message) {
-        if (!message.isNullOrBlank()) {
+    val displayMessage = message?.takeUnless { isError && it.contains("was cancelled", ignoreCase = true) }
+    LaunchedEffect(displayMessage) {
+        if (!displayMessage.isNullOrBlank()) {
             delay(3200)
             onDismiss()
         }
     }
     val reducedMotion = rememberReducedMotion()
     AnimatedVisibility(
-        visible = !message.isNullOrBlank(),
+        visible = !displayMessage.isNullOrBlank(),
         enter = slideInVertically(RrMotionTokens.intOffsetSpring(reducedMotion)) { -it } + fadeIn(RrMotionTokens.snappySpring(reducedMotion)),
         exit = slideOutVertically(RrMotionTokens.intOffsetSpring(reducedMotion)) { -it } + fadeOut(RrMotionTokens.snappySpring(reducedMotion)),
         modifier = modifier
     ) {
-        if (!message.isNullOrBlank()) {
+        if (!displayMessage.isNullOrBlank()) {
             val c = if (isError) RrColors.Danger else RrColors.Success
             Box(
                 modifier = Modifier
@@ -391,7 +392,7 @@ fun RRToast(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = message,
+                    text = displayMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     color = RrColors.TextPrimary,
                     maxLines = 2,

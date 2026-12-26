@@ -70,9 +70,8 @@ class AuditLogger(private val auditLogFile: File) {
             while (ring.size > MAX_RING) ring.removeFirst()
             // Copying+reversing 300 lines per command is wasted work when
             // no UI is collecting the log stream.
-            if (_logsFlow.subscriptionCount.value > 0) {
-                _logsFlow.value = ring.toList().asReversed()
-            }
+            // Always sync logsFlow so Local tab displays live events
+            _logsFlow.value = ring.toList().asReversed()
 
             try {
                 auditLogFile.parentFile?.mkdirs()

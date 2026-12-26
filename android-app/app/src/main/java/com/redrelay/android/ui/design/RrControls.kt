@@ -63,6 +63,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -474,9 +475,13 @@ fun RRToggle(
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true
 ) {
+    val haptic = LocalHapticFeedback.current
     Switch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = { next ->
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(next)
+        },
         enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Color.White,
@@ -749,6 +754,7 @@ fun RRChip(
     }
 }
 
+@Immutable
 data class FilterChipOption<T>(
     val id: T,
     val label: String,

@@ -2,7 +2,12 @@ package com.redrelay.android.ui.design
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,7 +53,10 @@ import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.PermanentDrawerSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -68,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@Immutable
 data class NavDestinationItem<T>(
     val id: T,
     val label: String,
@@ -121,7 +130,20 @@ fun <T> RRBottomNavigation(
                     label = "bottomTabIndicator"
                 )
 
-                // Soft glowing pill behind the active icon (single refined indicator)
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                x = (indicatorOffset + (itemWidth * 0.24f)).roundToPx(),
+                                y = 0
+                            )
+                        }
+                        .width(itemWidth * 0.52f)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(Brush.horizontalGradient(listOf(RrColors.CrimsonBright, RrColors.Info)))
+                )
+
                 Box(
                     modifier = Modifier
                         .offset {
@@ -135,12 +157,10 @@ fun <T> RRBottomNavigation(
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
-                                listOf(
-                                    RrColors.Crimson.copy(alpha = 0.28f),
-                                    crimsonFill
-                                )
+                                listOf(RrColors.Crimson.copy(alpha = 0.36f), crimsonFill)
                             )
                         )
+                        .border(1.dp, RrColors.Crimson.copy(alpha = 0.48f), CircleShape)
                 )
 
                 Row(
@@ -150,9 +170,14 @@ fun <T> RRBottomNavigation(
                     items.forEach { item ->
                         val isSel = item.id == selected
                         val iconScale by animateFloatAsState(
-                            targetValue = if (isSel) 1.12f else 1f,
+                            targetValue = if (isSel) 1.15f else 1f,
                             animationSpec = RrMotionTokens.bouncySpring(reducedMotion),
                             label = "navIconScale"
+                        )
+                        val iconLift by animateDpAsState(
+                            targetValue = if (isSel) (-1.5).dp else 0.dp,
+                            animationSpec = RrMotionTokens.dpSpring(reducedMotion),
+                            label = "navIconLift"
                         )
                         val tint by animateColorAsState(
                             targetValue = if (isSel) RrColors.CrimsonBright else RrColors.TextSecondary,
@@ -182,7 +207,11 @@ fun <T> RRBottomNavigation(
                             Box(
                                 modifier = Modifier
                                     .height(28.dp)
-                                    .graphicsLayer { scaleX = iconScale; scaleY = iconScale },
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                        translationY = iconLift.toPx()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (item.iconKind != null) {
@@ -352,14 +381,39 @@ fun RRTopAppBar(
     onAlertsClick: (() -> Unit)? = null,
     onProfileClick: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
-    trailingActions: (@Composable RowScope.() -> Unit)? = null
+    trailingActions: (@Composable RowScope.() -> Unit)? = null,
+    profileInitials: String? = null,
+    profileAvatarStyle: String = "crimson"
 ) {
     val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
     val bottomBorderColor by animateColorAsState(
         targetValue = if (elevatedOnScroll) RrColors.BorderStrong else RrColors.GlassBorder,
         animationSpec = RrMotionTokens.colorSpring(reducedMotion),
         label = "topBarScrollBorder"
     )
+
+    val bellTiltAnim = remember { Animatable(0f) }
+    val badgeScaleAnim = remember { Animatable(1f) }
+    LaunchedEffect(openAlertsCount, reducedMotion) {
+        if (openAlertsCount > 0 && !reducedMotion) {
+            badgeScaleAnim.snapTo(0.75f)
+            badgeScaleAnim.animateTo(1f, RrMotionTokens.bouncySpring())
+            repeat(2) {
+                bellTiltAnim.animateTo(12f, tween(90))
+                bellTiltAnim.animateTo(-12f, tween(90))
+            }
+            bellTiltAnim.animateTo(0f, tween(90))
+        }
+    }
+
+    val avatarGradient = when (profileAvatarStyle.lowercase()) {
+        "ocean" -> listOf(RrColors.Info, Color(0xFF2563EB))
+        "emerald" -> listOf(RrColors.Success, Color(0xFF047857))
+        "violet" -> listOf(RrColors.Purple, Color(0xFF6D28D9))
+        else -> listOf(RrColors.CrimsonBright, RrColors.CrimsonDeep)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -377,18 +431,21 @@ fun RRTopAppBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onBack != null) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(RrColors.GlassBg)
                         .border(1.dp, RrColors.GlassBorder, CircleShape)
-                        .clickable(role = Role.Button, onClick = onBack),
+                        .clickable(role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onBack()
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -409,14 +466,17 @@ fun RRTopAppBar(
                         if (onTitleClick != null) {
                             Modifier
                                 .clip(RrShapes.small)
-                                .clickable(role = Role.Button, onClick = onTitleClick)
-                                .padding(vertical = 2.dp, horizontal = 4.dp)
+                                .clickable(role = Role.Button) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTitleClick()
+                                }
+                                .padding(vertical = 2.dp, horizontal = 2.dp)
                         } else Modifier
                     )
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Text(
                         text = title,
@@ -453,22 +513,54 @@ fun RRTopAppBar(
             }
 
             if (onAlertsClick != null) {
-                Box {
-                    IconButton(onClick = onAlertsClick, modifier = Modifier.size(48.dp)) {
+                val bellInteraction = remember { MutableInteractionSource() }
+                val bellPressed by bellInteraction.collectIsPressedAsState()
+                val bellScale by animateFloatAsState(
+                    targetValue = if (bellPressed) 0.90f else 1f,
+                    animationSpec = RrMotionTokens.pressSpring(reducedMotion),
+                    label = "bellPressScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .graphicsLayer { scaleX = bellScale; scaleY = bellScale }
+                        .clickable(interactionSource = bellInteraction, indication = null, role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAlertsClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (openAlertsCount > 0) RrColors.Warning.copy(alpha = 0.14f) else RrColors.GlassBg)
+                            .border(
+                                1.dp,
+                                if (openAlertsCount > 0) RrColors.Warning.copy(alpha = 0.45f) else RrColors.GlassBorder,
+                                CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             Icons.Outlined.Notifications,
                             contentDescription = "Alerts",
                             tint = if (openAlertsCount > 0) RrColors.Warning else RrColors.TextSecondary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = bellTiltAnim.value }
                         )
                     }
                     if (openAlertsCount > 0) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .size(15.dp)
+                                .offset(x = 1.dp, y = (-1).dp)
+                                .size(16.dp)
+                                .graphicsLayer { val s = badgeScaleAnim.value; scaleX = s; scaleY = s }
                                 .clip(CircleShape)
-                                .background(RrColors.Danger),
+                                .background(RrColors.Danger)
+                                .border(1.5.dp, RrColors.BgRoot, CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -483,26 +575,48 @@ fun RRTopAppBar(
             }
 
             if (onProfileClick != null) {
-                IconButton(onClick = onProfileClick, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Outlined.Person,
-                        contentDescription = "Account & Profile",
-                        tint = RrColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                val profInteraction = remember { MutableInteractionSource() }
+                val profPressed by profInteraction.collectIsPressedAsState()
+                val profScale by animateFloatAsState(
+                    targetValue = if (profPressed) 0.90f else 1f,
+                    animationSpec = RrMotionTokens.pressSpring(reducedMotion),
+                    label = "profPressScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .graphicsLayer { scaleX = profScale; scaleY = profScale }
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(avatarGradient))
+                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .clickable(interactionSource = profInteraction, indication = null, role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onProfileClick()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!profileInitials.isNullOrBlank()) {
+                        Text(
+                            text = profileInitials.take(2).uppercase(),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.Person,
+                            contentDescription = "Account & Profile",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            if (onRefresh != null) {
-                IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        Icons.Outlined.Refresh,
-                        contentDescription = "Refresh",
-                        tint = RrColors.TextSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            // Pure live-sync mode: manual refresh button intentionally omitted.
+            @Suppress("UNUSED_EXPRESSION")
+            onRefresh
 
             trailingActions?.invoke(this)
         }

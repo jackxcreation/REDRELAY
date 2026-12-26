@@ -128,7 +128,8 @@ const NodeSchema = new Schema({
   tags: { type: [String], default: [] },
   maintenance: { type: Boolean, default: false },
   agentVersion: { type: String, default: "unknown" },
-  runtimeType: { type: String, enum: ["termux", "pc", "render", "github", "cloud"], default: "termux" },
+  runtimeType: { type: String, enum: ["termux", "android_app", "pc", "render", "github", "cloud"], default: "termux" },
+  clientOrigin: { type: String, enum: ["android_app", "termux_cli", "pc_cli", "render_cloud", "github_runner", "unknown"], default: "unknown" },
   isEphemeralSlot: { type: Boolean, default: false, index: true },
   cloudMeta: { type: Schema.Types.Mixed, default: null },
   alertConfig: {
@@ -636,7 +637,34 @@ module.exports = {
   PlatformSetting: mongoose.model("PlatformSetting", PlatformSettingSchema),
   AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema),
   DbRegistry: mongoose.model("DbRegistry", DbRegistrySchema),
-  DbSwitchSchedule: mongoose.model("DbSwitchSchedule", DbSwitchScheduleSchema)
+  DbSwitchSchedule: mongoose.model("DbSwitchSchedule", DbSwitchScheduleSchema),
+  MobileAppDevice: mongoose.model("MobileAppDevice", new Schema({
+    ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    username: { type: String, default: "", index: true },
+    deviceId: { type: String, required: true, index: true },
+    platform: { type: String, default: "android_app" },
+    deviceModel: { type: String, default: "Android Device" },
+    osVersion: { type: String, default: "Android" },
+    appVersion: { type: String, default: "3.2.7" },
+    operatingMode: { type: String, default: "edge_and_controller" },
+    linkedNodeId: { type: String, default: null },
+    edgeRunning: { type: Boolean, default: false },
+    batteryPct: { type: Number, default: null },
+    lastIp: { type: String, default: "" },
+    wsConnected: { type: Boolean, default: false, index: true },
+    connectionCount: { type: Number, default: 0 },
+    lastConnectedAt: { type: Date, default: null },
+    lastSeenAt: { type: Date, default: Date.now, index: true },
+    locked: { type: Boolean, default: false, index: true },
+    lockTitle: { type: String, default: "" },
+    lockReason: { type: String, default: "" },
+    lockUntil: { type: Date, default: null },
+    banned: { type: Boolean, default: false, index: true },
+    banReason: { type: String, default: "" },
+    maintenance: { type: Schema.Types.Mixed, default: () => ({ enabled: false, mode: "banner", title: "Scheduled Maintenance", message: "", startsAt: null, endsAt: null }) },
+    features: { type: Schema.Types.Mixed, default: () => ({ disableLocalEdge: false, disableRemoteCli: false, disableDbSwitch: false, readOnlyMode: false }) },
+    pendingAlerts: { type: [Schema.Types.Mixed], default: [] }
+  }, { timestamps: true }).index({ ownerId: 1, deviceId: 1 }, { unique: true }))
 };
 
 

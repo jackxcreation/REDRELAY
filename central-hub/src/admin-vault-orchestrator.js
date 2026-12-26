@@ -9,8 +9,14 @@ const mongoose = require("mongoose");
 const {
   User, Session, Node, ApiToken, DatabaseRecord, SystemConfig, AuditLog, ErrorLog,
   PairingSession, Alert, NodeSnapshot, NodeSnapshotManifest, BridgeState, BridgeDeadLetter, GithubWorkflowRun,
-  SponsorTip, SupportTicket, PlatformSetting, AdminVaultSession
+  SponsorTip, SupportTicket, PlatformSetting, AdminVaultSession, MobileAppDevice
 } = require("./models");
+const { getDdosShieldStatus, setUnderAttackMode, unbanTempIp, clearAllTempBans } = require("./ddos-shield");
+const {
+  getMobileGlobalPolicy, saveMobileGlobalPolicy, pushPolicyToDevice,
+  sendToDeviceSocket, broadcastToAllAppSockets, forceLogoutDevice, forceLogoutUserApps,
+  getAppWsStats, listOnlineAppDeviceKeys
+} = require("./mobile-app-orchestrator");
 const { recordAuditLog, recordErrorLog } = require("./db-logger");
 const {
   sha256, hmacTokenHash, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
@@ -1775,6 +1781,7 @@ function attachAdminVaultRoutes(app, deps) {
       if (action === "force_logout") {
         const del = await Session.deleteMany({ userId: target._id });
         await AdminVaultSession.deleteMany({ userId: target._id });
+        forceLogoutUserApps(target._id, "Forced logout by administrator");
         recordAdminAudit(req, { ownerId: target._id, targetUserId: target._id, category: "SESSION", action: "admin_force_logout", ip, after: { revokedSessions: del.deletedCount || 0 }, message: "Revoked " + (del.deletedCount || 0) + " sessions for @" + target.username });
         emitAdminEvent("session_update", { userId: String(target._id) });
         return res.json({ ok: true, revoked: del.deletedCount || 0, message: "Revoked " + (del.deletedCount || 0) + " active session(s)." });
@@ -3267,6 +3274,225 @@ function attachAdminVaultRoutes(app, deps) {
       res.json({ ok: true, result: out, message: "Atlas Auto-Guard cleaned " + (out.totalCleaned || 0) + " stale record(s). Usage: " + (out.after ? out.after.pct + "%" : "N/A") });
     } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
   });
+  // 19. MODULE 12: MOBILE APPS REMOTE CONTROL & DDOS SHIELD
+  app.get("/api/_sys/v/mobile-apps", requireAdminVault, async (req, res) => {
+    try {
+      const qStr = cleanStr(req.query.q || "", 80);
+      const filter = cleanStr(req.query.filter || "all", 24);
+      const query = {};
+      if (filter === "online") query.wsConnected = true;
+      else if (filter === "locked") query.locked = true;
+      else if (filter === "banned") query.banned = true;
+      if (qStr) {
+        const re = new RegExp(qStr.replace(/[.*+?^$()|[\]\\]/g, "\\$&"), "i");
+        query.$or = [{ username: re }, { deviceModel: re }, { deviceId: re }, { lastIp: re }, { appVersion: re }];
+      }
+      const onlineKeys = listOnlineAppDeviceKeys();
+      const rows = await MobileAppDevice.find(query).sort({ wsConnected: -1, lastSeenAt: -1 }).limit(200).lean();
+      res.json({
+        ok: true,
+        observedAt: new Date().toISOString(),
+        wsStats: getAppWsStats(),
+        globalPolicy: getMobileGlobalPolicy(),
+        ddosShield: getDdosShieldStatus(),
+        apps: rows.map((d) => ({
+          id: String(d._id),
+          ownerId: String(d.ownerId),
+          username: d.username || "unknown",
+          deviceId: d.deviceId,
+          deviceModel: d.deviceModel || "Android Device",
+          osVersion: d.osVersion || "Android",
+          appVersion: d.appVersion || "3.2.7",
+          operatingMode: d.operatingMode || "edge_and_controller",
+          linkedNodeId: d.linkedNodeId || null,
+          edgeRunning: Boolean(d.edgeRunning),
+          batteryPct: d.batteryPct,
+          lastIp: d.lastIp || "",
+          online: onlineKeys.has(String(d.ownerId) + ":" + d.deviceId),
+          connectionCount: Number(d.connectionCount || 0),
+          lastSeenAt: d.lastSeenAt,
+          locked: Boolean(d.locked),
+          lockTitle: d.lockTitle || "",
+          lockReason: d.lockReason || "",
+          lockUntil: d.lockUntil || null,
+          banned: Boolean(d.banned),
+          banReason: d.banReason || "",
+          maintenance: d.maintenance || { enabled: false },
+          features: d.features || {}
+        }))
+      });
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
+  });
+
+  app.post("/api/_sys/v/mobile-apps/global-policy", requireAdminVault, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const cur = getMobileGlobalPolicy();
+      const mIn = b.maintenance || {};
+      const fIn = b.features || {};
+      const next = Object.assign({}, cur, {
+        apkUrl: b.apkUrl !== undefined ? cleanStr(b.apkUrl, 300) : cur.apkUrl,
+        latestVersion: b.latestVersion !== undefined ? cleanStr(b.latestVersion, 32) : cur.latestVersion,
+        minVersion: b.minVersion !== undefined ? cleanStr(b.minVersion, 32) : cur.minVersion,
+        forceUpdate: b.forceUpdate !== undefined ? Boolean(b.forceUpdate) : cur.forceUpdate,
+        releaseNotes: b.releaseNotes !== undefined ? cleanStr(b.releaseNotes, 300) : cur.releaseNotes,
+        globalLock: b.globalLock !== undefined ? Boolean(b.globalLock) : cur.globalLock,
+        globalLockTitle: b.globalLockTitle !== undefined ? cleanStr(b.globalLockTitle, 80) : cur.globalLockTitle,
+        globalLockReason: b.globalLockReason !== undefined ? cleanStr(b.globalLockReason, 240) : cur.globalLockReason,
+        maintenance: {
+          enabled: mIn.enabled !== undefined ? Boolean(mIn.enabled) : Boolean(cur.maintenance && cur.maintenance.enabled),
+          mode: mIn.mode === "block" ? "block" : "banner",
+          title: cleanStr(mIn.title !== undefined ? mIn.title : (cur.maintenance && cur.maintenance.title) || "Scheduled Maintenance", 80),
+          message: cleanStr(mIn.message !== undefined ? mIn.message : (cur.maintenance && cur.maintenance.message) || "", 260),
+          startsAt: mIn.startsAt !== undefined ? normalizeIsoOrNull(mIn.startsAt) : (cur.maintenance && cur.maintenance.startsAt) || null,
+          endsAt: mIn.endsAt !== undefined ? normalizeIsoOrNull(mIn.endsAt) : (cur.maintenance && cur.maintenance.endsAt) || null
+        },
+        features: {
+          disableLocalEdge: fIn.disableLocalEdge !== undefined ? Boolean(fIn.disableLocalEdge) : Boolean(cur.features && cur.features.disableLocalEdge),
+          disableRemoteCli: fIn.disableRemoteCli !== undefined ? Boolean(fIn.disableRemoteCli) : Boolean(cur.features && cur.features.disableRemoteCli),
+          disableDbSwitch: fIn.disableDbSwitch !== undefined ? Boolean(fIn.disableDbSwitch) : Boolean(cur.features && cur.features.disableDbSwitch),
+          readOnlyMode: fIn.readOnlyMode !== undefined ? Boolean(fIn.readOnlyMode) : Boolean(cur.features && cur.features.readOnlyMode)
+        }
+      });
+      const saved = await saveMobileGlobalPolicy(next, req.user.username);
+      recordAdminAudit(req, { category: "CONFIG", action: "admin_mobile_global_policy", ip: extractClientIp(req), after: { globalLock: saved.globalLock, forceUpdate: saved.forceUpdate, maint: saved.maintenance.enabled }, message: "Updated global mobile app policy & pushed live over /ws/app" });
+      emitAdminEvent("mobile_apps_update", { global: true });
+      res.json({ ok: true, globalPolicy: saved, message: "Global mobile app policy saved & pushed live to all connected apps!" });
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
+  });
+
+  app.post("/api/_sys/v/mobile-apps/broadcast-alert", requireAdminVault, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const title = cleanStr(b.title || "RedRelay Announcement", 100);
+      const message = cleanStr(b.message || "", 500);
+      const severity = ["info", "warn", "critical"].includes(String(b.severity || "info")) ? String(b.severity) : "info";
+      if (!message) return res.status(400).json({ ok: false, error: "Message is required" });
+      const alertObj = { id: "adm_" + randomHex(6), title, message, severity, sentBy: req.user.username, ts: new Date().toISOString() };
+      const sent = broadcastToAllAppSockets({ type: "app_alert", alert: alertObj });
+      recordAdminAudit(req, { category: "SYSTEM", action: "admin_mobile_broadcast_alert", level: "info", ip: extractClientIp(req), after: { sent, severity }, message: "Broadcast mobile alert to " + sent + " live app(s): " + title });
+      res.json({ ok: true, sent, message: "Pushed instant alert to " + sent + " online Android app(s)!" });
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
+  });
+
+  app.post("/api/_sys/v/mobile-apps/:appDocId/action", requireAdminVault, async (req, res) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.appDocId)) return res.status(400).json({ ok: false, error: "Invalid app device ID" });
+      const dev = await MobileAppDevice.findById(req.params.appDocId);
+      if (!dev) return res.status(404).json({ ok: false, error: "Registered mobile app not found" });
+      const b = req.body || {};
+      const action = cleanStr(b.action || "", 40);
+      const ip = extractClientIp(req);
+      const oid = String(dev.ownerId);
+
+      if (action === "lock" || action === "unlock") {
+        dev.locked = action === "lock";
+        dev.lockTitle = dev.locked ? cleanStr(b.title || "App Locked by Administrator", 80) : "";
+        dev.lockReason = dev.locked ? cleanStr(b.reason || "Temporarily locked by RedRelay admin.", 240) : "";
+        dev.lockUntil = dev.locked && b.minutes ? new Date(Date.now() + Math.max(1, Number(b.minutes)) * 60000) : null;
+        await dev.save();
+        await pushPolicyToDevice(oid, dev.deviceId);
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "DEVICE", action: "admin_app_" + action, ip, message: (dev.locked ? "Locked" : "Unlocked") + " Android app " + dev.deviceModel + " (@" + dev.username + ")" });
+        emitAdminEvent("mobile_apps_update", { deviceId: dev.deviceId });
+        return res.json({ ok: true, message: (dev.locked ? "Locked " : "Unlocked ") + dev.deviceModel + " live!" });
+      }
+      if (action === "schedule_maintenance" || action === "clear_maintenance") {
+        dev.maintenance = action === "schedule_maintenance"
+          ? {
+              enabled: true,
+              mode: b.mode === "block" ? "block" : "banner",
+              title: cleanStr(b.title || "Scheduled Maintenance", 80),
+              message: cleanStr(b.message || "Maintenance window scheduled for your device.", 260),
+              startsAt: normalizeIsoOrNull(b.startsAt),
+              endsAt: normalizeIsoOrNull(b.endsAt)
+            }
+          : { enabled: false, mode: "banner", title: "", message: "", startsAt: null, endsAt: null };
+        dev.markModified("maintenance");
+        await dev.save();
+        await pushPolicyToDevice(oid, dev.deviceId);
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "DEVICE", action: "admin_app_" + action, ip, message: action + " on " + dev.deviceModel + " (@" + dev.username + ")" });
+        emitAdminEvent("mobile_apps_update", { deviceId: dev.deviceId });
+        return res.json({ ok: true, message: "Maintenance policy updated & pushed live to " + dev.deviceModel });
+      }
+      if (action === "force_logout") {
+        await Session.deleteMany({ userId: dev.ownerId });
+        const pushed = forceLogoutDevice(oid, dev.deviceId, cleanStr(b.reason || "Forced logout by administrator", 160));
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "SESSION", action: "admin_app_force_logout", ip, message: "Forced logout on " + dev.deviceModel + " (@" + dev.username + ")" });
+        emitAdminEvent("mobile_apps_update", { deviceId: dev.deviceId });
+        return res.json({ ok: true, pushed, message: "Revoked session & pushed force-logout to " + dev.deviceModel });
+      }
+      if (action === "send_alert") {
+        const title = cleanStr(b.title || "Admin Alert", 100);
+        const message = cleanStr(b.message || "", 500);
+        const severity = ["info", "warn", "critical"].includes(String(b.severity || "info")) ? String(b.severity) : "info";
+        if (!message) return res.status(400).json({ ok: false, error: "Alert message required" });
+        const al = { id: "adm_" + randomHex(6), title, message, severity, sentBy: req.user.username, ts: new Date().toISOString() };
+        const liveSent = sendToDeviceSocket(oid, dev.deviceId, { type: "app_alert", alert: al });
+        if (!liveSent) {
+          dev.pendingAlerts = (Array.isArray(dev.pendingAlerts) ? dev.pendingAlerts : []).slice(-4).concat([al]);
+          dev.markModified("pendingAlerts");
+          await dev.save();
+        }
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "SYSTEM", action: "admin_app_send_alert", level: "info", ip, message: "Sent mobile alert to " + dev.deviceModel + ": " + title });
+        return res.json({ ok: true, liveSent, message: liveSent ? ("Delivered instant alert to " + dev.deviceModel) : ("Device offline — queued alert for next app open") });
+      }
+      if (["stop_edge", "start_edge", "restart_edge", "clear_cache", "force_reconnect", "sync_now"].includes(action)) {
+        const liveSent = sendToDeviceSocket(oid, dev.deviceId, { type: "admin_command", command: action, ts: new Date().toISOString() });
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "DEVICE", action: "admin_app_cmd_" + action, level: "info", ip, message: "Dispatched " + action + " to " + dev.deviceModel });
+        return res.json({ ok: true, liveSent, message: liveSent ? ("Command '" + action + "' executed on " + dev.deviceModel) : "Device is currently offline" });
+      }
+      if (action === "set_features") {
+        dev.features = {
+          disableLocalEdge: Boolean(b.disableLocalEdge),
+          disableRemoteCli: Boolean(b.disableRemoteCli),
+          disableDbSwitch: Boolean(b.disableDbSwitch),
+          readOnlyMode: Boolean(b.readOnlyMode)
+        };
+        dev.markModified("features");
+        await dev.save();
+        await pushPolicyToDevice(oid, dev.deviceId);
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "CONFIG", action: "admin_app_features", ip, after: dev.features, message: "Updated feature kill-switches for " + dev.deviceModel });
+        return res.json({ ok: true, message: "Feature kill-switches pushed live to " + dev.deviceModel });
+      }
+      if (action === "ban_device" || action === "unban_device") {
+        dev.banned = action === "ban_device";
+        dev.banReason = dev.banned ? cleanStr(b.reason || "Device banned by administrator", 200) : "";
+        await dev.save();
+        await pushPolicyToDevice(oid, dev.deviceId);
+        if (dev.banned) forceLogoutDevice(oid, dev.deviceId, dev.banReason);
+        recordAdminAudit(req, { ownerId: dev.ownerId, targetUserId: dev.ownerId, category: "DEVICE", action: "admin_app_" + action, ip, message: (dev.banned ? "Banned" : "Unbanned") + " device " + dev.deviceId });
+        emitAdminEvent("mobile_apps_update", { deviceId: dev.deviceId });
+        return res.json({ ok: true, message: (dev.banned ? "Banned " : "Unbanned ") + dev.deviceModel });
+      }
+      if (action === "delete_device") {
+        forceLogoutDevice(oid, dev.deviceId, "Device removed by admin");
+        await MobileAppDevice.deleteOne({ _id: dev._id });
+        emitAdminEvent("mobile_apps_update", { deleted: dev.deviceId });
+        return res.json({ ok: true, deleted: true, message: "Removed device record " + dev.deviceModel });
+      }
+      return res.status(400).json({ ok: false, error: "Unknown mobile app action" });
+    } catch (err) { res.status(500).json({ ok: false, error: "Internal server error" }); }
+  });
+
+  app.post("/api/_sys/v/ddos-shield", requireAdminVault, (req, res) => {
+    const b = req.body || {};
+    const action = cleanStr(b.action || "", 32);
+    if (action === "toggle_under_attack") {
+      const next = setUnderAttackMode(Boolean(b.enabled));
+      recordAdminAudit(req, { category: "CONFIG", action: "admin_ddos_under_attack", ip: extractClientIp(req), after: { underAttackMode: next }, message: "DDoS Under-Attack Mode -> " + next });
+      return res.json({ ok: true, ddosShield: getDdosShieldStatus(), message: "Under-Attack Mode " + (next ? "ENABLED (4x strict burst defense)" : "DISABLED") });
+    }
+    if (action === "unban_ip") {
+      const ok = unbanTempIp(b.ip || "");
+      return res.json({ ok: true, ddosShield: getDdosShieldStatus(), message: ok ? ("Unbanned temp IP " + b.ip) : "IP was not in temp-ban table" });
+    }
+    if (action === "clear_temp_bans") {
+      const cleared = clearAllTempBans();
+      return res.json({ ok: true, ddosShield: getDdosShieldStatus(), message: "Cleared " + cleared + " temporary flood ban(s)." });
+    }
+    return res.status(400).json({ ok: false, error: "Unknown DDoS shield action" });
+  });
+
   app.post("/api/_sys/v/digest/send", requireAdminVault, async (req, res) => {
     try {
       const out = await sendDailyAdminDigest({ force: true, actor: req.user.username });

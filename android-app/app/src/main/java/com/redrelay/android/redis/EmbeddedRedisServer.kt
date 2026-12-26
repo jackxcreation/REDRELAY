@@ -1,7 +1,6 @@
 package com.redrelay.android.redis
 
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.redrelay.android.core.RedRelayConfig
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -81,6 +80,34 @@ class EmbeddedRedisServer(
 
     private val startedAtMs = System.currentTimeMillis()
     private val totalCommandsProcessed = AtomicLong(0)
+    private val opsBucketsSec = LongArray(4)
+    private val opsBucketsCount = IntArray(4)
+    private val opsLock = Any()
+
+    private fun recordOpSample() {
+        val sec = System.currentTimeMillis() / 1000L
+        val slot = (sec and 3L).toInt()
+        synchronized(opsLock) {
+            if (opsBucketsSec[slot] != sec) {
+                opsBucketsSec[slot] = sec
+                opsBucketsCount[slot] = 1
+            } else {
+                opsBucketsCount[slot]++
+            }
+        }
+    }
+
+    private fun computeInstantOpsPerSec(): Long {
+        val nowSec = System.currentTimeMillis() / 1000L
+        var sum = 0L
+        synchronized(opsLock) {
+            for (i in 0 until 4) {
+                val age = nowSec - opsBucketsSec[i]
+                if (age in 0L..2L) sum += opsBucketsCount[i]
+            }
+        }
+        return if (sum == 0L) 0L else ((sum + 2L) / 3L).coerceAtLeast(1L)
+    }
     private val keyspaceHits = AtomicLong(0)
     private val keyspaceMisses = AtomicLong(0)
     private val expiredKeysCount = AtomicLong(0)
@@ -263,15 +290,17 @@ class EmbeddedRedisServer(
         try {
             val raw = src.readText(Charsets.UTF_8)
             val json = if (raw.startsWith("RRDB")) raw.substringAfter('\n') else raw
-            val type = object : TypeToken<Map<String, Map<String, PersistEntry>>>() {}.type
-            val parsed: Map<String, Map<String, PersistEntry>> = gson.fromJson(json, type) ?: return
+            val rootRaw = gson.fromJson(json, Map::class.java) ?: return
             val now = System.currentTimeMillis()
             synchronized(dataLock) {
                 dbs.forEach { it.clear() }
-                for ((dbKey, entries) in parsed) {
-                    val idx = dbKey.toIntOrNull() ?: continue
+                for ((dbKeyAny, entriesAny) in rootRaw) {
+                    val idx = dbKeyAny?.toString()?.toIntOrNull() ?: continue
                     if (idx !in 0..31) continue
-                    for ((k, p) in entries) {
+                    val entriesMap = entriesAny as? Map<*, *> ?: continue
+                    for ((kAny, pAny) in entriesMap) {
+                        val k = kAny?.toString() ?: continue
+                        val p = gson.fromJson(gson.toJsonTree(pAny), PersistEntry::class.java) ?: continue
                         if (p.expiresAtMs in 1..now) continue
                         val ve: ValueEntry = when (p.type) {
                             "string" -> ValueEntry.Str(p.str ?: "", p.expiresAtMs)
@@ -939,6 +968,7 @@ class EmbeddedRedisServer(
         onSelectDb: (Int) -> Unit
     ): Any? {
         totalCommandsProcessed.incrementAndGet()
+        recordOpSample()
         val cu = cmd[0].uppercase()
         val args = cmd.drop(1)
         // Lazy: read-only commands (PING/GET/ECHO/DBSIZE/...) never touch
@@ -1640,7 +1670,7 @@ class EmbeddedRedisServer(
         sb.append("rdb_last_bgsave_status:ok\r\naof_last_write_status:ok\r\n")
         sb.append("rdb_changes_since_last_save:0\r\nlatest_fork_usec:0\r\n")
         sb.append("# Stats\r\ntotal_commands_processed:").append(totalCommandsProcessed.get()).append("\r\n")
-        sb.append("instantaneous_ops_per_sec:0\r\n")
+        sb.append("instantaneous_ops_per_sec:").append(computeInstantOpsPerSec()).append("\r\n")
         sb.append("keyspace_hits:").append(keyspaceHits.get()).append("\r\n")
         sb.append("keyspace_misses:").append(keyspaceMisses.get()).append("\r\n")
         sb.append("evicted_keys:0\r\nexpired_keys:").append(expiredKeysCount.get()).append("\r\n")

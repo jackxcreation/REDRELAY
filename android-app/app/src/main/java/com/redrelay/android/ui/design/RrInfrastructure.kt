@@ -36,7 +36,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -50,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +77,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -221,8 +229,7 @@ fun RRGroupedList(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = horizontalPadding)
-            .rrLiquidGlass(shape = RrShapes.medium, elevated = false)
-            .animateContentSize(RrMotionTokens.sizeSpring()),
+            .rrLiquidGlass(shape = RrShapes.medium, elevated = false),
         content = content
     )
 }
@@ -249,7 +256,6 @@ fun RRElevatedPanel(
                 showFocalGlow = true,
                 topRimBrush = RrColors.topRimAccentBrush()
             )
-            .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow))
             .padding(contentPadding),
         content = content
     )
@@ -273,16 +279,14 @@ fun RRConnectionIndicator(
         label = "connColor"
     )
     val shouldAnimate = !reducedMotion && (state == RRConnectionState.CONNECTING || state == RRConnectionState.RECONNECTING)
-    val pulseAlpha = if (shouldAnimate) {
-        val inf = rememberInfiniteTransition(label = "connRetryPulse")
-        val a by inf.animateFloat(
+    val pulseAlphaState = if (shouldAnimate) {
+        rememberInfiniteTransition(label = "connRetryPulse").animateFloat(
             initialValue = 0.25f,
             targetValue = 0.9f,
             animationSpec = infiniteRepeatable(tween(1150), RepeatMode.Reverse),
             label = "connAlpha"
         )
-        a
-    } else 1f
+    } else null
     val dotScale = remember { Animatable(1f) }
     LaunchedEffect(state, reducedMotion) {
         if (!reducedMotion) {
@@ -305,9 +309,13 @@ fun RRConnectionIndicator(
         Box(
             modifier = Modifier
                 .size(6.dp)
-                .graphicsLayer { scaleX = dotScale.value; scaleY = dotScale.value }
+                .graphicsLayer {
+                    scaleX = dotScale.value
+                    scaleY = dotScale.value
+                    alpha = pulseAlphaState?.value ?: 1f
+                }
                 .clip(CircleShape)
-                .background(animColor.copy(alpha = pulseAlpha))
+                .background(animColor)
         )
         if (label.isNotBlank()) {
             RrMorphText(
@@ -385,7 +393,8 @@ fun RRMetricTile(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     progressFraction: Float? = null,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    pulseHighlight: Boolean = false
 ) {
     val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
@@ -427,8 +436,12 @@ fun RRMetricTile(
                 modifier = Modifier
                     .size(32.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(animAccent.copy(alpha = 0.14f))
-                    .border(1.dp, animAccent.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                    .background(
+                        Brush.linearGradient(
+                            listOf(animAccent.copy(alpha = if (pulseHighlight) 0.28f else 0.16f), animAccent.copy(alpha = 0.08f))
+                        )
+                    )
+                    .border(1.dp, animAccent.copy(alpha = if (pulseHighlight) 0.56f else 0.28f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (icon != null) {
@@ -480,7 +493,12 @@ fun RRMetricTile(
             )
         }
         Spacer(Modifier.height(10.dp))
-        val barFraction = (progressFraction ?: 0.38f).coerceIn(0f, 1f)
+        val targetBar = (progressFraction ?: 0.38f).coerceIn(0f, 1f)
+        val barFraction by animateFloatAsState(
+            targetValue = targetBar,
+            animationSpec = RrMotionTokens.bouncySpring(reducedMotion),
+            label = "metricBarFraction"
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -488,13 +506,13 @@ fun RRMetricTile(
                 .clip(CircleShape)
                 .background(RrColors.SurfaceInset)
         ) {
-            if (barFraction > 0f) {
+            if (barFraction > 0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(barFraction)
                         .height(3.dp)
                         .clip(CircleShape)
-                        .background(animAccent.copy(alpha = 0.85f))
+                        .background(Brush.horizontalGradient(listOf(animAccent.copy(alpha = 0.55f), animAccent)))
                 )
             }
         }
@@ -514,9 +532,6 @@ fun RRNodeListItem(
         rt.contains("termux") || rt.contains("android") -> RrIconKind.EDGE_PHONE
         else -> RrIconKind.FLEET_NODES
     }
-    // Online/offline + selection transition: background, icon accent and
-    // row dimming all cross-fade instead of snapping when a node drops or
-    // returns. The health pill morphs its own label/color.
     val reducedMotion = rememberReducedMotion()
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -531,94 +546,109 @@ fun RRNodeListItem(
         label = "nodeRowBg"
     )
     val iconAccent by animateColorAsState(
-        targetValue = if (node.online) RrColors.Success else RrColors.TextTertiary,
+        targetValue = when {
+            node.maintenance -> RrColors.Warning
+            node.online -> RrColors.Success
+            else -> RrColors.TextTertiary
+        },
         animationSpec = RrMotionTokens.colorSpring(reducedMotion),
         label = "nodeIconAccent"
     )
     val rowAlpha by animateFloatAsState(
-        targetValue = if (node.online) 1f else 0.72f,
+        targetValue = if (node.online) 1f else 0.74f,
         animationSpec = RrMotionTokens.snappySpring(reducedMotion),
         label = "nodeRowAlpha"
     )
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .background(rowBg)
             .graphicsLayer { alpha = rowAlpha; scaleX = scale; scaleY = scale }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(start = 10.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            RrIconBadge(
-                kind = iconKind,
-                accent = iconAccent,
-                containerSize = 40.dp,
-                iconSize = 20.dp
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = node.nodeName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (node.openAlerts > 0) {
-                        StatusPill("${node.openAlerts}", RrColors.Warning)
-                    }
-                }
-                Text(
-                    text = "${node.runtimeType.uppercase()} • ${node.group} • ${node.nodeId.take(12)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = RrColors.TextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        // Vertical health accent strip
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(64.dp)
+                .clip(CircleShape)
+                .background(iconAccent.copy(alpha = if (node.online) 0.9f else 0.35f))
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RrIconBadge(
+                    kind = iconKind,
+                    accent = iconAccent,
+                    containerSize = 40.dp,
+                    iconSize = 20.dp,
+                    animated = node.online && selected
                 )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = node.nodeName,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (node.openAlerts > 0) {
+                            StatusPill("${node.openAlerts}", RrColors.Warning)
+                        }
+                    }
+                    Text(
+                        text = "${when (node.clientOrigin) { "android_app" -> "ANDROID APP"; "termux_cli" -> "TERMUX CLI"; else -> node.runtimeType.uppercase() }} · ${node.group} · ${node.nodeId.take(10)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = RrColors.TextTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                RRNodeHealthIndicator(online = node.online, maintenance = node.maintenance)
+                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(18.dp))
             }
-            RRNodeHealthIndicator(online = node.online, maintenance = node.maintenance)
-            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(18.dp))
+
+            // Crisp micro-stat pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NodeMicroStatPill("RAM", node.usedMemHuman, RrColors.Purple, Modifier.weight(1f))
+                NodeMicroStatPill("KEYS", "${node.totalKeys}", RrColors.Info, Modifier.weight(0.85f))
+                NodeMicroStatPill("OPS", "${node.opsPerSec}/s", RrColors.Success, Modifier.weight(0.85f))
+                NodeMicroStatPill("RTT", node.ewmaRttMs?.let { "${"%.0f".format(it)}ms" } ?: "--", RrColors.Crimson, Modifier.weight(0.85f))
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Mem ${node.usedMemHuman}/${node.maxMemHuman}",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1.3f)
-            )
-            Text(
-                "Keys ${node.totalKeys}",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.9f)
-            )
-            Text(
-                "${node.opsPerSec} ops/s",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(0.9f)
-            )
-            Text(
-                text = node.ewmaRttMs?.let { "${"%.1f".format(it)}ms" } ?: "--",
-                style = MaterialTheme.typography.labelMedium,
-                color = RrColors.Info,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    }
+}
+
+@Composable
+private fun NodeMicroStatPill(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(RrColors.SurfaceInset.copy(alpha = 0.78f))
+            .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(9.dp))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.Start
+    ) {
+        Text(label, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = RrColors.TextTertiary, maxLines = 1)
+        Text(value, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -640,11 +670,20 @@ fun RRChartPanel(
     height: Dp = 148.dp
 ) {
     val reducedMotion = rememberReducedMotion()
-    val reveal = remember(points.size, selectedRange) { Animatable(if (reducedMotion) 1f else 0f) }
-    var scrubIndex by remember(points.size, selectedRange) { mutableIntStateOf(-1) }
+    val hasSeries = points.size >= 2
+    val reveal = remember(hasSeries, selectedRange) { Animatable(if (reducedMotion || !hasSeries) 1f else 0f) }
+    var scrubIndex by remember(selectedRange) { mutableIntStateOf(-1) }
+    val liveDotState = if (selectedRange == "Live" && hasSeries && !reducedMotion) {
+        rememberInfiniteTransition(label = "chartLiveDot").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Restart),
+            label = "chartLivePulse"
+        )
+    } else null
 
-    LaunchedEffect(points.size, selectedRange, reducedMotion) {
-        if (reducedMotion) {
+    LaunchedEffect(hasSeries, selectedRange, reducedMotion) {
+        if (reducedMotion || !hasSeries) {
             reveal.snapTo(1f)
         } else {
             reveal.snapTo(0f)
@@ -818,6 +857,14 @@ fun RRChartPanel(
                             strokeWidth = 1.dp.toPx()
                         )
                     }
+                    if (liveDotState != null && scrubIndex !in coords.indices) {
+                        val p = liveDotState.value
+                        drawCircle(
+                            color = lineColor.copy(alpha = (1f - p) * 0.45f),
+                            radius = (4.5f + p * 8f).dp.toPx(),
+                            center = focusPt
+                        )
+                    }
                     drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = focusPt)
                     drawCircle(color = textPrimaryColor, radius = 2.2.dp.toPx(), center = focusPt)
                 }
@@ -926,23 +973,43 @@ fun RREmptyState(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
+    val bobState = if (!reducedMotion) {
+        rememberInfiniteTransition(label = "emptyBob").animateFloat(
+            initialValue = -3f,
+            targetValue = 3f,
+            animationSpec = infiniteRepeatable(tween(2200), RepeatMode.Reverse),
+            label = "emptyBobY"
+        )
+    } else null
+
     StaggeredEntrance(index = 0, modifier = modifier) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(32.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = RrColors.TextPrimary)
-        Spacer(Modifier.height(4.dp))
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = RrColors.TextSecondary)
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(62.dp)
+                    .graphicsLayer { translationY = (bobState?.value ?: 0f).dp.toPx() }
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Brush.linearGradient(listOf(RrColors.Info.copy(alpha = 0.20f), RrColors.Crimson.copy(alpha = 0.12f))))
+                    .border(1.dp, RrColors.GlassBorder, RoundedCornerShape(18.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = RrColors.Info, modifier = Modifier.size(28.dp))
+            }
             Spacer(Modifier.height(14.dp))
-            RRButtonPrimary(text = actionLabel, onClick = onAction)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = RrColors.TextPrimary)
+            Spacer(Modifier.height(5.dp))
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = RrColors.TextSecondary)
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Spacer(Modifier.height(16.dp))
+                RRButtonPrimary(text = actionLabel, onClick = onAction)
+            }
         }
-    }
     }
 }
 
@@ -964,16 +1031,14 @@ fun RRErrorState(
 @Composable
 fun RRLoadingSkeleton(lines: Int = 3, modifier: Modifier = Modifier) {
     val reducedMotion = rememberReducedMotion()
-    val shimmerOffset = if (!reducedMotion) {
-        val inf = rememberInfiniteTransition(label = "rrSkeleton")
-        val v by inf.animateFloat(
-            initialValue = -0.5f,
-            targetValue = 1.5f,
+    val shimmerState = if (!reducedMotion) {
+        rememberInfiniteTransition(label = "rrSkeleton").animateFloat(
+            initialValue = -0.4f,
+            targetValue = 1.4f,
             animationSpec = infiniteRepeatable(tween(1150), RepeatMode.Restart),
             label = "rrSkShimmer"
         )
-        v
-    } else 0.5f
+    } else null
 
     val baseColor = RrColors.SurfaceElevated.copy(alpha = 0.45f)
     val highlightColor = RrColors.TextPrimary.copy(alpha = if (reducedMotion) 0.06f else 0.14f)
@@ -987,22 +1052,27 @@ fun RRLoadingSkeleton(lines: Int = 3, modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         repeat(lines) { i ->
-            val shimmerBrush = if (reducedMotion) {
-                Brush.horizontalGradient(listOf(baseColor, baseColor))
-            } else {
-                Brush.linearGradient(
-                    colors = listOf(baseColor, highlightColor, baseColor),
-                    start = Offset(shimmerOffset * 600f - 220f, 0f),
-                    end = Offset(shimmerOffset * 600f + 220f, 60f)
-                )
-            }
-            Box(
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth(if (i == lines - 1) 0.62f else 1f)
                     .height(13.dp)
                     .clip(RrShapes.extraSmall)
-                    .background(shimmerBrush)
-            )
+            ) {
+                val p = shimmerState?.value ?: 0.5f
+                if (reducedMotion) {
+                    drawRect(baseColor)
+                } else {
+                    val cx = size.width * p
+                    val span = size.width * 0.4f
+                    drawRect(
+                        Brush.horizontalGradient(
+                            colors = listOf(baseColor, highlightColor, baseColor),
+                            startX = cx - span,
+                            endX = cx + span
+                        )
+                    )
+                }
+            }
         }
     }
 }
@@ -1082,11 +1152,20 @@ fun RRSystemSettingRow(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
+    val rowClickMod = when {
+        onClick != null -> Modifier.clickable(onClick = onClick)
+        checked != null && onCheckedChange != null -> Modifier.clickable(role = Role.Switch) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(!checked)
+        }
+        else -> Modifier
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(rowClickMod)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics { contentDescription = title },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1107,4 +1186,335 @@ fun RRSystemSettingRow(
             onClick != null -> Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(18.dp))
         }
     }
+}
+
+enum class ActivityKind { WRITE, READ, DELETE, ERROR, SYSTEM }
+
+@Immutable
+data class ParsedActivityEvent(
+    val kind: ActivityKind,
+    val badge: String,
+    val command: String,
+    val target: String,
+    val source: String?,
+    val dbLabel: String?,
+    val sizeLabel: String?,
+    val latencyMs: String?,
+    val timeShort: String?
+)
+
+private val TS_BRACKET_RX = Regex("^\\[(\\d{4}-\\d{2}-\\d{2}\\s+)?(\\d{2}:\\d{2}:\\d{2})(?:\\.\\d+)?(?:\\s*[A-Z]+)?\\]\\s*(.*)$")
+private val TAG_BRACKET_RX = Regex("^\\[([A-Z0-9_]+)\\]\\s*(.*)$")
+
+fun parseAuditActivityLine(raw: String): ParsedActivityEvent {
+    val clean = raw.trim()
+    var timeShort: String? = null
+    var body = clean
+
+    TS_BRACKET_RX.matchEntire(clean)?.let { m ->
+        timeShort = m.groupValues[2]
+        body = m.groupValues[3].trim()
+    }
+
+    if (body.contains("|")) {
+        val parts = body.split("|").map { it.trim() }.filter { it.isNotEmpty() }
+        val actionRaw = parts.firstOrNull().orEmpty().uppercase()
+        val kind = when {
+            actionRaw.contains("ERR") || actionRaw.contains("FAIL") -> ActivityKind.ERROR
+            actionRaw.contains("DEL") || actionRaw.contains("REVOKE") -> ActivityKind.DELETE
+            actionRaw.contains("WRITE") || actionRaw.contains("SET") -> ActivityKind.WRITE
+            actionRaw.contains("READ") -> ActivityKind.READ
+            else -> ActivityKind.SYSTEM
+        }
+        val badge = when (kind) {
+            ActivityKind.WRITE -> "WRITE"
+            ActivityKind.READ -> "READ"
+            ActivityKind.DELETE -> "DELETE"
+            ActivityKind.ERROR -> "ERROR"
+            ActivityKind.SYSTEM -> actionRaw.take(10).ifBlank { "EVENT" }
+        }
+
+        var source: String? = null
+        var dbLabel: String? = null
+        var sizeLabel: String? = null
+        var latencyMs: String? = null
+        var cmdAndKey: String? = null
+
+        for (seg in parts.drop(1)) {
+            when {
+                seg.startsWith("src=", ignoreCase = true) -> {
+                    val rawSrc = seg.substringAfter("=").trim()
+                    val noProto = rawSrc.removePrefix("WS:").removePrefix("HTTP:").removePrefix("ws:").removePrefix("http:")
+                    source = noProto.substringBefore("@").ifBlank { noProto }
+                }
+                seg.startsWith("DB:", ignoreCase = true) -> {
+                    dbLabel = "DB " + seg.substringAfter(":").trim()
+                }
+                seg.endsWith("ms", ignoreCase = true) && seg.dropLast(2).toDoubleOrNull() != null -> {
+                    latencyMs = seg
+                }
+                (seg.endsWith("B") || seg.endsWith("KB") || seg.endsWith("MB")) && seg.firstOrNull()?.isDigit() == true -> {
+                    sizeLabel = seg
+                }
+                seg.equals("HIT", true) || seg.equals("MISS", true) -> {
+                    sizeLabel = seg.uppercase()
+                }
+                cmdAndKey == null -> {
+                    cmdAndKey = seg
+                }
+            }
+        }
+
+        val cmdToken = cmdAndKey?.substringBefore(" ")?.trim().orEmpty()
+        val keyToken = cmdAndKey?.substringAfter(" ", "")?.trim().orEmpty()
+        return ParsedActivityEvent(
+            kind = kind,
+            badge = badge,
+            command = cmdToken.ifBlank { badge },
+            target = keyToken.ifBlank { body },
+            source = source,
+            dbLabel = dbLabel,
+            sizeLabel = sizeLabel,
+            latencyMs = latencyMs,
+            timeShort = timeShort
+        )
+    }
+
+    TAG_BRACKET_RX.matchEntire(body)?.let { m ->
+        val tag = m.groupValues[1]
+        val rest = m.groupValues[2].trim()
+        val kind = when {
+            tag.contains("ERR") || tag.contains("FAIL") || tag.contains("REVOK") -> ActivityKind.ERROR
+            tag.contains("DEL") -> ActivityKind.DELETE
+            tag.contains("SET") || tag.contains("BACKUP") -> ActivityKind.WRITE
+            else -> ActivityKind.SYSTEM
+        }
+        return ParsedActivityEvent(
+            kind = kind,
+            badge = tag.replace("_", " ").take(12),
+            command = tag.replace("_", " "),
+            target = rest.ifBlank { tag },
+            source = "Local Node",
+            dbLabel = null,
+            sizeLabel = null,
+            latencyMs = null,
+            timeShort = timeShort
+        )
+    }
+
+    return ParsedActivityEvent(
+        kind = ActivityKind.SYSTEM,
+        badge = "EVENT",
+        command = "LOG",
+        target = body,
+        source = null,
+        dbLabel = null,
+        sizeLabel = null,
+        latencyMs = null,
+        timeShort = timeShort
+    )
+}
+
+/**
+ * Native mobile-first structured Activity Timeline row with color-coded command icon,
+ * animated live pulse on the newest item, DB/source/size metadata pills, and latency chip.
+ */
+@Composable
+fun RrActivityTimelineItem(
+    event: ParsedActivityEvent,
+    isNewest: Boolean = false,
+    showConnector: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val reducedMotion = rememberReducedMotion()
+    val (accent, icon) = when (event.kind) {
+        ActivityKind.WRITE -> RrColors.Success to Icons.Outlined.EditNote
+        ActivityKind.READ -> RrColors.Info to Icons.Outlined.Visibility
+        ActivityKind.DELETE -> RrColors.Warning to Icons.Outlined.DeleteOutline
+        ActivityKind.ERROR -> RrColors.Danger to Icons.Outlined.ErrorOutline
+        ActivityKind.SYSTEM -> RrColors.Purple to Icons.Outlined.Bolt
+    }
+    val latencyVal = event.latencyMs?.removeSuffix("ms")?.toDoubleOrNull()
+    val latencyColor = when {
+        latencyVal == null -> RrColors.TextSecondary
+        latencyVal < 5.0 -> RrColors.Success
+        latencyVal < 30.0 -> RrColors.Info
+        else -> RrColors.Warning
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(modifier = Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                if (isNewest) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accent.copy(alpha = 0.16f))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            Brush.linearGradient(listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.08f)))
+                        )
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, contentDescription = event.badge, tint = accent, modifier = Modifier.size(18.dp))
+                }
+            }
+            if (showConnector) {
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(1.5.dp)
+                        .height(14.dp)
+                        .clip(CircleShape)
+                        .background(RrColors.Divider)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Top row: Command pill + key/message + latency pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(1.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = event.command,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = accent,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = event.target,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontFamily = if (event.dbLabel != null) FontFamily.Monospace else FontFamily.SansSerif,
+                    color = RrColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!event.latencyMs.isNullOrBlank()) {
+                    Text(
+                        text = event.latencyMs,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = latencyColor,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Bottom meta chips: DB, source, size, timestamp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (!event.dbLabel.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(RrColors.InfoDim)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(event.dbLabel, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = RrColors.Info, maxLines = 1)
+                    }
+                }
+                if (!event.source.isNullOrBlank()) {
+                    Text(
+                        text = event.source,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RrColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (!event.sizeLabel.isNullOrBlank()) {
+                    Text(
+                        text = "· ${event.sizeLabel}",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = RrColors.TextTertiary,
+                        maxLines = 1
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                if (!event.timeShort.isNullOrBlank()) {
+                    Text(
+                        text = event.timeShort,
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = RrColors.TextTertiary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RrHubActivityTimelineItem(
+    timestamp: String,
+    category: String,
+    message: String,
+    actor: String? = null,
+    level: String? = null,
+    isNewest: Boolean = false,
+    showConnector: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val catUpper = category.uppercase()
+    val kind = when {
+        level.equals("error", true) || catUpper.contains("ERR") -> ActivityKind.ERROR
+        level.equals("warn", true) || catUpper.contains("DEL") || catUpper.contains("REVOKE") -> ActivityKind.DELETE
+        catUpper in setOf("TOKEN", "DB", "BACKUP", "CONFIG") -> ActivityKind.WRITE
+        catUpper in setOf("AUTH", "SESSION") -> ActivityKind.READ
+        else -> ActivityKind.SYSTEM
+    }
+    val timeShort = timestamp.substringAfter("T", timestamp.substringAfter(" ", "")).take(8).ifBlank { timestamp.take(8) }
+    RrActivityTimelineItem(
+        event = ParsedActivityEvent(
+            kind = kind,
+            badge = catUpper.take(10),
+            command = catUpper.take(10),
+            target = message,
+            source = actor?.takeIf { it.isNotBlank() },
+            dbLabel = null,
+            sizeLabel = null,
+            latencyMs = null,
+            timeShort = timeShort.ifBlank { null }
+        ),
+        isNewest = isNewest,
+        showConnector = showConnector,
+        modifier = modifier
+    )
 }

@@ -1,3 +1,4 @@
+const { detectNodeClientOrigin } = require("./mobile-app-orchestrator");
 "use strict";
 
 const { performance } = require("perf_hooks");
@@ -109,6 +110,7 @@ function buildFleetNodeView(n, ownerId, openAlertsCount) {
   return {
     nodeId: n.nodeId,
     nodeName: n.nodeName,
+        clientOrigin: detectNodeClientOrigin(n),
     deviceId: n.deviceId,
     platform,
     runtimeType: n.runtimeType || platform,

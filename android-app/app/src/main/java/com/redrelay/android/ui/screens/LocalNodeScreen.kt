@@ -1,6 +1,7 @@
 package com.redrelay.android.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,13 +38,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,7 +62,11 @@ import com.redrelay.android.service.RedRelayForegroundService
 import com.redrelay.android.ui.PermissionStatusSnapshot
 import com.redrelay.android.ui.design.AlertBannerSeverity
 import com.redrelay.android.ui.design.KeyValueRow
+import com.redrelay.android.ui.design.LiveChartSeries
 import com.redrelay.android.ui.design.LiveEngineArcGauge
+import com.redrelay.android.ui.design.RrAnimatedGaugeRing
+import com.redrelay.android.ui.design.RrLiveTrafficPulseBar
+import com.redrelay.android.ui.design.RrMultiSeriesLiveChart
 import com.redrelay.android.ui.design.RRAlertBanner
 import com.redrelay.android.ui.design.RRBottomSheet
 import com.redrelay.android.ui.design.RRButtonPrimary
@@ -73,6 +81,8 @@ import com.redrelay.android.ui.design.RREmptyState
 import com.redrelay.android.ui.design.RRFlatSection
 import com.redrelay.android.ui.design.RRGroupedList
 import com.redrelay.android.ui.design.RRLogEntry
+import com.redrelay.android.ui.design.RrActivityTimelineItem
+import com.redrelay.android.ui.design.parseAuditActivityLine
 import com.redrelay.android.ui.design.RRMetricTile
 import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTopAppBar
@@ -169,6 +179,9 @@ fun LocalNodeScreen(
                 app.configManager.save(fresh)
                 val updated = app.configManager.loadCached()
                 withContext(Dispatchers.Main) { cfg = updated }
+                if (app.hubUplink.status.value.connected) {
+                    runCatching { app.hubUplink.pushTelemetry() }
+                }
             }
         }
     }
@@ -204,12 +217,14 @@ fun LocalNodeScreen(
         }
     }
 
-    val bat = uiState.localHardware["battery"] as? Map<*, *>
-    val therm = uiState.localHardware["temperature"] as? Map<*, *>
-    val mem = uiState.localHardware["memory"] as? Map<*, *>
-    val cpu = uiState.localHardware["cpu"] as? Map<*, *>
-    val net = uiState.localHardware["network"] as? Map<*, *>
-    val storage = uiState.localHardware["storage"] as? Map<*, *>
+    val liveHw by vm.localHardwareFlow.collectAsState()
+    val effectiveHw = if (liveHw.isNotEmpty()) liveHw else uiState.localHardware
+    val bat = effectiveHw["battery"] as? Map<*, *>
+    val therm = effectiveHw["temperature"] as? Map<*, *>
+    val mem = effectiveHw["memory"] as? Map<*, *>
+    val cpu = effectiveHw["cpu"] as? Map<*, *>
+    val net = effectiveHw["network"] as? Map<*, *>
+    val storage = effectiveHw["storage"] as? Map<*, *>
 
     val nodeConnState = when {
         uiState.operatingMode == ConfigManager.MODE_CONTROLLER_ONLY -> RRConnectionState.DISCONNECTED
@@ -218,7 +233,7 @@ fun LocalNodeScreen(
     }
 
     val listState = rememberLazyListState()
-    val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
+    val isScrolled by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -281,11 +296,24 @@ fun LocalNodeScreen(
 
             // 1. Focal Engine Supervisor Panel (single elevated container)
             item {
+                var liveClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(rt.running) {
+                    if (!rt.running) return@LaunchedEffect
+                    while (true) {
+                        liveClockMs = System.currentTimeMillis()
+                        delay(1000L)
+                    }
+                }
                 val memUsedPct = (mem?.get("usedPct") as? Number)?.toFloat() ?: 0f
-                val uptimeStr = formatUptimeDuration(rt.startedAtMs, rt.running)
+                val uptimeStr = formatUptimeDuration(rt.startedAtMs, rt.running, liveClockMs)
+                val panelBorder by animateColorAsState(
+                    targetValue = if (rt.running) RrColors.Success.copy(alpha = 0.45f) else RrColors.Border,
+                    animationSpec = RrMotionTokens.colorSpring(reducedMotion),
+                    label = "localPanelBorder"
+                )
 
                 RRElevatedPanel(
-                    borderColor = if (rt.running) RrColors.Success.copy(alpha = 0.45f) else RrColors.Border
+                    borderColor = panelBorder
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -363,7 +391,15 @@ fun LocalNodeScreen(
                         RRDivider()
                         KeyValueRow("Network", "${net?.get("transport") ?: "Network"} • ${net?.get("signalDbm")?.let { "$it dBm" } ?: "Ready"}")
                         RRDivider()
-                        KeyValueRow("Last Message", formatRelativeTimestamp(uplink.lastHubMsgAt))
+                        var msgClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(uplink.lastHubMsgAt, uplink.connected) {
+                            if (uplink.lastHubMsgAt.isNullOrBlank()) return@LaunchedEffect
+                            while (true) {
+                                msgClockMs = System.currentTimeMillis()
+                                delay(1000L)
+                            }
+                        }
+                        KeyValueRow("Last Message", formatRelativeTimestamp(uplink.lastHubMsgAt, msgClockMs))
                     } else {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Text("Pair this Android device to expose its local Redis to your Hub REDRELAY_URI.", style = MaterialTheme.typography.bodySmall)
@@ -465,6 +501,94 @@ fun LocalNodeScreen(
                 }
             }
 
+            // 3b. Live Local Telemetry Graphs (Ops / Write In / Read Out / Data Speed / Memory)
+            item {
+                val liveLb by vm.localLiveTelemetryFlow.collectAsState()
+                val lb = if (liveLb.sampleCount > 0) liveLb else uiState.localLiveTelemetry
+                var localGraphTab by remember { mutableStateOf("ops") }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RRChip("Ops & I/O", localGraphTab == "ops", { localGraphTab = "ops" }, RrColors.Success)
+                        RRChip("Data Speed", localGraphTab == "speed", { localGraphTab = "speed" }, RrColors.Info)
+                        RRChip("Cache & Mem", localGraphTab == "mem", { localGraphTab = "mem" }, RrColors.Purple)
+                    }
+                    when (localGraphTab) {
+                        "ops" -> RrMultiSeriesLiveChart(
+                            title = "Local Edge Redis I/O",
+                            subtitle = "Real-time Write In, Read Out & Ops/s",
+                            series = listOf(
+                                LiveChartSeries("Ops", RrColors.Success, lb.opsSeries, "ops/s", lb.latestOpsPerSec),
+                                LiveChartSeries("Write", RrColors.Crimson, lb.writeInSeries, "/s", lb.latestWriteInPerSec),
+                                LiveChartSeries("Read", RrColors.Info, lb.readOutSeries, "/s", lb.latestReadOutPerSec),
+                                LiveChartSeries("Del", RrColors.Warning, lb.deleteSeries, "/s", lb.latestDeletesPerSec)
+                            ),
+                            unit = "ops/s",
+                            isLive = rt.running
+                        )
+                        "speed" -> RrMultiSeriesLiveChart(
+                            title = "Device Network Speed",
+                            subtitle = "Live Downlink & Uplink KB/s",
+                            series = listOf(
+                                LiveChartSeries("Down", RrColors.Info, lb.downSpeedKbpsSeries, "KB/s", lb.latestDownKbps),
+                                LiveChartSeries("Up", RrColors.Purple, lb.upSpeedKbpsSeries, "KB/s", lb.latestUpKbps)
+                            ),
+                            unit = "KB/s",
+                            isLive = true
+                        )
+                        else -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RrAnimatedGaugeRing(
+                                    title = "Cache Hit",
+                                    valueText = "${"%.1f".format(lb.latestCacheHitPct)}%",
+                                    subtitle = "Local keyspace",
+                                    fraction = lb.latestCacheHitPct / 100f,
+                                    accent = RrColors.Success,
+                                    isLive = rt.running,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                RrAnimatedGaugeRing(
+                                    title = "Redis RAM",
+                                    valueText = "${"%.1f".format(lb.latestMemoryMb)}M",
+                                    subtitle = "Limit ${cfg.redisMaxMemory}",
+                                    fraction = (lb.latestMemoryPct / 100f).coerceIn(0.02f, 1f),
+                                    accent = RrColors.Purple,
+                                    secondaryAccent = RrColors.Crimson,
+                                    isLive = rt.running,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            RrMultiSeriesLiveChart(
+                                title = "Local Memory & Cache Hit (%)",
+                                series = listOf(
+                                    LiveChartSeries("Hit %", RrColors.Success, lb.cacheHitSeries, "%", lb.latestCacheHitPct),
+                                    LiveChartSeries("RAM %", RrColors.Purple, lb.memoryPctSeries, "%", lb.latestMemoryPct)
+                                ),
+                                unit = "%",
+                                fixedMax = 100f,
+                                isLive = rt.running
+                            )
+                        }
+                    }
+                    RrLiveTrafficPulseBar(
+                        writeInPerSec = lb.latestWriteInPerSec,
+                        readOutPerSec = lb.latestReadOutPerSec,
+                        totalWrites = lb.totalWrites,
+                        totalReads = lb.totalReads,
+                        downKbps = lb.latestDownKbps,
+                        upKbps = lb.latestUpKbps,
+                        isLive = rt.running,
+                        deletesPerSec = lb.latestDeletesPerSec,
+                        totalDeletes = lb.totalDeletes
+                    )
+                }
+            }
+
             // 4. Engine & Power Policy Configuration
             item {
                 val powerExplain = when (cfg.powerOverride) {
@@ -534,16 +658,22 @@ fun LocalNodeScreen(
                 }
             }
 
-            // 6. Recent Audit Logs Tail
+            // 6. Recent Audit Logs Tail (Structured Mobile Timeline)
             item {
                 RRFlatSection(title = "Recent Local Events", subtitle = "${logs.size} buffered lines") { Spacer(Modifier.height(0.dp)) }
                 if (logs.isEmpty()) {
                     RRAlertBanner("No daemon events logged yet.", AlertBannerSeverity.INFO)
                 } else {
+                    val shown = logs.take(10)
                     RRGroupedList {
-                        logs.take(10).forEachIndexed { idx, line ->
+                        shown.forEachIndexed { idx, line ->
                             if (idx > 0) RRDivider()
-                            RRLogEntry(timestamp = "", badge = "NODE", message = line, accent = RrColors.Info)
+                            val parsed = remember(line) { parseAuditActivityLine(line) }
+                            RrActivityTimelineItem(
+                                event = parsed,
+                                isNewest = idx == 0,
+                                showConnector = idx < shown.lastIndex
+                            )
                         }
                     }
                 }

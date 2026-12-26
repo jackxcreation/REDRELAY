@@ -314,7 +314,6 @@ class CentralHubApiClient internal constructor(
     // Only for contract bodies where an explicit JSON null is meaningful
     // (e.g. assign nodeId=null = unassign); default Gson drops null map values.
     private val gsonWithNulls = GsonBuilder().serializeNulls().create()
-    private val mapType = object : TypeToken<Map<String, Any?>>() {}.type
     internal val cookieJar = PersistentHubCookieJar(File(configManager.appDir, "hub_session.dat"))
 
     @Volatile
@@ -426,7 +425,7 @@ class CentralHubApiClient internal constructor(
                     if (contentType.contains("text/html") || raw.trimStart().startsWith("<")) {
                         throw JsonSyntaxException("HTML response instead of JSON")
                     }
-                    gson.fromJson(raw, mapType) ?: throw JsonSyntaxException("Empty or null JSON map")
+                    HubFrameContract.parseJsonObject(gson, raw) ?: throw JsonSyntaxException("Empty or null JSON map")
                 } catch (_: Exception) {
                     if (resp.isSuccessful) {
                         throw HubApiException(
@@ -683,7 +682,7 @@ class CentralHubApiClient internal constructor(
             .build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val map = runCatching { gson.fromJson<Map<String, Any?>>(raw, mapType) }.getOrNull().orEmpty()
+            val map = runCatching { HubFrameContract.parseJsonObject(gson, raw) }.getOrNull().orEmpty()
             if (!resp.isSuccessful || map["ok"] == false) {
                 throw HubApiException(map["error"]?.toString() ?: "Failed to mint WS ticket (HTTP ${resp.code})", resp.code)
             }
@@ -701,7 +700,7 @@ class CentralHubApiClient internal constructor(
             .build()
         http.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val map = runCatching { gson.fromJson<Map<String, Any?>>(raw, mapType) }.getOrNull().orEmpty()
+            val map = runCatching { HubFrameContract.parseJsonObject(gson, raw) }.getOrNull().orEmpty()
             if (!resp.isSuccessful || map["ok"] == false) {
                 throw HubApiException(map["error"]?.toString() ?: "Gateway command failed (HTTP ${resp.code})", resp.code)
             }

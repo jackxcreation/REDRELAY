@@ -13,7 +13,7 @@
 const HUB_URL = String(process.env.HUB_URL || "https://redrelay.onrender.com").replace(/\/+$/, "");
 const REDRELAY_URI = String(process.env.REDRELAY_URI || "").trim();
 const TIMEOUT_MS = Math.max(1000, Math.min(60000, Number(process.env.TIMEOUT_MS || 15000)));
-const SMOKE_KEY = "__rr_prelaunch_smoke";
+const SMOKE_KEY = `${String(process.env.REDRELAY_KEY_PREFIX || "").trim()}__rr_prelaunch_smoke`;
 
 const PUBLIC_PAGES = [
   "/",

@@ -1,6 +1,13 @@
 package com.redrelay.android.ui.screens
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -59,7 +66,9 @@ import com.redrelay.android.ui.design.RRSegmentedControl
 import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTopAppBar
 import com.redrelay.android.ui.design.RrColors
+import com.redrelay.android.ui.design.RrMotionTokens
 import com.redrelay.android.ui.design.StatusPill
+import com.redrelay.android.ui.design.rememberReducedMotion
 import com.redrelay.android.ui.state.RedRelayUiState
 
 @Composable
@@ -299,14 +308,10 @@ fun PermissionCenterScreen(
                                             if (!permStatus.fineLocationGranted) {
                                                 rationaleType = "location_feature"
                                             } else {
-                                                cfg.telemetry.gps = true
-                                                app.configManager.save(cfg)
-                                                cfg = app.configManager.load()
+                                                persistPermCfg { it.telemetry.gps = true }
                                             }
                                         } else {
-                                            cfg.telemetry.gps = false
-                                            app.configManager.save(cfg)
-                                            cfg = app.configManager.load()
+                                            persistPermCfg { it.telemetry.gps = false }
                                         }
                                     }
                                 )
@@ -347,28 +352,45 @@ fun HardwareDiagnosticsScreen(
     val daily = net?.get("dataUsedToday") as? Map<*, *>
     val storage = uiState.localHardware["storage"] as? Map<*, *>
 
+    val reducedMotion = rememberReducedMotion()
+
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
             title = "Hardware Diagnostics",
             subtitle = "On-device sensors & live network traffic",
-            onBack = onBack
+            onBack = onBack,
+            trailingActions = {
+                StatusPill("LIVE 2.5s", RrColors.Success)
+            }
         )
 
+        RRSegmentedControl(
+            options = DiagSection.entries.map { it to it.title },
+            selected = activeTab,
+            onSelect = { activeTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+        )
+
+        AnimatedContent(
+            targetState = activeTab,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                if (reducedMotion) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    (slideInHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { if (forward) it / 8 else -it / 8 } + fadeIn(RrMotionTokens.snappySpring())) togetherWith
+                        (slideOutHorizontally(RrMotionTokens.intOffsetSpring(reducedMotion)) { if (forward) -it / 10 else it / 10 } + fadeOut(RrMotionTokens.snappySpring()))
+                }
+            },
+            label = "diagSectionTransition"
+        ) { shownTab ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 16.dp),
+            contentPadding = PaddingValues(bottom = 16.dp, top = 4.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item {
-                RRSegmentedControl(
-                    options = DiagSection.entries.map { it to it.title },
-                    selected = activeTab,
-                    onSelect = { activeTab = it },
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-
-            when (activeTab) {
+            when (shownTab) {
                 DiagSection.BATTERY -> {
                     item {
                         RRFlatSection(
@@ -507,6 +529,7 @@ fun HardwareDiagnosticsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

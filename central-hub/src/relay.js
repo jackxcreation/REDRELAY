@@ -61,6 +61,15 @@ const MAX_GATEWAY_PIPELINE_COMMANDS = 500; // agent maxPipelineSize upper bound
 
 const activeNodes = new Map();
 const ownerSseStreams = new Map(); // ownerId -> Set<{ res, nodeId }>
+const ownerBroadcastListeners = new Set();
+let appWsUpgradeHandler = null;
+let appWsShutdownHandler = null;
+function setAppWsUpgradeHandler(fn) { appWsUpgradeHandler = typeof fn === "function" ? fn : null; }
+function setAppWsShutdownHandler(fn) { appWsShutdownHandler = typeof fn === "function" ? fn : null; }
+function registerOwnerBroadcastListener(fn) {
+  if (typeof fn === "function") ownerBroadcastListeners.add(fn);
+  return () => ownerBroadcastListeners.delete(fn);
+}
 const authCache = new Map();
 const wsTicketStore = new Map();
 const tokenRateBuckets = new Map();
@@ -1109,6 +1118,7 @@ async function resolveGatewayBearer(rawToken) {
 }
 
 function hasSseViewers(ownerId, nodeId) {
+  if (ownerBroadcastListeners.size > 0) return true;
   const set = ownerSseStreams.get(String(ownerId));
   if (!set || !set.size) return false;
   if (!nodeId) return true;
@@ -1117,6 +1127,9 @@ function hasSseViewers(ownerId, nodeId) {
 }
 
 function broadcastToOwner(ownerId, eventName, payload, filterNodeId) {
+  for (const fn of ownerBroadcastListeners) {
+    try { fn(String(ownerId), eventName, payload, filterNodeId); } catch {}
+  }
   const set = ownerSseStreams.get(String(ownerId)); if (!set || !set.size) return;
   const frame = "event: " + eventName + "\ndata: " + JSON.stringify(payload) + "\n\n";
   for (const sub of set) {
@@ -1757,6 +1770,7 @@ async function gracefulShutdownRelay() {
     } catch {}
     cleanupNodeRecord(rec, "Hub shutting down");
   }
+  if (typeof appWsShutdownHandler === "function") { try { appWsShutdownHandler(); } catch {} }
   for (const [, set] of ownerSseStreams.entries()) { for (const sub of set) { try { sub.res.end(); } catch {} } }
   ownerSseStreams.clear();
 }
@@ -1778,6 +1792,10 @@ function attachWebSockets(httpServer) {
 
     if (shutdownInProgress) return safeFail("503 Service Unavailable");
     let urlObj; try { urlObj = new URL(req.url, "http://127.0.0.1"); } catch { return safeFail("400 Bad Request"); }
+
+    if (urlObj.pathname === "/ws/app" && typeof appWsUpgradeHandler === "function") {
+      return appWsUpgradeHandler(req, socket, head, urlObj);
+    }
 
     if (urlObj.pathname === "/_agent/uplink") {
       if (!relayBootReady || (Node.db && Node.db.readyState !== 1)) {
@@ -1977,6 +1995,13 @@ function attachWebSockets(httpServer) {
         const patch = { agentVersion: record.agentVersion, lastSeenAt: new Date() };
         if (msg.profile) patch.profile = msg.profile;
         if (msg.runtimeType) patch.runtimeType = msg.runtimeType;
+        const rawOrigin = String(msg.clientOrigin || (msg.profile && (msg.profile.clientSource || msg.profile.origin)) || "").toLowerCase();
+        const isAndroidNative = rawOrigin === "android_app" || (msg.profile && (msg.profile.appPackage === "com.redrelay.android" || msg.profile.platformType === "android_native")) || String(record.agentVersion || "").toLowerCase().includes("android");
+        if (isAndroidNative) patch.clientOrigin = "android_app";
+        else if (msg.runtimeType === "github") patch.clientOrigin = "github_runner";
+        else if (msg.runtimeType === "render") patch.clientOrigin = "render_cloud";
+        else if (msg.runtimeType === "pc") patch.clientOrigin = "pc_cli";
+        else if (msg.runtimeType === "termux") patch.clientOrigin = "termux_cli";
         if (msg.cloudMeta && typeof msg.cloudMeta === "object") {
           const allowedCloudFields = [
             "provider", "serviceId", "serviceName", "region", "externalUrl", "ip",
@@ -2306,5 +2331,5 @@ module.exports = {
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState, setCloudKeepAliveOptions, listCloudPingStatesForOwner, clampCloudPingIntervalMs,
-  broadcastToOwner, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch, setDbRegistryResolver, getDbRegistryResolver
+  broadcastToOwner, registerOwnerBroadcastListener, setAppWsUpgradeHandler, setAppWsShutdownHandler, registerLifecycleHooks, setNodeFailoverRoute, getNodeFailoverRoute, resolveEffectiveNodeId, isExplicitNodeAuthorizedForPrincipal, getFailoverRouteChain, listLogicalNodesRoutedTo, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, setAuthoritativeNodeEpoch, getAuthoritativeNodeEpoch, setDbRegistryResolver, getDbRegistryResolver
 };

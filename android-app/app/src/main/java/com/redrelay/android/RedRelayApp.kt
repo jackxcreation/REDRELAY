@@ -34,6 +34,7 @@ class RedRelayApp : Application() {
         super.onCreate()
         configManager = ConfigManager(this)
         configManager.ensureDirs()
+        com.redrelay.android.ui.state.LiveUiCache.init(this)
         auditLogger = AuditLogger(configManager.auditLogFile)
         backupManager = BackupManager(configManager, auditLogger)
         redisManager = RedisManager(this, configManager, auditLogger, backupManager)

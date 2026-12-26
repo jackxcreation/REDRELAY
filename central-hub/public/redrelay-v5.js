@@ -701,6 +701,13 @@
       window.openModal("linkGuideModal");
     });
     actBody.appendChild(linkActBtn);
+    const apkActLink = document.createElement("a");
+    apkActLink.href = "/download/android";
+    apkActLink.target = "_blank";
+    apkActLink.rel = "noopener noreferrer";
+    apkActLink.className = "popover-item";
+    apkActLink.innerHTML = SVG.devices + "<span>Download Android App (APK)</span>";
+    actBody.appendChild(apkActLink);
 
     // Notification Center Bell
     const notifWrap = document.createElement("div");
@@ -1653,7 +1660,8 @@
       const red = n.redis || {};
       const fo = n.failover || {};
       const active = n.nodeId === window.state.activeNodeId;
-      const typeLabel = n.runtimeType === "github" ? "GITHUB" : n.runtimeType === "render" ? "RENDER" : (n.profile && n.profile.platformType === "pc" ? "DESKTOP" : "ANDROID");
+      const isNativeApp = n.clientOrigin === "android_app" || n.runtimeType === "android_app" || (n.profile && (n.profile.clientSource === "android_app" || n.profile.appPackage === "com.redrelay.android")) || String(n.agentVersion || "").toLowerCase().includes("android");
+      const typeLabel = n.runtimeType === "github" ? "GITHUB" : n.runtimeType === "render" ? "RENDER" : (n.profile && n.profile.platformType === "pc" ? "DESKTOP" : (isNativeApp ? "ANDROID APP" : "TERMUX CLI"));
       const batStr = bat.percentage != null ? (bat.percentage + "%" + (bat.charging ? " ⚡" : "")) : "N/A";
       const tempVal = tmp.batteryC != null ? tmp.batteryC : tmp.cpuC;
       const tempStr = tempVal != null ? (tempVal + "°C") : "N/A";
@@ -2050,8 +2058,19 @@
     tabs.className = "v5-link-tabs";
     tabs.innerHTML =
       '<button type="button" class="chip active" data-linktab="termux">Android Termux</button>' +
+      '<button type="button" class="chip" data-linktab="apk">Android App (APK)</button>' +
       '<button type="button" class="chip" data-linktab="pc">Windows / Mac / Linux</button>' +
       '<button type="button" class="chip" data-linktab="render">Render Cloud (Auto)</button>';
+    const apkWrap = document.createElement("div");
+    apkWrap.id = "v5LinkTabApk";
+    apkWrap.className = "hidden";
+    apkWrap.innerHTML =
+      '<div class="alert alert-ok" style="font-size:12.5px;"><strong>Native RedRelay Android App:</strong> Runs embedded Redis + live WebSocket Console + Push Alerts with zero Termux setup required.</div>' +
+      '<div class="flex gap-8 wrap mb-10">' +
+        '<a href="/download/android" target="_blank" rel="noopener noreferrer" class="btn btn-sm">Download Official Android APK</a>' +
+        '<span class="badge b-cyan mono" id="v5ApkVerBadge">LIVE WS v3.2.7</span>' +
+      '</div>' +
+      '<div class="muted" style="font-size:12.5px;line-height:1.55;">1. Install APK & sign in with your RedRelay account.<br/>2. Choose <strong>Edge Node + Controller</strong> mode.<br/>3. Tap <strong>Start Edge Node</strong> — your phone connects automatically and shows as <strong>ANDROID APP</strong> in Fleet!</div>';
 
     const pcWrap = document.createElement("div");
     pcWrap.id = "v5LinkTabPc";
@@ -2081,6 +2100,7 @@
 
     inner.appendChild(tabs);
     inner.appendChild(termuxWrap);
+    inner.appendChild(apkWrap);
     inner.appendChild(pcWrap);
     inner.appendChild(renderWrap);
 
@@ -2090,6 +2110,7 @@
       const t = btn.getAttribute("data-linktab");
       tabs.querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === btn));
       termuxWrap.classList.toggle("hidden", t !== "termux");
+      apkWrap.classList.toggle("hidden", t !== "apk");
       pcWrap.classList.toggle("hidden", t !== "pc");
       renderWrap.classList.toggle("hidden", t !== "render");
       if (t === "render") refreshScopedCloudCreds();

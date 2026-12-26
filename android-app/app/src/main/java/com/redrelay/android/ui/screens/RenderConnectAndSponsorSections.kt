@@ -44,6 +44,7 @@ import com.redrelay.android.ui.design.RRSystemSettingRow
 import com.redrelay.android.ui.design.RRTextInput
 import com.redrelay.android.ui.design.RrColors
 import com.redrelay.android.ui.design.StatusPill
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -89,6 +90,15 @@ fun RenderConnectSection(
     LaunchedEffect(Unit) { loadStatus() }
 
     val connected = connect?.get("connected") == true
+    val renderNodeOnline = nodeInfo?.get("online") == true
+
+    LaunchedEffect(connected, renderNodeOnline) {
+        if (!connected) return@LaunchedEffect
+        while (true) {
+            delay(if (renderNodeOnline) 15_000L else 8_000L)
+            if (!busy) loadStatus(refresh = true)
+        }
+    }
 
     if (confirmDisconnect) {
         RRConfirmationDialog(
@@ -161,26 +171,19 @@ fun RenderConnectSection(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RRButtonPrimary("Wake Service", onClick = {
-                    if (busy) return@RRButtonPrimary
-                    busy = true
-                    scope.launch {
-                        runCatching { app.hubApi.wakeRenderConnect() }
-                            .onSuccess { res ->
-                                onMessage(res["message"]?.toString() ?: "Wake ping sent")
-                                loadStatus(refresh = true)
-                            }
-                            .onFailure { onError(it.message) }
-                        busy = false
-                    }
-                }, modifier = Modifier.weight(1f))
-                RRButtonSecondary("Refresh Status", onClick = {
-                    if (busy) return@RRButtonSecondary
-                    busy = true
-                    scope.launch { loadStatus(refresh = true); busy = false }
-                }, modifier = Modifier.weight(1f))
-            }
+            RRButtonPrimary("Wake Service", onClick = {
+                if (busy) return@RRButtonPrimary
+                busy = true
+                scope.launch {
+                    runCatching { app.hubApi.wakeRenderConnect() }
+                        .onSuccess { res ->
+                            onMessage(res["message"]?.toString() ?: "Wake ping sent")
+                            loadStatus(refresh = true)
+                        }
+                        .onFailure { onError(it.message) }
+                    busy = false
+                }
+            }, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             RRSystemSettingRow(
                 "Also delete the Render service",

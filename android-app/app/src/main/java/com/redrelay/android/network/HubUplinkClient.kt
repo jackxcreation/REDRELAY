@@ -1,7 +1,6 @@
 package com.redrelay.android.network
 
 import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
@@ -11,6 +10,7 @@ import com.redrelay.android.redis.RedisManager
 import com.redrelay.android.telemetry.TelemetryCollector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -62,6 +62,16 @@ data class PairInitResult(
  */
 internal object HubFrameContract {
     val KNOWN_TYPES = setOf("redis_cmd", "redis_pipeline", "admin_op", "control")
+
+    // Raw Map::class.java avoids Kotlin 2.2 K2 Void inference on generic TypeToken + elvis return.
+    fun parseJsonObject(gson: Gson, text: String): Map<String, Any?>? {
+        val raw: Map<*, *> = gson.fromJson(text, Map::class.java) ?: return null
+        val out = LinkedHashMap<String, Any?>(raw.size)
+        for ((k, v) in raw) {
+            if (k != null) out[k.toString()] = v
+        }
+        return out
+    }
 
     fun reqIdOf(msg: Map<String, Any?>): String? = msg["reqId"]?.toString()?.takeIf { it.isNotBlank() }
 
@@ -434,6 +444,7 @@ class HubUplinkClient(
                 sendJson(
                     mapOf(
                         "type" to "agent_hello",
+                "clientOrigin" to "android_app",
                         "nodeId" to curCfg.nodeId,
                         "deviceId" to curCfg.deviceId,
                         "deviceName" to curCfg.deviceName,
@@ -452,7 +463,10 @@ class HubUplinkClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (webSocket !== ws) return
+                if (webSocket !== ws) {
+                    auditLogger.write("[UPLINK_STALE_DROP] Ignored frame on non-active socket")
+                    return
+                }
                 lastInboundFrameMs = System.currentTimeMillis()
                 if (text.length > 2 * 1024 * 1024) {
                     auditLogger.write("[UPLINK_DROP] Oversized hub frame (${text.length} chars) dropped")
@@ -463,10 +477,13 @@ class HubUplinkClient(
                 // sealed config (Keystore unseals) and must never run on
                 // OkHttp's reader thread per inbound frame.
                 _status.value = _status.value.copy(lastHubMsgAt = java.time.Instant.now().toString())
-                val type = object : TypeToken<Map<String, Any?>>() {}.type
                 val msg: Map<String, Any?> = try {
-                    gson.fromJson(text, type) ?: return
-                } catch (_: Exception) {
+                    HubFrameContract.parseJsonObject(gson, text) ?: run {
+                        auditLogger.write("[UPLINK_PARSE_ERR] Empty JSON frame from Hub")
+                        return
+                    }
+                } catch (e: Exception) {
+                    auditLogger.write("[UPLINK_PARSE_ERR] " + e.javaClass.simpleName + ": " + e.message)
                     return
                 }
                 val reqId = msg["reqId"]?.toString()
@@ -484,14 +501,14 @@ class HubUplinkClient(
                     )
                     return
                 }
-                val job = scope.launch(Dispatchers.IO) {
-                    try {
-                        handleHubMessage(msg)
-                    } finally {
-                        if (!reqId.isNullOrBlank()) activeRequests.remove(reqId)
-                    }
+                val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    handleHubMessage(msg)
                 }
-                if (!reqId.isNullOrBlank()) activeRequests[reqId] = job
+                if (!reqId.isNullOrBlank()) {
+                    activeRequests[reqId] = job
+                    job.invokeOnCompletion { activeRequests.remove(reqId, job) }
+                }
+                job.start()
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -548,6 +565,7 @@ class HubUplinkClient(
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
         val readableReason = formatDisconnectReason(code, reason)
+        auditLogger.write("[UPLINK_CLOSE] code=" + code + " reason=" + readableReason)
         updateStatus(connected = false, lastError = readableReason)
         if (openedAtMs > 0 && System.currentTimeMillis() - openedAtMs >= 15_000L) {
             reconnectDelayMs = 1500L
@@ -677,6 +695,7 @@ class HubUplinkClient(
             val rid = reqId ?: return
             val ge = err as? GuardException
             val code = if (err is TimeoutCancellationException) 504 else (ge?.statusCode ?: 500)
+            auditLogger.write("[RESP_ERR] reqId=" + rid + " code=" + code + " err=" + (err.message ?: err.javaClass.simpleName))
             sendJson(
                 HubFrameContract.errorFrame(
                     rid, correlationId, code, ge?.errCode,
@@ -964,7 +983,7 @@ class HubUplinkClient(
 
         pairHttpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
+            val map: Map<String, Any?> = HubFrameContract.parseJsonObject(gson, raw) ?: emptyMap()
             if (!resp.isSuccessful || map["ok"] != true) {
                 throw IllegalStateException(map["error"]?.toString() ?: "Hub pairing failed HTTP ${resp.code}")
             }
@@ -986,7 +1005,7 @@ class HubUplinkClient(
             .build()
         pairHttpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
-            val map: Map<String, Any?> = gson.fromJson(raw, object : TypeToken<Map<String, Any?>>() {}.type) ?: emptyMap()
+            val map: Map<String, Any?> = HubFrameContract.parseJsonObject(gson, raw) ?: emptyMap()
             if (!resp.isSuccessful || map["ok"] != true) return "pending"
             val status = map["status"]?.toString() ?: "pending"
             if (status == "approved" && map["nodeId"] != null && map["nodeSecret"] != null) {

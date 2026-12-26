@@ -39,6 +39,8 @@ const { publishToScope, handlePubSubInfoCommand } = require("./pubsub-broker");
 const { initPlatformGuard, stopPlatformGuard } = require("./platform-guard");
 const { attachUserStorageRoutes } = require("./user-storage");
 const { attachTelegramBotRoutes } = require("./telegram-bot-orchestrator");
+const { ddosShieldMiddleware } = require("./ddos-shield");
+const { detectNodeClientOrigin, loadMobileGlobalPolicyOnStartup, initMobileAppWs, attachMobileAppRoutes } = require("./mobile-app-orchestrator");
 const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest, effectiveQuotas, effectiveQuotaLimit, IMPERSONATION_COOKIE_NAME, resolveImpersonation, setImpersonationCookie, isMutationAllowedUnderImpersonation, isSensitiveGetUnderImpersonation, impersonationStatusPayload } = require("./admin-vault-orchestrator");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
@@ -71,6 +73,7 @@ const hubReadiness = {
 
 const app = express();
 app.set("trust proxy", 1);
+app.use(ddosShieldMiddleware);
 const largeJsonBody = express.json({ limit: "6mb" });
 app.use((req, res, next) => (req.path.endsWith("/db-import") || req.path === "/api/support/tickets") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 // Prototype-pollution guard: strip __proto__/constructor/prototype keys from
@@ -1571,6 +1574,7 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
       return {
         nodeId: n.nodeId, nodeName: n.nodeName, deviceId: n.deviceId, online: isOnline,
         runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
+        clientOrigin: detectNodeClientOrigin(n),
         activeWorkflowRunId: (n.cloudMeta && n.cloudMeta.activeWorkflowRunId) || null,
         cloudMeta: n.cloudMeta ? Object.assign({}, n.cloudMeta, livePing ? { livePing } : {}) : null,
         group: n.group || "default", tags: Array.isArray(n.tags) ? n.tags : [], maintenance: Boolean(n.maintenance),
@@ -2751,6 +2755,7 @@ attachSupportRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, 
 attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp });
 attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
 attachTelegramBotRoutes(app, { extractClientIp, hitRateLimit, safeError, migrateOrFailoverNode, inspectStandbyCandidates });
+attachMobileAppRoutes(app, { requireAuth, getBaseUrl, safeError });
 
 // Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
 app.post("/api/webhooks/telegram-link", async (req, res) => {
@@ -2966,10 +2971,13 @@ app.get(["/pair", "/dashboard", "/console"], async (req, res) => {
 });
 
 const server = http.createServer(app);
-server.keepAliveTimeout = 65000;
-server.headersTimeout = 66000;
+server.keepAliveTimeout = 60000;
+server.headersTimeout = 15000;
+server.requestTimeout = 15000;
+server.maxHeadersCount = 60;
 server.on("connection", (sock) => { try { sock.setNoDelay(true); } catch {} });
 attachWebSockets(server);
+initMobileAppWs({ resolveSessionUser });
 
 async function gracefulShutdown(sig) {
   if (isShuttingDown) return;
@@ -3039,6 +3047,7 @@ async function start() {
       initDbRegistryScheduler();
       await rehydrateIpFirewallsOnStartup().catch(() => {});
       await loadPlatformSettingsOnStartup().catch(() => {});
+      await loadMobileGlobalPolicyOnStartup().catch(() => {});
       await initGithubOrchestrator();
       hubReadiness.githubInitialized = true;
       initPlatformGuard();

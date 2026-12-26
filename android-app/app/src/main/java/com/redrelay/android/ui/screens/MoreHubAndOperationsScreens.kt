@@ -2,6 +2,23 @@ package com.redrelay.android.ui.screens
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Assessment
@@ -37,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,13 +111,29 @@ import com.redrelay.android.ui.theme.LocalRedRelayPalette
 import com.redrelay.android.ui.design.RrIconBadge
 import com.redrelay.android.ui.design.RrIconKind
 import com.redrelay.android.ui.design.RrShapes
+import com.redrelay.android.ui.design.rrLiquidGlass
+import com.redrelay.android.ui.design.LiveChartSeries
+import com.redrelay.android.ui.design.RrAnimatedGaugeRing
+import com.redrelay.android.ui.design.RrLatencyPathVisualizer
+import com.redrelay.android.ui.design.RrLivePulsePill
+import com.redrelay.android.ui.design.RrActivityTimelineItem
+import com.redrelay.android.ui.design.RrHubActivityTimelineItem
+import com.redrelay.android.ui.design.RrLiveTrafficPulseBar
+import com.redrelay.android.ui.design.parseAuditActivityLine
+import com.redrelay.android.ui.design.RrMultiSeriesLiveChart
+import com.redrelay.android.ui.design.RrMotionTokens
+import com.redrelay.android.ui.design.RrPullToRefresh
+import com.redrelay.android.ui.design.StaggeredEntrance
 import com.redrelay.android.ui.design.StatusPill
+import com.redrelay.android.ui.design.rememberReducedMotion
 import com.redrelay.android.ui.navigation.MoreRoute
+import com.redrelay.android.ui.state.LiveUiCache
 import com.redrelay.android.ui.state.RedRelayUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -125,24 +160,22 @@ fun MoreMenuScreen(
 
     val directory = remember(uiState.config.hubUrl, permBadge, uiState.user?.isAdmin, palette) {
         buildList {
-            // Infrastructure
-            add(DirectoryEntry(MoreRoute.Performance, "Infrastructure", "Performance & Latency", "RTT, probes & HotCache", RrIconKind.PERFORMANCE, palette.success))
-            add(DirectoryEntry(MoreRoute.Reliability, "Infrastructure", "Alerts & Reliability", "Node alerts & health presets", RrIconKind.RELIABILITY, palette.warning))
-            add(DirectoryEntry(MoreRoute.ActivityLogs, "Infrastructure", "Activity & Logs", "Audit trail & grouped errors", RrIconKind.ACTIVITY_LOGS, palette.info))
-            add(DirectoryEntry(MoreRoute.Backups, "Infrastructure", "Backup & Vault", "Encrypted backups & S3 DR", RrIconKind.BACKUP_VAULT, palette.purple))
-            // Data Management
-            add(DirectoryEntry(MoreRoute.TokensAndApps, "Data Management", "Tokens & Apps", "API keys, clients & firewall", RrIconKind.TOKENS_KEYS, palette.crimson))
-            add(DirectoryEntry(MoreRoute.DbLiveSwitch, "Data Management", "DBs & Live Switch", "DB registry & live switching", RrIconKind.REDIS_STUDIO, palette.success))
-            // Cloud Integrations
-            add(DirectoryEntry(MoreRoute.Integrations("render"), "Cloud Integrations", "Render Cloud", "Keep-alive, memory & blueprints", RrIconKind.CLOUD_BRIDGE, palette.info))
-            add(DirectoryEntry(MoreRoute.Integrations("github"), "Cloud Integrations", "GitHub Runners", "Workflow pool, bridge & DLQ", RrIconKind.CLOUD_BRIDGE, palette.crimson))
-            // Account & Security
-            add(DirectoryEntry(MoreRoute.AccountSecurity, "Account & Security", "Account & Security", "Profile, OTP & active sessions", RrIconKind.ACCOUNT_SHIELD, palette.success))
-            // System
+            // 1. Operations
+            add(DirectoryEntry(MoreRoute.Performance, "Operations", "Performance & Latency", "Live RTT, probes & HotCache", RrIconKind.PERFORMANCE, palette.success))
+            add(DirectoryEntry(MoreRoute.Reliability, "Operations", "Alerts & Reliability", "Live incidents, thresholds & webhook", RrIconKind.RELIABILITY, palette.warning))
+            add(DirectoryEntry(MoreRoute.ActivityLogs, "Operations", "Activity & Logs", "Live audit stream & grouped errors", RrIconKind.ACTIVITY_LOGS, palette.info))
+            add(DirectoryEntry(MoreRoute.Backups, "Operations", "Backup & Vault", "AES-256-GCM RRB3 & Offsite S3/R2", RrIconKind.BACKUP_VAULT, palette.purple))
+            // 2. Access & Cloud
+            add(DirectoryEntry(MoreRoute.TokensAndApps, "Access & Cloud", "Tokens, Apps & Firewall", "API keys, live SDK clients & IP rules", RrIconKind.TOKENS_KEYS, palette.crimson))
+            add(DirectoryEntry(MoreRoute.AccountSecurity, "Access & Cloud", "Account & Security", "Profile, threat shield & sessions", RrIconKind.ACCOUNT_SHIELD, palette.success))
+            add(DirectoryEntry(MoreRoute.DbLiveSwitch, "Access & Cloud", "DBs & Live Switch", "Opens in Redis Studio", RrIconKind.REDIS_STUDIO, palette.success, "REDIS"))
+            add(DirectoryEntry(MoreRoute.Integrations("render"), "Access & Cloud", "Render Cloud", "Opens in Fleet Cloud tab", RrIconKind.CLOUD_BRIDGE, palette.info, "FLEET"))
+            add(DirectoryEntry(MoreRoute.Integrations("github"), "Access & Cloud", "GitHub Runners", "Opens in Fleet Cloud tab", RrIconKind.CLOUD_BRIDGE, palette.crimson, "FLEET"))
+            // 3. System
             add(DirectoryEntry(MoreRoute.Permissions, "System", "Android Permissions", "Runtime, GPS & battery controls", RrIconKind.SETTINGS_GEAR, palette.warning, permBadge))
-            add(DirectoryEntry(MoreRoute.Diagnostics, "System", "Hardware Diagnostics", "Thermal, CPU, RAM & network", RrIconKind.LOCAL_ENGINE, palette.info))
-            add(DirectoryEntry(MoreRoute.Settings, "System", "Settings", "Operating mode & Hub URL", RrIconKind.SETTINGS_GEAR, palette.info))
-            add(DirectoryEntry(MoreRoute.GuidesAndStatus, "System", "Guides & Hub Status", "Setup checklists & Hub status", RrIconKind.SUPPORT_GUIDE, palette.success))
+            add(DirectoryEntry(MoreRoute.Diagnostics, "System", "Hardware Diagnostics", "Live thermal, CPU, RAM & network", RrIconKind.LOCAL_ENGINE, palette.info))
+            add(DirectoryEntry(MoreRoute.Settings, "System", "Settings & Privacy", "Operating mode, theme & Hub URL", RrIconKind.SETTINGS_GEAR, palette.info))
+            add(DirectoryEntry(MoreRoute.GuidesAndStatus, "System", "Guides & Hub Status", "Setup checklists & live Hub status", RrIconKind.SUPPORT_GUIDE, palette.success))
             add(DirectoryEntry(MoreRoute.Support, "System", "Support & Sponsor", "Tickets, inbox & creator tips", RrIconKind.SUPPORT_GUIDE, palette.purple))
             if (uiState.user?.isAdmin == true) {
                 add(DirectoryEntry(MoreRoute.LegacyWebFallback("${uiState.config.hubUrl}/console", "Founder Web Vault"), "System", "Founder Web Vault", "Admin console web session", RrIconKind.ACCOUNT_SHIELD, palette.crimson))
@@ -160,12 +193,14 @@ fun MoreMenuScreen(
     val grouped = filtered.groupBy { it.category }
 
     val moreListState = rememberLazyListState()
-    val moreScrolled = moreListState.firstVisibleItemIndex > 0 || moreListState.firstVisibleItemScrollOffset > 8
+    val moreScrolled by remember(moreListState) { derivedStateOf { moreListState.firstVisibleItemIndex > 0 || moreListState.firstVisibleItemScrollOffset > 8 } }
+    val reducedMotion = rememberReducedMotion()
+    val haptic = LocalHapticFeedback.current
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
             title = "More",
-            subtitle = if (uiState.authenticated) "@${uiState.user?.username ?: "workspace"} • ${uiState.nodes.size} nodes" else "Local offline mode",
+            subtitle = if (uiState.authenticated) "@${uiState.user?.username ?: "workspace"} · ${uiState.nodes.size} nodes" else "Local offline mode",
             elevatedOnScroll = moreScrolled
         )
 
@@ -177,29 +212,32 @@ fun MoreMenuScreen(
         ) {
             if (uiState.user?.isAdmin == true) {
                 item {
-                    RRElevatedPanel(
-                        borderColor = palette.crimson.copy(alpha = 0.55f)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onNavigate(MoreRoute.LegacyWebFallback("${uiState.config.hubUrl}/console", "Founder Web Vault"))
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    StaggeredEntrance(index = 0) {
+                        RRElevatedPanel(
+                            borderColor = palette.crimson.copy(alpha = 0.55f)
                         ) {
-                            RrIconBadge(
-                                kind = RrIconKind.ACCOUNT_SHIELD,
-                                accent = palette.crimson,
-                                containerSize = 40.dp,
-                                iconSize = 20.dp
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Founder Admin Vault", style = MaterialTheme.typography.titleMedium, color = RrColors.TextPrimary)
-                                Text("Open privileged admin console & user governance", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onNavigate(MoreRoute.LegacyWebFallback("${uiState.config.hubUrl}/console", "Founder Web Vault"))
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                RrIconBadge(
+                                    kind = RrIconKind.ACCOUNT_SHIELD,
+                                    accent = palette.crimson,
+                                    containerSize = 40.dp,
+                                    iconSize = 20.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Founder Admin Vault", style = MaterialTheme.typography.titleMedium, color = RrColors.TextPrimary)
+                                    Text("Open privileged admin console & user governance", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.CrimsonBright, modifier = Modifier.size(18.dp))
                             }
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.CrimsonBright, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -209,66 +247,9 @@ fun MoreMenuScreen(
                 RRSearchField(
                     query = search,
                     onQueryChange = { search = it },
-                    placeholder = "Search tools, databases, permissions...",
+                    placeholder = "Search tools, alerts, backups, settings...",
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
-            }
-
-            if (search.isBlank()) {
-                item {
-                    val featured = listOf(
-                        Triple(MoreRoute.TokensAndApps, "Tokens & Apps", RrIconKind.TOKENS_KEYS to palette.crimson),
-                        Triple(MoreRoute.DbLiveSwitch, "DBs & Live Switch", RrIconKind.REDIS_STUDIO to palette.success),
-                        Triple(MoreRoute.Backups, "Backup & Vault", RrIconKind.BACKUP_VAULT to palette.purple),
-                        Triple(MoreRoute.Performance, "Performance", RrIconKind.PERFORMANCE to palette.info),
-                        Triple(MoreRoute.Reliability, "Alerts", RrIconKind.RELIABILITY to palette.warning),
-                        Triple(MoreRoute.ActivityLogs, "Logs", RrIconKind.ACTIVITY_LOGS to palette.info),
-                        Triple(MoreRoute.Integrations("render"), "Render", RrIconKind.CLOUD_BRIDGE to palette.success),
-                        Triple(MoreRoute.Integrations("github"), "GitHub", RrIconKind.CLOUD_BRIDGE to palette.crimson)
-                    )
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        featured.chunked(2).forEach { row ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                row.forEach { (route, label, iconAndAccent) ->
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 56.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(RrColors.GlassBg)
-                                            .border(1.dp, RrColors.GlassBorder, RoundedCornerShape(16.dp))
-                                            .clickable { onNavigate(route) }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        RrIconBadge(
-                                            kind = iconAndAccent.first,
-                                            accent = iconAndAccent.second,
-                                            containerSize = 36.dp,
-                                            iconSize = 18.dp
-                                        )
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = RrColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
             if (search.isBlank() && recentRouteIds.isNotEmpty()) {
@@ -286,38 +267,56 @@ fun MoreMenuScreen(
                 }
             }
 
-            grouped.forEach { (categoryName, entries) ->
-                item {
-                    RRFlatSection(title = categoryName) { Spacer(Modifier.height(0.dp)) }
-                    RRGroupedList {
-                        entries.forEachIndexed { idx, entry ->
-                            if (idx > 0) RRDivider()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 56.dp)
-                                    .clickable { onNavigate(entry.route) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                RrIconBadge(
-                                    kind = entry.iconKind,
-                                    accent = entry.accent,
-                                    containerSize = 36.dp,
-                                    iconSize = 18.dp
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(entry.title, style = MaterialTheme.typography.titleSmall, color = RrColors.TextPrimary)
-                                    Text(entry.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            grouped.entries.forEach { (categoryName, entries) ->
+                item(key = "group_$categoryName") {
+                        Column {
+                            RRFlatSection(title = categoryName) { Spacer(Modifier.height(0.dp)) }
+                            RRGroupedList {
+                                entries.forEachIndexed { idx, entry ->
+                                    if (idx > 0) RRDivider()
+                                    val interaction = remember { MutableInteractionSource() }
+                                    val pressed by interaction.collectIsPressedAsState()
+                                    val scale by animateFloatAsState(
+                                        targetValue = if (pressed) 0.985f else 1f,
+                                        animationSpec = RrMotionTokens.pressSpring(reducedMotion),
+                                        label = "moreRowScale"
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                                            .heightIn(min = 56.dp)
+                                            .clickable(interactionSource = interaction, indication = null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onNavigate(entry.route)
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        RrIconBadge(
+                                            kind = entry.iconKind,
+                                            accent = entry.accent,
+                                            containerSize = 36.dp,
+                                            iconSize = 18.dp
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(entry.title, style = MaterialTheme.typography.titleSmall, color = RrColors.TextPrimary)
+                                            Text(entry.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (entry.badgeText != null) {
+                                            val badgeAccent = when (entry.badgeText) {
+                                                "FLEET" -> RrColors.Info
+                                                "REDIS" -> RrColors.Success
+                                                else -> RrColors.Warning
+                                            }
+                                            StatusPill(entry.badgeText, badgeAccent)
+                                        }
+                                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(18.dp))
+                                    }
                                 }
-                                if (entry.badgeText != null) {
-                                    StatusPill(entry.badgeText, RrColors.Warning)
-                                }
-                                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = RrColors.TextTertiary, modifier = Modifier.size(18.dp))
                             }
                         }
-                    }
                 }
             }
         }
@@ -352,13 +351,16 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var search by remember { mutableStateOf("") }
     var traceIdInput by remember { mutableStateOf("") }
     var traceEvents by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var hubLogs by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var hubErrors by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var errGroups by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var fullAnalytics by remember { mutableStateOf<Map<String, Any?>?>(null) }
-    var logsAnalytics by remember { mutableStateOf<Map<*, *>?>(null) }
+    var hubLogs by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("logs:hubLogs") ?: emptyList()) }
+    var hubErrors by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("logs:hubErrors") ?: emptyList()) }
+    var errGroups by remember { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("logs:errGroups") ?: emptyList()) }
+    var fullAnalytics by remember { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("logs:fullAnalytics")) }
+    var logsAnalytics by remember { mutableStateOf<Map<*, *>?>(LiveUiCache.get("logs:overview")) }
     var analyticsRange by remember { mutableStateOf("24h") }
     var loading by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
     var errMsg by remember { mutableStateOf<String?>(null) }
     var okMsg by remember { mutableStateOf<String?>(null) }
 
@@ -367,9 +369,12 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         onError = { errMsg = it }
     )
 
-    suspend fun loadHub() {
+    suspend fun loadHub(silent: Boolean = true) {
         if (!uiState.authenticated) return
-        loading = true; errMsg = null
+        if (silent && syncInFlight) return
+        val isCold = (tab == LogsTab.HUB_ACTIVITY && hubLogs.isEmpty()) || (tab == LogsTab.HUB_ERRORS && hubErrors.isEmpty())
+        if (!silent && isCold) { loading = true; errMsg = null }
+        syncInFlight = true
         try {
             coroutineScope {
                 val analyticsJob = async { runCatching { app.hubApi.getLogsAnalytics(analyticsRange, nodeFilter) } }
@@ -385,51 +390,71 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 analyticsJob.await().onSuccess {
                     fullAnalytics = it
                     logsAnalytics = it["overview"] as? Map<*, *>
+                    LiveUiCache.put("logs:fullAnalytics", it)
+                    LiveUiCache.put("logs:overview", logsAnalytics)
+                    lastSyncedAtMs = System.currentTimeMillis()
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    if (listJob == null) errMsg = e.message ?: "Failed to load log analytics"
+                    if (!silent && listJob == null) errMsg = e.message ?: "Failed to load log analytics"
                 }
                 listJob?.await()?.onSuccess { res ->
                     if (tab == LogsTab.HUB_ACTIVITY) {
                         @Suppress("UNCHECKED_CAST")
-                        hubLogs = (res["logs"] as? List<Map<*, *>>).orEmpty()
+                        val l = (res["logs"] as? List<Map<*, *>>).orEmpty()
+                        hubLogs = l
+                        LiveUiCache.put("logs:hubLogs", l)
                         totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
                     } else if (tab == LogsTab.HUB_ERRORS) {
                         @Suppress("UNCHECKED_CAST")
-                        hubErrors = (res["errors"] as? List<Map<*, *>>).orEmpty()
+                        val eList = (res["errors"] as? List<Map<*, *>>).orEmpty()
                         @Suppress("UNCHECKED_CAST")
-                        errGroups = (res["groups"] as? List<Map<*, *>>).orEmpty()
+                        val gList = (res["groups"] as? List<Map<*, *>>).orEmpty()
+                        hubErrors = eList; errGroups = gList
+                        LiveUiCache.put("logs:hubErrors", eList)
+                        LiveUiCache.put("logs:errGroups", gList)
                         totalPages = (res["pages"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
                     }
+                    lastSyncedAtMs = System.currentTimeMillis()
                 }?.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errMsg = e.message ?: "Failed to load hub logs"
+                    if (!silent) errMsg = e.message ?: "Failed to load hub logs"
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            errMsg = e.message ?: "Failed to load logs"
+            if (!silent) errMsg = e.message ?: "Failed to load logs"
         } finally {
-            loading = false
+            if (!silent) loading = false
+            syncInFlight = false
         }
     }
 
     LaunchedEffect(uiState.authenticated, tab, category, levelFilter, nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, page) {
         if (!uiState.authenticated) return@LaunchedEffect
         if (tab == LogsTab.HUB_ACTIVITY || tab == LogsTab.HUB_ERRORS) {
-            loadHub()
+            loadHub(silent = hubLogs.isNotEmpty() || hubErrors.isNotEmpty())
         } else {
             runCatching { app.hubApi.getLogsAnalytics(analyticsRange, nodeFilter) }
                 .onSuccess {
                     fullAnalytics = it
                     logsAnalytics = it["overview"] as? Map<*, *>
+                    lastSyncedAtMs = System.currentTimeMillis()
                 }
         }
     }
 
+    LaunchedEffect(uiState.authenticated, liveEnabled, tab, page, category, levelFilter, nodeFilter, errSource, errStatusGroup, errResolvedFilter, analyticsRange, search) {
+        if (!uiState.authenticated || !liveEnabled || page != 1) return@LaunchedEffect
+        if (tab != LogsTab.HUB_ACTIVITY && tab != LogsTab.HUB_ERRORS) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            loadHub(silent = true)
+        }
+    }
+
     val logsListState = rememberLazyListState()
-    val logsScrolled = logsListState.firstVisibleItemIndex > 0 || logsListState.firstVisibleItemScrollOffset > 8
+    val logsScrolled by remember(logsListState) { derivedStateOf { logsListState.firstVisibleItemIndex > 0 || logsListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -438,6 +463,14 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             elevatedOnScroll = logsScrolled,
             onBack = onBack,
             trailingActions = {
+                if (uiState.authenticated && (tab == LogsTab.HUB_ACTIVITY || tab == LogsTab.HUB_ERRORS)) {
+                    RrLivePulsePill(
+                        isLive = liveEnabled,
+                        isSyncing = syncInFlight,
+                        lastSyncedAtMs = lastSyncedAtMs,
+                        onToggle = { liveEnabled = !liveEnabled }
+                    )
+                }
                 RRButtonSecondary(
                     text = if (tab == LogsTab.HUB_ERRORS || tab == LogsTab.HUB_ACTIVITY) "CSV" else "Export",
                     icon = Icons.Outlined.Download,
@@ -461,6 +494,12 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             }
         )
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { loadHub(silent = false) } },
+            enabled = uiState.authenticated && tab != LogsTab.LOCAL,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             state = logsListState,
             modifier = Modifier.fillMaxSize(),
@@ -508,12 +547,20 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     if (filtered.isEmpty()) {
                         item { RREmptyState(Icons.Outlined.History, "No Local Events", "Local Redis & daemon events appear here.") }
                     } else {
-                        item {
-                            RRGroupedList {
-                                filtered.take(100).forEachIndexed { idx, line ->
-                                    if (idx > 0) RRDivider()
-                                    RRLogEntry(timestamp = "", badge = "LOCAL", message = line, accent = RrColors.Info)
-                                }
+                        val shown = filtered.take(100)
+                        itemsIndexed(shown, key = { idx, line -> "loc_${idx}_${line.hashCode()}" }) { idx, line ->
+                            val parsed = remember(line) { parseAuditActivityLine(line) }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .rrLiquidGlass(shape = RrShapes.small, elevated = false)
+                            ) {
+                                RrActivityTimelineItem(
+                                    event = parsed,
+                                    isNewest = idx == 0,
+                                    showConnector = false
+                                )
                             }
                         }
                     }
@@ -533,7 +580,6 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                 onSelect = { levelFilter = it; page = 1 }
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                RRButtonSecondary("Refresh", onClick = { scope.launch { loadHub() } }, modifier = Modifier.weight(1f))
                                 RRButtonSecondary("Export JSON", onClick = {
                                     scope.launch {
                                         runCatching { app.hubApi.exportHubLogs("activity", "json", analyticsRange, category, levelFilter) }
@@ -547,19 +593,28 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     if (loading) item { RRLoadingSkeleton(4) }
                     else if (hubLogs.isEmpty()) item { RREmptyState(Icons.Outlined.History, "No Activity Logs", "No matching MongoDB audit logs.") }
                     else {
-                        item {
-                            RRGroupedList {
-                                hubLogs.forEachIndexed { idx, row ->
-                                    if (idx > 0) RRDivider()
-                                    val cid = row["correlationId"]?.toString().orEmpty()
-                                    RRLogEntry(
-                                        timestamp = row["timestamp"]?.toString()?.take(19)?.replace("T", " ") ?: "",
-                                        badge = "${row["category"] ?: "LOG"}",
-                                        message = row["message"]?.toString().orEmpty(),
-                                        meta = "${row["actor"] ?: "--"} • ${row["ip"] ?: "--"}${if (cid.isNotBlank()) " • cid:$cid" else ""}",
-                                        accent = when (row["level"]?.toString()) { "error" -> RrColors.Danger; "warn" -> RrColors.Warning; else -> RrColors.Info }
-                                    )
-                                }
+                        itemsIndexed(hubLogs, key = { idx, row -> (row["id"] ?: row["_id"])?.toString() ?: "hub_$idx" }) { idx, row ->
+                            val cid = row["correlationId"]?.toString().orEmpty()
+                            val actorLine = listOfNotNull(
+                                row["actor"]?.toString()?.takeIf { it.isNotBlank() },
+                                row["ip"]?.toString()?.takeIf { it.isNotBlank() },
+                                cid.takeIf { it.isNotBlank() }?.let { "cid:$it" }
+                            ).joinToString(" · ")
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .rrLiquidGlass(shape = RrShapes.small, elevated = false)
+                            ) {
+                                RrHubActivityTimelineItem(
+                                    timestamp = row["timestamp"]?.toString().orEmpty(),
+                                    category = row["category"]?.toString() ?: "LOG",
+                                    message = row["message"]?.toString().orEmpty(),
+                                    actor = actorLine.ifBlank { null },
+                                    level = row["level"]?.toString(),
+                                    isNewest = idx == 0,
+                                    showConnector = false
+                                )
                             }
                         }
                         if (totalPages > 1) {
@@ -745,6 +800,7 @@ fun ActivityLogsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 }
             }
         }
+        }
     }
 }
 
@@ -765,7 +821,8 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
     var perfTab by remember { mutableStateOf(PerfTab.LIVE) }
-    var perfData by remember { mutableStateOf<Map<String, Any?>?>(null) }
+    val perfCacheKey = "perf_${node?.nodeId ?: "none"}"
+    var perfData by remember(perfCacheKey) { mutableStateOf<Map<String, Any?>?>(LiveUiCache.get("$perfCacheKey:data")) }
     var probeRes by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var selectedProfile by remember { mutableStateOf("mixed_rw") }
     var probeDb by remember { mutableIntStateOf(0) }
@@ -775,8 +832,11 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var analyzeDbIdx by remember { mutableIntStateOf(0) }
     var analyzeRes by remember { mutableStateOf<Map<String, Any?>?>(null) }
     var promText by remember { mutableStateOf<String?>(null) }
-    var slowlog by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    var slowlog by remember(perfCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$perfCacheKey:slow") ?: emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
     var runningProbe by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -786,10 +846,11 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         onError = { err = it }
     )
 
-    suspend fun refreshPerf() {
+    suspend fun refreshPerf(silent: Boolean = true) {
         if (!uiState.authenticated || node == null) return
-        loading = true
-        err = null
+        if (silent && syncInFlight) return
+        if (!silent && perfData == null) { loading = true; err = null }
+        syncInFlight = true
         try {
             coroutineScope {
                 val perfDef = async { runCatching { app.hubApi.getNodePerformance(node.nodeId) } }
@@ -805,46 +866,59 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 val errors = mutableListOf<String>()
                 perfRes.onSuccess { data ->
                     perfData = data
+                    LiveUiCache.put("$perfCacheKey:data", data)
+                    lastSyncedAtMs = System.currentTimeMillis()
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load performance")
+                    if (!silent) errors.add(e.message ?: "Failed to load performance")
                 }
 
                 slowRes.onSuccess { slRes ->
                     @Suppress("UNCHECKED_CAST")
-                    slowlog = (slRes["entries"] as? List<Map<*, *>>).orEmpty()
+                    val sl = (slRes["entries"] as? List<Map<*, *>>).orEmpty()
+                    slowlog = sl
+                    LiveUiCache.put("$perfCacheKey:slow", sl)
                 }.onFailure { e ->
                     if (e is CancellationException) throw e
                     val red = node.rawMap["redis"] as? Map<*, *>
                     @Suppress("UNCHECKED_CAST")
                     slowlog = (red?.get("slowlog") as? List<Map<*, *>>).orEmpty()
-                    if (perfData == null) errors.add(e.message ?: "Failed to load slowlog")
+                    if (!silent && perfData == null) errors.add(e.message ?: "Failed to load slowlog")
                 }
 
                 promRes?.onSuccess {
                     promText = it["content"]?.toString()
                 }?.onFailure { e ->
                     if (e is CancellationException) throw e
-                    errors.add(e.message ?: "Failed to load Prometheus metrics")
+                    if (!silent) errors.add(e.message ?: "Failed to load Prometheus metrics")
                 }
 
-                if (errors.isNotEmpty()) {
-                    err = errors.joinToString(" • ")
+                if (!silent && errors.isNotEmpty()) {
+                    err = errors.joinToString(" · ")
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            err = e.message ?: "Failed to load performance"
+            if (!silent) err = e.message ?: "Failed to load performance"
         } finally {
-            loading = false
+            if (!silent) loading = false
+            syncInFlight = false
         }
     }
 
-    LaunchedEffect(node?.nodeId, perfTab) { refreshPerf() }
+    LaunchedEffect(node?.nodeId, perfTab) { refreshPerf(silent = perfData != null) }
+
+    LaunchedEffect(uiState.authenticated, node?.nodeId, perfTab, liveEnabled) {
+        if (!uiState.authenticated || node == null || !liveEnabled || perfTab != PerfTab.LIVE) return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            refreshPerf(silent = true)
+        }
+    }
 
     val perfListState = rememberLazyListState()
-    val perfScrolled = perfListState.firstVisibleItemIndex > 0 || perfListState.firstVisibleItemScrollOffset > 8
+    val perfScrolled by remember(perfListState) { derivedStateOf { perfListState.firstVisibleItemIndex > 0 || perfListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -852,9 +926,24 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             subtitle = node?.nodeName ?: "Select a fleet node",
             elevatedOnScroll = perfScrolled,
             onBack = onBack,
-            onRefresh = { scope.launch { refreshPerf() } }
+            trailingActions = {
+                if (uiState.authenticated && node != null) {
+                    RrLivePulsePill(
+                        isLive = liveEnabled,
+                        isSyncing = syncInFlight,
+                        lastSyncedAtMs = lastSyncedAtMs,
+                        onToggle = { liveEnabled = !liveEnabled }
+                    )
+                }
+            }
         )
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { refreshPerf(silent = false) } },
+            enabled = uiState.authenticated && node != null,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             state = perfListState,
             modifier = Modifier.fillMaxSize(),
@@ -922,13 +1011,82 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                         }
 
                         item {
-                            RRChartPanel(
-                                title = "Hub & Agent RTT Waterfall Samples",
-                                points = rttSeries,
-                                unit = "ms",
-                                lineColor = RrColors.Info,
-                                unavailableMessage = "Run an E2E Probe in Probe Studio to collect real round-trip timing samples."
-                            )
+                            val lt = uiState.liveTelemetry
+                            val wfHubPhone = waterfalls.mapNotNull { (it["hub_agent_rtt_ms"] as? Number)?.toFloat() }.reversed()
+                            val wfRedis = waterfalls.mapNotNull { (it["redis_ms"] as? Number)?.toFloat() }.reversed()
+                            val wfE2e = waterfalls.map { w ->
+                                val tot = (w["total_ms"] as? Number)?.toFloat()
+                                val ha = (w["hub_agent_rtt_ms"] as? Number)?.toFloat() ?: 0f
+                                val rm = (w["redis_ms"] as? Number)?.toFloat() ?: 0f
+                                val hp = (w["hub_processing_ms"] as? Number)?.toFloat() ?: 0f
+                                tot ?: (lt.latestSdkHubRttMs + hp + ha + rm)
+                            }.reversed()
+
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RrLatencyPathVisualizer(
+                                    sdkToHubMs = lt.latestSdkHubRttMs,
+                                    hubToPhoneMs = wfHubPhone.lastOrNull() ?: lt.latestHubPhoneRttMs,
+                                    redisExecMs = wfRedis.lastOrNull() ?: lt.latestRedisExecMs,
+                                    totalE2eMs = wfE2e.lastOrNull() ?: lt.latestSdkE2eRttMs,
+                                    isLive = liveEnabled
+                                )
+                                RrMultiSeriesLiveChart(
+                                    title = "RTT Breakdown (SDK E2E vs Hub→Phone vs Redis)",
+                                    subtitle = "Live waterfall & round-trip stream",
+                                    series = listOf(
+                                        LiveChartSeries("SDK E2E", RrColors.Crimson, if (wfE2e.size >= 2) wfE2e else lt.sdkE2eRttSeries, "ms", wfE2e.lastOrNull() ?: lt.latestSdkE2eRttMs),
+                                        LiveChartSeries("Hub→Phone", RrColors.Info, if (wfHubPhone.size >= 2) wfHubPhone else lt.hubToPhoneRttSeries, "ms", wfHubPhone.lastOrNull() ?: lt.latestHubPhoneRttMs),
+                                        LiveChartSeries("Redis Exec", RrColors.Success, if (wfRedis.size >= 2) wfRedis else lt.redisExecMsSeries, "ms", wfRedis.lastOrNull() ?: lt.latestRedisExecMs)
+                                    ),
+                                    unit = "ms",
+                                    isLive = liveEnabled
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    val hcRate = (hc?.get("hitRatePct") as? Number)?.toFloat() ?: lt.hotCacheHitPct ?: 100f
+                                    RrAnimatedGaugeRing(
+                                        title = "Redis Hit Rate",
+                                        valueText = "${"%.1f".format(lt.latestCacheHitPct)}%",
+                                        subtitle = "Keyspace cache",
+                                        fraction = lt.latestCacheHitPct / 100f,
+                                        accent = RrColors.Success,
+                                        isLive = liveEnabled,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    RrAnimatedGaugeRing(
+                                        title = "Hub HotCache",
+                                        valueText = "${"%.1f".format(hcRate)}%",
+                                        subtitle = "${hc?.get("nodeKeys") ?: 0} cached keys",
+                                        fraction = hcRate / 100f,
+                                        accent = RrColors.Info,
+                                        secondaryAccent = RrColors.Purple,
+                                        isLive = liveEnabled,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                RrMultiSeriesLiveChart(
+                                    title = "Live Throughput (Ops, Write In & Read Out)",
+                                    subtitle = "Synced live from ${node.nodeName}",
+                                    series = listOf(
+                                        LiveChartSeries("Ops", RrColors.Success, lt.opsSeries, "ops/s", lt.latestOpsPerSec),
+                                        LiveChartSeries("Write In", RrColors.Crimson, lt.writeInSeries, "/s", lt.latestWriteInPerSec),
+                                        LiveChartSeries("Read Out", RrColors.Info, lt.readOutSeries, "/s", lt.latestReadOutPerSec)
+                                    ),
+                                    unit = "ops/s",
+                                    isLive = liveEnabled
+                                )
+                                RrLiveTrafficPulseBar(
+                                    writeInPerSec = lt.latestWriteInPerSec,
+                                    readOutPerSec = lt.latestReadOutPerSec,
+                                    totalWrites = lt.totalWrites,
+                                    totalReads = lt.totalReads,
+                                    downKbps = lt.latestDownKbps,
+                                    upKbps = lt.latestUpKbps,
+                                    isLive = liveEnabled
+                                )
+                            }
                         }
 
                         if (dbDeck.isNotEmpty()) {
@@ -1139,6 +1297,7 @@ fun PerformanceScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 }
             }
         }
+        }
     }
 }
 
@@ -1159,10 +1318,11 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var tab by remember { mutableStateOf(ReliabilityTab.INCIDENTS) }
     var alertFilter by remember { mutableStateOf("open") } // open | all | resolved
     var alertSearch by remember { mutableStateOf("") }
-    var alerts by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var sensors by remember { mutableStateOf<Map<*, *>?>(null) }
-    var rulesMatrix by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var mutedActive by remember { mutableStateOf(false) }
+    val relCacheKey = "rel_${node?.nodeId ?: "none"}"
+    var alerts by remember(relCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$relCacheKey:alerts") ?: emptyList()) }
+    var sensors by remember(relCacheKey) { mutableStateOf<Map<*, *>?>(LiveUiCache.get("$relCacheKey:sensors")) }
+    var rulesMatrix by remember(relCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$relCacheKey:rules") ?: emptyList()) }
+    var mutedActive by remember(relCacheKey) { mutableStateOf(LiveUiCache.get<Boolean>("$relCacheKey:muted") == true) }
 
     var presetName by remember { mutableStateOf("balanced") }
     var latThreshold by remember { mutableStateOf("120") }
@@ -1175,13 +1335,18 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var autoResolve by remember { mutableStateOf(true) }
     var webhookUrl by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var liveEnabled by remember { mutableStateOf(true) }
+    var syncInFlight by remember { mutableStateOf(false) }
+    var lastSyncedAtMs by remember { mutableLongStateOf(0L) }
+    var policySeeded by remember(node?.nodeId) { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
-    suspend fun loadAlerts() {
+    suspend fun loadAlerts(silent: Boolean = true) {
         if (!uiState.authenticated || node == null) return
-        loading = true
-        err = null
+        if (silent && syncInFlight) return
+        if (!silent && alerts.isEmpty() && rulesMatrix.isEmpty()) { loading = true; err = null }
+        syncInFlight = true
         try {
             val res = app.hubApi.getNodeAlertsOverview(node.nodeId)
             @Suppress("UNCHECKED_CAST")
@@ -1190,8 +1355,12 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             sensors = res["sensors"] as? Map<*, *>
             @Suppress("UNCHECKED_CAST")
             rulesMatrix = (res["rulesMatrix"] as? List<Map<*, *>>).orEmpty()
+            LiveUiCache.put("$relCacheKey:alerts", alerts)
+            LiveUiCache.put("$relCacheKey:sensors", sensors)
+            LiveUiCache.put("$relCacheKey:rules", rulesMatrix)
+            LiveUiCache.put("$relCacheKey:muted", mutedActive)
             val cfg = res["alertConfig"] as? Map<*, *>
-            if (cfg != null) {
+            if (cfg != null && (!silent || !policySeeded)) {
                 presetName = cfg["presetName"]?.toString() ?: presetName
                 latThreshold = (cfg["latencyP95Ms"] ?: cfg["highLatencyMs"])?.toString() ?: latThreshold
                 errThreshold = (cfg["errorRatePct"] ?: cfg["highErrorRatePct"])?.toString() ?: errThreshold
@@ -1202,30 +1371,57 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 queueThreshold = cfg["queueDepth"]?.toString() ?: queueThreshold
                 autoResolve = cfg["autoResolveEnabled"] != false
                 webhookUrl = cfg["webhookUrl"]?.toString() ?: webhookUrl
+                policySeeded = true
             }
+            lastSyncedAtMs = System.currentTimeMillis()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            err = e.message ?: "Failed to load alerts"
+            if (!silent) err = e.message ?: "Failed to load alerts"
         } finally {
-            loading = false
+            if (!silent) loading = false
+            syncInFlight = false
         }
     }
 
-    LaunchedEffect(node?.nodeId) { loadAlerts() }
+    LaunchedEffect(node?.nodeId) { loadAlerts(silent = alerts.isNotEmpty() || rulesMatrix.isNotEmpty()) }
+
+    LaunchedEffect(uiState.authenticated, node?.nodeId, tab, liveEnabled) {
+        if (!uiState.authenticated || node == null || !liveEnabled) return@LaunchedEffect
+        if (tab == ReliabilityTab.POLICY) return@LaunchedEffect
+        while (true) {
+            delay(6000L)
+            loadAlerts(silent = true)
+        }
+    }
 
     val relListState = rememberLazyListState()
-    val relScrolled = relListState.firstVisibleItemIndex > 0 || relListState.firstVisibleItemScrollOffset > 8
+    val relScrolled by remember(relListState) { derivedStateOf { relListState.firstVisibleItemIndex > 0 || relListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
             title = "Alerts & Reliability",
-            subtitle = "${node?.nodeName ?: "No active node"}${if (mutedActive) " • SNOOZED" else ""}",
+            subtitle = "${node?.nodeName ?: "No active node"}${if (mutedActive) " · SNOOZED" else ""}",
             elevatedOnScroll = relScrolled,
             onBack = onBack,
-            onRefresh = { scope.launch { loadAlerts() } }
+            trailingActions = {
+                if (uiState.authenticated && node != null) {
+                    RrLivePulsePill(
+                        isLive = liveEnabled,
+                        isSyncing = syncInFlight,
+                        lastSyncedAtMs = lastSyncedAtMs,
+                        onToggle = { liveEnabled = !liveEnabled }
+                    )
+                }
+            }
         )
 
+        RrPullToRefresh(
+            isRefreshing = loading,
+            onRefresh = { scope.launch { loadAlerts(silent = false) } },
+            enabled = uiState.authenticated && node != null,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             state = relListState,
             modifier = Modifier.fillMaxSize(),
@@ -1238,6 +1434,84 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             if (!uiState.authenticated || node == null) {
                 item { RREmptyState(Icons.Outlined.NotificationsActive, "Sign In Required", "Select a node to inspect reliability alerts and webhooks.") }
                 return@LazyColumn
+            }
+
+            item {
+                val openCnt = alerts.count { (it["status"]?.toString() ?: "open") == "open" }
+                val ackCnt = alerts.count { it["status"]?.toString() == "acked" || it["status"]?.toString() == "acknowledged" }
+                val resCnt = alerts.count { it["status"]?.toString() == "resolved" }
+                val hasActive = openCnt > 0
+                val reducedRelMotion = rememberReducedMotion()
+                val radarPulseState = if (hasActive && !reducedRelMotion) {
+                    rememberInfiniteTransition(label = "alertRadar").animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Restart),
+                        label = "radarScale"
+                    )
+                } else null
+                val heroAccent = when {
+                    openCnt > 0 -> RrColors.Danger
+                    ackCnt > 0 -> RrColors.Warning
+                    else -> RrColors.Success
+                }
+
+                StaggeredEntrance(index = 0) {
+                    RRElevatedPanel(borderColor = heroAccent.copy(alpha = 0.48f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+                                if (radarPulseState != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .graphicsLayer {
+                                                val p = radarPulseState.value
+                                                val s = 1f + p * 0.65f
+                                                scaleX = s; scaleY = s; alpha = (1f - p) * 0.55f
+                                            }
+                                            .clip(CircleShape)
+                                            .background(heroAccent)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Brush.linearGradient(listOf(heroAccent.copy(alpha = 0.28f), heroAccent.copy(alpha = 0.10f))))
+                                        .border(1.dp, heroAccent.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasActive) Icons.Outlined.NotificationsActive else Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = heroAccent,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (hasActive) "$openCnt Active Alert${if (openCnt > 1) "s" else ""}" else "All Systems Nominal",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = RrColors.TextPrimary
+                                )
+                                Text(
+                                    text = "Open $openCnt · Ack $ackCnt · Resolved $resCnt",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RrColors.TextSecondary
+                                )
+                            }
+                            StatusPill(
+                                label = if (mutedActive) "SNOOZED" else if (hasActive) "ACTION" else "CLEAR",
+                                color = if (mutedActive) RrColors.Warning else heroAccent
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -1305,10 +1579,32 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                     if (idx > 0) RRDivider()
                                     val aid = a["id"]?.toString() ?: a["_id"]?.toString().orEmpty()
                                     val st = a["status"]?.toString() ?: "open"
-                                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    val sev = a["severity"]?.toString()?.lowercase().orEmpty()
+                                    val alertAccent = when {
+                                        st == "resolved" -> RrColors.Success
+                                        sev.contains("crit") || sev.contains("err") || sev.contains("high") -> RrColors.Danger
+                                        else -> RrColors.Warning
+                                    }
+                                    val alertIcon = when {
+                                        st == "resolved" -> Icons.Outlined.CheckCircle
+                                        alertAccent == RrColors.Danger -> Icons.Outlined.ErrorOutline
+                                        else -> Icons.Outlined.WarningAmber
+                                    }
+                                    StaggeredEntrance(index = idx.coerceAtMost(5)) {
+                                    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(alertAccent.copy(alpha = 0.16f))
+                                                    .border(1.dp, alertAccent.copy(alpha = 0.42f), RoundedCornerShape(10.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(alertIcon, contentDescription = null, tint = alertAccent, modifier = Modifier.size(18.dp))
+                                            }
                                             Text(a["title"]?.toString() ?: "Alert", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                            StatusPill(st.uppercase(), if (st == "resolved") RrColors.Success else RrColors.Warning)
+                                            StatusPill(st.uppercase(), alertAccent)
                                         }
                                         Text(a["message"]?.toString().orEmpty(), style = MaterialTheme.typography.bodySmall)
                                         if (aid.isNotBlank()) {
@@ -1326,6 +1622,7 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                                 })
                                             }
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -1370,7 +1667,30 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                             }
                             Spacer(Modifier.height(8.dp))
                             RRGroupedList(horizontalPadding = 0.dp) {
-                                RRSystemSettingRow("Auto-Resolve Cleared Alerts", checked = autoResolve, onCheckedChange = { autoResolve = it })
+                                RRSystemSettingRow("Auto-Resolve Cleared Alerts", checked = autoResolve, onCheckedChange = { next ->
+                                    val prev = autoResolve
+                                    autoResolve = next
+                                    scope.launch {
+                                        runCatching {
+                                            app.hubApi.saveAlertConfig(
+                                                node.nodeId,
+                                                mapOf(
+                                                    "presetName" to presetName,
+                                                    "latencyP95Ms" to (latThreshold.toIntOrNull() ?: 120),
+                                                    "errorRatePct" to (errThreshold.toDoubleOrNull() ?: 5.0),
+                                                    "cpuPct" to (cpuThreshold.toIntOrNull() ?: 85),
+                                                    "memoryPct" to (memThreshold.toIntOrNull() ?: 85),
+                                                    "tempC" to (tempThreshold.toIntOrNull() ?: 44),
+                                                    "batteryLowPct" to (batThreshold.toIntOrNull() ?: 15),
+                                                    "queueDepth" to (queueThreshold.toIntOrNull() ?: 64),
+                                                    "autoResolveEnabled" to next,
+                                                    "webhookUrl" to webhookUrl.trim()
+                                                )
+                                            )
+                                        }.onSuccess { msg = "Auto-Resolve: ${if (next) "ON" else "OFF"}" }
+                                            .onFailure { autoResolve = prev; err = it.message }
+                                    }
+                                })
                             }
                             Spacer(Modifier.height(8.dp))
                             RRTextInput(webhookUrl, { webhookUrl = it }, "Outbound HTTPS Webhook (Optional)")
@@ -1432,6 +1752,7 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                 }
             }
         }
+        }
     }
 }
 
@@ -1455,9 +1776,10 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         val hist = withContext(Dispatchers.IO) { app.backupManager.readHistory().backups.toList() }
         localBackups = hist
     }
-    var remoteBackups by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var remoteFailures by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
-    var cloudSnapshots by remember { mutableStateOf<List<Map<*, *>>>(emptyList()) }
+    val bkpCacheKey = "bkp_${node?.nodeId ?: "none"}"
+    var remoteBackups by remember(bkpCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$bkpCacheKey:remote") ?: emptyList()) }
+    var remoteFailures by remember(bkpCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$bkpCacheKey:fail") ?: emptyList()) }
+    var cloudSnapshots by remember(bkpCacheKey) { mutableStateOf<List<Map<*, *>>>(LiveUiCache.get("$bkpCacheKey:cloud") ?: emptyList()) }
     var policyInterval by remember { mutableStateOf("60") }
     var policyRetention by remember { mutableStateOf("10") }
     var policyEncrypt by remember { mutableStateOf(true) }
@@ -1478,10 +1800,9 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var s3SecretKey by remember { mutableStateOf("") }
     var remoteS3Hint by remember { mutableStateOf(false) }
 
-    suspend fun refreshRemote() {
+    suspend fun refreshRemote(silent: Boolean = true) {
         if (!uiState.authenticated || node == null) return
-        loadingRemote = true
-        err = null
+        if (!silent && remoteBackups.isEmpty() && cloudSnapshots.isEmpty()) { loadingRemote = true; err = null }
         try {
             val res = app.hubApi.getNodeBackupsOverview(node.nodeId)
             val loc = res["local"] as? Map<*, *>
@@ -1492,6 +1813,9 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             remoteFailures = (loc?.get("failures") as? List<Map<*, *>>).orEmpty()
             @Suppress("UNCHECKED_CAST")
             cloudSnapshots = (res["cloudSnapshots"] as? List<Map<*, *>>).orEmpty()
+            LiveUiCache.put("$bkpCacheKey:remote", remoteBackups)
+            LiveUiCache.put("$bkpCacheKey:fail", remoteFailures)
+            LiveUiCache.put("$bkpCacheKey:cloud", cloudSnapshots)
             val pol = res["policy"] as? Map<*, *>
             if (pol != null) {
                 policyInterval = pol["backupIntervalMin"]?.toString() ?: policyInterval
@@ -1514,7 +1838,14 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(node?.nodeId) { refreshRemote() }
+    LaunchedEffect(node?.nodeId) { refreshRemote(silent = remoteBackups.isNotEmpty() || cloudSnapshots.isNotEmpty()) }
+    LaunchedEffect(uiState.authenticated, node?.nodeId) {
+        if (!uiState.authenticated || node == null) return@LaunchedEffect
+        while (true) {
+            delay(8000L)
+            refreshRemote(silent = true)
+        }
+    }
 
     if (confirmRestoreLocal != null) {
         RRConfirmationDialog(
@@ -1555,7 +1886,7 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     }
 
     val backupListState = rememberLazyListState()
-    val backupScrolled = backupListState.firstVisibleItemIndex > 0 || backupListState.firstVisibleItemScrollOffset > 8
+    val backupScrolled by remember(backupListState) { derivedStateOf { backupListState.firstVisibleItemIndex > 0 || backupListState.firstVisibleItemScrollOffset > 8 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
@@ -1565,6 +1896,12 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
             onBack = onBack
         )
 
+        RrPullToRefresh(
+            isRefreshing = loadingRemote,
+            onRefresh = { scope.launch { refreshRemote() } },
+            enabled = uiState.authenticated && node != null,
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         LazyColumn(
             state = backupListState,
             modifier = Modifier.fillMaxSize(),
@@ -1725,7 +2062,21 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                     RRTextInput(policyRetention, { policyRetention = it }, "Keep Last N", modifier = Modifier.weight(1f))
                                 }
                                 RRGroupedList(horizontalPadding = 0.dp, modifier = Modifier.padding(top = 8.dp)) {
-                                    RRSystemSettingRow("Encrypt with AES-256-GCM", checked = policyEncrypt, onCheckedChange = { policyEncrypt = it })
+                                    RRSystemSettingRow("Encrypt with AES-256-GCM", checked = policyEncrypt, onCheckedChange = { next ->
+                                        val prev = policyEncrypt
+                                        policyEncrypt = next
+                                        scope.launch {
+                                            runCatching {
+                                                app.hubApi.saveBackupPolicy(
+                                                    node.nodeId,
+                                                    policyInterval.toIntOrNull()?.coerceAtLeast(5) ?: 60,
+                                                    policyRetention.toIntOrNull()?.coerceIn(1, 50) ?: 10,
+                                                    next
+                                                )
+                                            }.onSuccess { msg = "AES-256-GCM Backup Encryption: ${if (next) "ON" else "OFF"}" }
+                                                .onFailure { policyEncrypt = prev; err = it.message }
+                                        }
+                                    })
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 RRButtonPrimary("Save Backup Policy", onClick = {
@@ -1750,7 +2101,40 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     item {
                         RRFlatSection(title = "Offsite S3 / Cloudflare R2 DR", subtitle = "Credentials sealed with AndroidKeyStore") {
                             RRGroupedList(horizontalPadding = 0.dp) {
-                                RRSystemSettingRow("Auto-Upload Encrypted RRB3", checked = s3Enabled, onCheckedChange = { s3Enabled = it })
+                                RRSystemSettingRow("Auto-Upload Encrypted RRB3", checked = s3Enabled, onCheckedChange = { next ->
+                                    val ep = s3Endpoint.trim()
+                                    if (next && !ep.startsWith("https://", ignoreCase = true)) {
+                                        err = "Enter HTTPS S3/R2 endpoint below before enabling Auto-Upload"
+                                        return@RRSystemSettingRow
+                                    }
+                                    val prev = s3Enabled
+                                    s3Enabled = next
+                                    scope.launch(Dispatchers.IO) {
+                                        val localRes = runCatching {
+                                            val fresh = app.configManager.load()
+                                            fresh.offsiteBackup.enabled = next
+                                            if (ep.isNotBlank()) fresh.offsiteBackup.endpoint = ep
+                                            app.configManager.save(fresh)
+                                            app.configManager.loadCached()
+                                        }
+                                        val updated = localRes.getOrElse { ex ->
+                                            withContext(Dispatchers.Main) { s3Enabled = prev; err = ex.message }
+                                            return@launch
+                                        }
+                                        if (uiState.authenticated && node != null) {
+                                            runCatching {
+                                                app.hubApi.saveBackupPolicyFull(
+                                                    node.nodeId,
+                                                    mapOf("offsiteBackup" to mapOf("enabled" to next, "endpoint" to ep))
+                                                )
+                                            }
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            cfg = updated
+                                            msg = "Offsite S3/R2 Auto-Upload: ${if (next) "ON" else "OFF"}"
+                                        }
+                                    }
+                                })
                             }
                             Spacer(Modifier.height(8.dp))
                             RRTextInput(s3Endpoint, { s3Endpoint = it }, "HTTPS Endpoint")
@@ -1837,6 +2221,7 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                     }
                 }
             }
+        }
         }
     }
 }

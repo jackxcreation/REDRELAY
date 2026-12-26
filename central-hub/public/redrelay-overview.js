@@ -187,6 +187,7 @@
             '<button type="button" class="btn btn-cyan btn-sm" id="rrOvQuickUriBtn">' + IC.key + " Quick URI</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvDocTopBtn">' + IC.shield + " Run Doctor</button>" +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvBgsaveBtn">' + IC.save + " BGSAVE</button>" +
+            '<a href="/download/android" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm">' + IC.dl + ' Android APK</a>' +
             '<select id="rrOvAutoSel" style="width:112px;min-height:34px;font-size:12px;" aria-label="Auto Sync"><option value="0">Sync: Off</option><option value="5">Live: 5s</option><option value="10" selected>Live: 10s</option><option value="30">Live: 30s</option></select>' +
             '<button type="button" class="btn btn-ghost btn-sm" id="rrOvExportBtn">' + IC.dl + " Export</button>" +
             '<button type="button" class="btn btn-ghost btn-icon" id="rrOvRefBtn" title="Refresh All" aria-label="Refresh">' + IC.sync + "</button>" +

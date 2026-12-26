@@ -391,7 +391,8 @@
     ["inbox", "7. Support & Sponsor"],
     ["logs", "8. Audit, Errors & Alerts"],
     ["platform", "9. Broadcast & Policy"],
-    ["vault", "10. Vault Security & DB"]
+    ["vault", "10. Vault Security & DB"],
+    ["mobile_apps", "11. Mobile Apps & Shield"]
   ];
   // ---- SHARED ACTIONS (topbar, overview buttons and command palette) ----
   function gotoTab(tab) {
@@ -913,6 +914,7 @@
       else if (activeTab === "logs") await renderLogs(body, sig, guard);
       else if (activeTab === "platform") await renderPlatform(body, sig, guard);
       else if (activeTab === "vault") await renderVaultConfig(body, sig, guard);
+      else if (activeTab === "mobile_apps") await renderMobileApps(body, sig, guard);
     } catch (err) {
       if (err && err.name === "AbortError") return;
       if (mySeq !== renderSeq) return;
@@ -2578,6 +2580,261 @@
       b.disabled = true;
       try { const r = await vApi("/api/_sys/v/vault-sessions/" + b.getAttribute("data-vs-rev") + "/revoke", { method: "POST" }); notify(r.message); loadActiveTab(); }
       catch (e) { notify(e.message, true); b.disabled = false; }
+    }));
+  }
+
+  let mobileAppsQuery = { q: "", filter: "all" };
+
+  // ---- TAB 11: MOBILE APPS REMOTE CONTROL & DDOS SHIELD ----
+  async function renderMobileApps(body, signal, guard) {
+    const qs = "?q=" + encodeURIComponent(mobileAppsQuery.q) + "&filter=" + encodeURIComponent(mobileAppsQuery.filter);
+    const d = await vApi("/api/_sys/v/mobile-apps" + qs, { signal });
+    if (!guard()) return;
+    const gp = d.globalPolicy || {};
+    const m = gp.maintenance || {};
+    const f = gp.features || {};
+    const sh = d.ddosShield || { stats: {}, activeTempBans: [] };
+    const ws = d.wsStats || {};
+    const apps = d.apps || [];
+
+    const bdg = document.getElementById("rrAdmBdg_mobile_apps");
+    if (bdg) { bdg.textContent = (ws.totalAppSockets || 0) + " live"; bdg.className = "rr-adm-badge " + ((ws.totalAppSockets || 0) ? "green" : "muted"); }
+
+    body.innerHTML =
+      '<div class="rr-adm-kpis">' +
+        '<div class="rr-adm-kpi"><span>Live App WebSockets</span><strong>' + Number(ws.totalAppSockets || 0) + ' /ws/app</strong><small>' + Number(ws.uniqueOwnersOnline || 0) + ' users · ' + apps.length + ' registered devices</small></div>' +
+        '<div class="rr-adm-kpi"><span>APK Downloads</span><strong>' + Number(gp.apkDownloadsCount || 0) + '</strong><small>Latest v' + esc(gp.latestVersion || "3.2.7") + ' · Min v' + esc(gp.minVersion || "1.0.0") + '</small></div>' +
+        '<div class="rr-adm-kpi"><span>DDoS Shield Blocked</span><strong>' + Number((sh.stats && sh.stats.blockedTotal) || 0) + ' reqs</strong><small>Auto-bans: ' + Number((sh.stats && sh.stats.autoBansIssued) || 0) + ' · Active bans: ' + Number(sh.activeTempBansCount || 0) + '</small></div>' +
+        '<div class="rr-adm-kpi"><span>Shield Defense Mode</span><strong style="color:' + (sh.underAttackMode ? "#f87171" : "#34d399") + ';">' + (sh.underAttackMode ? "UNDER ATTACK" : "NORMAL SHIELD") + '</strong><small>' + Number(sh.activeIpBuckets || 0) + ' live IP buckets (O(1) RAM)</small></div>' +
+      '</div>' +
+
+      '<div class="rr-adm-card"><div class="rr-adm-card-title">DDoS Flood Defense & Instant Broadcast <div class="rr-adm-acts">' +
+        '<button type="button" class="btn ' + (sh.underAttackMode ? "btn-danger" : "btn-amber") + ' btn-xs" id="rrMaUnderAtkBtn">' + (sh.underAttackMode ? "Disable Under-Attack Mode" : "Enable Under-Attack Mode (4x Strict)") + '</button>' +
+        '<button type="button" class="btn btn-ghost btn-xs" id="rrMaClrBansBtn">Clear Temp Bans (' + Number(sh.activeTempBansCount || 0) + ')</button>' +
+        '<button type="button" class="btn btn-cyan btn-xs" id="rrMaBroadcastBtn">Broadcast Alert to ALL Apps</button>' +
+      '</div></div>' +
+        ((sh.activeTempBans && sh.activeTempBans.length)
+          ? sh.activeTempBans.slice(0, 8).map((b) => '<div class="spec-row"><span class="mono"><strong>' + esc(b.ip) + '</strong> · ' + esc(b.reason) + ' · ' + b.hitsWhileBanned + ' dropped · ' + b.remainingSec + 's left</span><button type="button" class="btn btn-ghost btn-xs" data-ma-unban="' + esc(b.ip) + '">Unban</button></div>').join("")
+          : '<div class="muted" style="font-size:12px;">Zero flood attackers temp-banned right now. O(1) burst limiter & WS backpressure active.</div>') +
+      '</div>' +
+
+      '<form id="rrMaGlobalForm" class="rr-adm-card"><div class="rr-adm-card-title">Global Mobile App Policy, APK Release & Scheduled Maintenance</div>' +
+        '<div class="rr-adm-grid2">' +
+          '<div>' +
+            '<div class="field"><label>APK Download URL (or GitHub Releases URL)</label><input id="rrMaApkUrl" value="' + esc(gp.apkUrl || "") + '" placeholder="https://github.com/.../releases/latest" /></div>' +
+            '<div class="rr-adm-grid2"><div class="field"><label>Latest Version</label><input id="rrMaLatVer" value="' + esc(gp.latestVersion || "3.2.7") + '" /></div><div class="field"><label>Min Required Version</label><input id="rrMaMinVer" value="' + esc(gp.minVersion || "1.0.0") + '" /></div></div>' +
+            '<div class="field"><label>Release Notes</label><input id="rrMaNotes" value="' + esc(gp.releaseNotes || "") + '" /></div>' +
+            '<label class="flex items-center gap-8 mb-8" style="cursor:pointer;"><input type="checkbox" id="rrMaForceUpd"' + (gp.forceUpdate ? " checked" : "") + ' /> Force Update Gate (blocks outdated APKs)</label>' +
+            '<label class="flex items-center gap-8 mb-8" style="cursor:pointer;color:#fca5a5;"><input type="checkbox" id="rrMaGlobLock"' + (gp.globalLock ? " checked" : "") + ' /> Global Hard Lock ALL Mobile Apps</label>' +
+            '<div class="field"><label>Global Lock Reason</label><input id="rrMaGlobLockRsn" value="' + esc(gp.globalLockReason || "") + '" /></div>' +
+          '</div>' +
+          '<div>' +
+            '<label class="flex items-center gap-8 mb-8" style="cursor:pointer;color:#fbbf24;"><input type="checkbox" id="rrMaMaintOn"' + (m.enabled ? " checked" : "") + ' /> Enable Mobile App Maintenance Window</label>' +
+            '<div class="rr-adm-grid2">' +
+              '<div class="field"><label>Mode</label><select id="rrMaMaintMode"><option value="banner"' + (m.mode !== "block" ? " selected" : "") + '>Banner Countdown</option><option value="block"' + (m.mode === "block" ? " selected" : "") + '>Full Screen Block</option></select></div>' +
+              '<div class="field"><label>Title</label><input id="rrMaMaintTitle" value="' + esc(m.title || "Scheduled Maintenance") + '" /></div>' +
+            '</div>' +
+            '<div class="field"><label>Maintenance Message</label><input id="rrMaMaintMsg" value="' + esc(m.message || "") + '" /></div>' +
+            '<div class="rr-adm-grid2">' +
+              '<div class="field"><label>Starts At</label><input id="rrMaMaintStart" type="datetime-local" value="' + esc(isoToLocalInput(m.startsAt)) + '" /></div>' +
+              '<div class="field"><label>Ends At</label><input id="rrMaMaintEnd" type="datetime-local" value="' + esc(isoToLocalInput(m.endsAt)) + '" /></div>' +
+            '</div>' +
+            '<div class="flex gap-10 wrap mt-6" style="font-size:12px;">' +
+              '<label class="flex items-center gap-6"><input type="checkbox" id="rrMaFEdge"' + (f.disableLocalEdge ? " checked" : "") + ' /> Disable Local Edge</label>' +
+              '<label class="flex items-center gap-6"><input type="checkbox" id="rrMaFCli"' + (f.disableRemoteCli ? " checked" : "") + ' /> Disable CLI</label>' +
+              '<label class="flex items-center gap-6"><input type="checkbox" id="rrMaFSw"' + (f.disableDbSwitch ? " checked" : "") + ' /> Disable DB Switch</label>' +
+              '<label class="flex items-center gap-6"><input type="checkbox" id="rrMaFRo"' + (f.readOnlyMode ? " checked" : "") + ' /> Read-Only Mode</label>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<button type="submit" class="btn btn-cyan btn-sm mt-10" id="rrMaSaveGlob">Save & Push Live to All Connected Apps</button>' +
+      '</form>' +
+
+      '<div class="rr-adm-card"><div class="rr-adm-card-title">Installed & Live User Android Apps (' + apps.length + ')</div>' +
+        '<div class="rr-adm-toolbar">' +
+          '<input id="rrMaQ" value="' + esc(mobileAppsQuery.q) + '" placeholder="Search @user, phone model, deviceId, IP..." style="flex:1;min-width:180px;" />' +
+          '<select id="rrMaFilt" style="width:140px;"><option value="all">All Apps</option><option value="online">WS Online</option><option value="locked">Locked</option><option value="banned">Banned</option></select>' +
+          '<button type="button" class="btn btn-cyan btn-sm" id="rrMaSearchBtn">Filter</button>' +
+        '</div>' +
+        '<div class="rr-adm-table-wrap"><table class="rr-adm-table"><thead><tr><th>User / Phone</th><th>WS & Edge Status</th><th>Policy Flags</th><th>Remote Controls</th></tr></thead><tbody>' +
+        (apps.length ? apps.map((a) =>
+          '<tr>' +
+            '<td><strong>@' + esc(a.username) + '</strong> · ' + esc(a.deviceModel) + '<div class="mono muted" style="font-size:10.5px;">' + esc(a.deviceId) + ' | v' + esc(a.appVersion) + ' | ' + esc(a.osVersion) + '</div><div class="mono muted" style="font-size:10.5px;">IP: ' + esc(a.lastIp || "--") + ' | Seen: ' + fmtT(a.lastSeenAt) + '</div></td>' +
+            '<td><span class="rr-adm-badge ' + (a.online ? "green" : "muted") + '">' + (a.online ? "WS LIVE" : "OFFLINE") + '</span> <span class="rr-adm-badge ' + (a.edgeRunning ? "green" : "muted") + '">' + (a.edgeRunning ? "EDGE ON" : "EDGE OFF") + '</span>' + (a.batteryPct != null ? (' <span class="rr-adm-badge muted">' + a.batteryPct + '%</span>') : "") + '</td>' +
+            '<td>' +
+              (a.banned ? '<span class="rr-adm-badge red">BANNED</span> ' : "") +
+              (a.locked ? '<span class="rr-adm-badge red">LOCKED</span> ' : "") +
+              (a.maintenance && a.maintenance.enabled ? '<span class="rr-adm-badge amber">MAINT</span> ' : "") +
+              (!a.banned && !a.locked && !(a.maintenance && a.maintenance.enabled) ? '<span class="rr-adm-badge green">NOMINAL</span>' : "") +
+            '</td>' +
+            '<td><div class="rr-adm-acts">' +
+              '<button type="button" class="btn ' + (a.locked ? "btn-cyan" : "btn-amber") + ' btn-xs" data-ma-act="' + (a.locked ? "unlock" : "lock") + '" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">' + (a.locked ? "Unlock" : "Lock") + '</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-ma-act="maint" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">Maint</button>' +
+              '<button type="button" class="btn btn-cyan btn-xs" data-ma-act="alert" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">Alert</button>' +
+              '<button type="button" class="btn btn-amber btn-xs" data-ma-act="force_logout" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">Logout</button>' +
+              '<button type="button" class="btn btn-ghost btn-xs" data-ma-act="edge" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">Edge/Cache</button>' +
+              '<button type="button" class="btn ' + (a.banned ? "btn-ghost" : "btn-danger") + ' btn-xs" data-ma-act="' + (a.banned ? "unban_device" : "ban_device") + '" data-ma-id="' + a.id + '" data-ma-lbl="' + esc(a.deviceModel) + '">' + (a.banned ? "Unban" : "Ban") + '</button>' +
+            '</div></td>' +
+          '</tr>'
+        ).join("") : emptyRow(4, "No Android app devices registered yet.")) +
+        '</tbody></table></div>' +
+      '</div>';
+
+    body.querySelector("#rrMaFilt").value = mobileAppsQuery.filter;
+    const runMaSearch = () => { mobileAppsQuery.q = body.querySelector("#rrMaQ").value.trim(); mobileAppsQuery.filter = body.querySelector("#rrMaFilt").value; loadActiveTab(); };
+    body.querySelector("#rrMaSearchBtn").addEventListener("click", runMaSearch);
+    body.querySelector("#rrMaFilt").addEventListener("change", runMaSearch);
+    body.querySelector("#rrMaQ").addEventListener("keydown", (e) => { if (e.key === "Enter") runMaSearch(); });
+
+    body.querySelector("#rrMaUnderAtkBtn").addEventListener("click", async () => {
+      try {
+        const r = await vApi("/api/_sys/v/ddos-shield", { method: "POST", body: { action: "toggle_under_attack", enabled: !sh.underAttackMode } });
+        notify(r.message); loadActiveTab();
+      } catch (e) { notify(e.message, true); }
+    });
+    body.querySelector("#rrMaClrBansBtn").addEventListener("click", async () => {
+      try { const r = await vApi("/api/_sys/v/ddos-shield", { method: "POST", body: { action: "clear_temp_bans" } }); notify(r.message); loadActiveTab(); }
+      catch (e) { notify(e.message, true); }
+    });
+    body.querySelectorAll("[data-ma-unban]").forEach((b) => b.addEventListener("click", async () => {
+      try { const r = await vApi("/api/_sys/v/ddos-shield", { method: "POST", body: { action: "unban_ip", ip: b.getAttribute("data-ma-unban") } }); notify(r.message); loadActiveTab(); }
+      catch (e) { notify(e.message, true); }
+    }));
+
+    body.querySelector("#rrMaBroadcastBtn").addEventListener("click", () => {
+      openDialog({
+        title: "Broadcast Instant Alert to ALL Online Android Apps",
+        extraHtml:
+          '<div class="field"><label>Severity</label><select id="rrMbSev"><option value="info">Info</option><option value="warn">Warning</option><option value="critical">Critical</option></select></div>' +
+          '<div class="field"><label>Title</label><input id="rrMbTitle" value="RedRelay Notice" /></div>' +
+          '<div class="field"><label>Message</label><textarea id="rrMbMsg" rows="3" placeholder="Message pops instantly on all phones..."></textarea></div>',
+        okText: "Broadcast Now",
+        onConfirm: async (_v, bg) => {
+          const r = await vApi("/api/_sys/v/mobile-apps/broadcast-alert", {
+            method: "POST",
+            body: { severity: bg.querySelector("#rrMbSev").value, title: bg.querySelector("#rrMbTitle").value.trim(), message: bg.querySelector("#rrMbMsg").value.trim() }
+          });
+          notify(r.message);
+        }
+      });
+    });
+
+    body.querySelector("#rrMaGlobalForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = body.querySelector("#rrMaSaveGlob"); btn.disabled = true;
+      try {
+        const r = await vApi("/api/_sys/v/mobile-apps/global-policy", {
+          method: "POST",
+          body: {
+            apkUrl: body.querySelector("#rrMaApkUrl").value.trim(),
+            latestVersion: body.querySelector("#rrMaLatVer").value.trim(),
+            minVersion: body.querySelector("#rrMaMinVer").value.trim(),
+            releaseNotes: body.querySelector("#rrMaNotes").value.trim(),
+            forceUpdate: body.querySelector("#rrMaForceUpd").checked,
+            globalLock: body.querySelector("#rrMaGlobLock").checked,
+            globalLockReason: body.querySelector("#rrMaGlobLockRsn").value.trim(),
+            maintenance: {
+              enabled: body.querySelector("#rrMaMaintOn").checked,
+              mode: body.querySelector("#rrMaMaintMode").value,
+              title: body.querySelector("#rrMaMaintTitle").value.trim(),
+              message: body.querySelector("#rrMaMaintMsg").value.trim(),
+              startsAt: localInputToIso(body.querySelector("#rrMaMaintStart").value),
+              endsAt: localInputToIso(body.querySelector("#rrMaMaintEnd").value)
+            },
+            features: {
+              disableLocalEdge: body.querySelector("#rrMaFEdge").checked,
+              disableRemoteCli: body.querySelector("#rrMaFCli").checked,
+              disableDbSwitch: body.querySelector("#rrMaFSw").checked,
+              readOnlyMode: body.querySelector("#rrMaFRo").checked
+            }
+          }
+        });
+        notify(r.message); loadActiveTab();
+      } catch (err) { notify(err.message, true); }
+      finally { btn.disabled = false; }
+    });
+
+    body.querySelectorAll("[data-ma-act]").forEach((b) => b.addEventListener("click", async () => {
+      const act = b.getAttribute("data-ma-act"), id = b.getAttribute("data-ma-id"), lbl = b.getAttribute("data-ma-lbl");
+      if (act === "lock") {
+        return openDialog({
+          title: "Lock App on " + lbl,
+          extraHtml:
+            '<div class="field"><label>Lock Reason</label><input id="rrDlRsn" value="Temporarily locked by RedRelay administrator." /></div>' +
+            '<div class="field"><label>Auto-Unlock Minutes (optional, 0 = manual)</label><input id="rrDlMin" type="number" value="0" /></div>',
+          danger: true, okText: "Lock Now",
+          onConfirm: async (_v, bg) => {
+            const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", { method: "POST", body: { action: "lock", reason: bg.querySelector("#rrDlRsn").value.trim(), minutes: Number(bg.querySelector("#rrDlMin").value || 0) } });
+            notify(r.message); loadActiveTab();
+          }
+        });
+      }
+      if (act === "maint") {
+        return openDialog({
+          title: "Schedule Maintenance on " + lbl,
+          extraHtml:
+            '<div class="field"><label>Mode</label><select id="rrDmMode"><option value="block">Full Screen Block</option><option value="banner">Top Countdown Banner</option></select></div>' +
+            '<div class="field"><label>Message</label><input id="rrDmMsg" value="Scheduled maintenance for your device." /></div>' +
+            '<div class="rr-adm-grid2"><div class="field"><label>Starts At</label><input id="rrDmSt" type="datetime-local" /></div><div class="field"><label>Ends At</label><input id="rrDmEn" type="datetime-local" /></div></div>' +
+            '<button type="button" class="btn btn-ghost btn-xs mt-6" id="rrDmClr">Clear Maintenance Instead</button>',
+          okText: "Apply Maintenance",
+          onConfirm: async (_v, bg) => {
+            const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", {
+              method: "POST",
+              body: { action: "schedule_maintenance", mode: bg.querySelector("#rrDmMode").value, message: bg.querySelector("#rrDmMsg").value.trim(), startsAt: localInputToIso(bg.querySelector("#rrDmSt").value), endsAt: localInputToIso(bg.querySelector("#rrDmEn").value) }
+            });
+            notify(r.message); loadActiveTab();
+          }
+        });
+      }
+      if (act === "alert") {
+        return openDialog({
+          title: "Send Instant Alert to " + lbl,
+          extraHtml:
+            '<div class="field"><label>Severity</label><select id="rrDaSev"><option value="info">Info</option><option value="warn">Warning</option><option value="critical">Critical</option></select></div>' +
+            '<div class="field"><label>Title</label><input id="rrDaTitle" value="RedRelay Support Notice" /></div>' +
+            '<div class="field"><label>Message</label><textarea id="rrDaMsg" rows="3"></textarea></div>',
+          okText: "Push Alert",
+          onConfirm: async (_v, bg) => {
+            const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", { method: "POST", body: { action: "send_alert", severity: bg.querySelector("#rrDaSev").value, title: bg.querySelector("#rrDaTitle").value.trim(), message: bg.querySelector("#rrDaMsg").value.trim() } });
+            notify(r.message);
+          }
+        });
+      }
+      if (act === "edge") {
+        return openDialog({
+          title: "Remote Edge & App Commands: " + lbl,
+          extraHtml:
+            '<div class="field"><label>Select Command</label><select id="rrDeCmd">' +
+              '<option value="restart_edge">Restart Local Phone Redis</option>' +
+              '<option value="stop_edge">Stop Local Phone Redis</option>' +
+              '<option value="start_edge">Start Local Phone Redis</option>' +
+              '<option value="sync_now">Force Instant Sync</option>' +
+              '<option value="clear_cache">Clear App UI Cache</option>' +
+              '<option value="force_reconnect">Force WS Reconnect</option>' +
+            '</select></div>',
+          okText: "Dispatch Live",
+          onConfirm: async (_v, bg) => {
+            const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", { method: "POST", body: { action: bg.querySelector("#rrDeCmd").value } });
+            notify(r.message);
+          }
+        });
+      }
+      if (act === "force_logout" || act === "ban_device") {
+        return openDialog({
+          title: (act === "ban_device" ? "Ban Device " : "Force Logout ") + lbl + "?",
+          inputLabel: "Reason", inputValue: act === "ban_device" ? "Abusive or unauthorized device" : "Signed out by administrator",
+          danger: true, okText: act === "ban_device" ? "Ban Device" : "Force Logout", requireTyped: "CONFIRM",
+          onConfirm: async (reason) => {
+            const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", { method: "POST", body: { action: act, reason } });
+            notify(r.message); loadActiveTab();
+          }
+        });
+      }
+      try {
+        const r = await vApi("/api/_sys/v/mobile-apps/" + id + "/action", { method: "POST", body: { action: act } });
+        notify(r.message); loadActiveTab();
+      } catch (e) { notify(e.message, true); }
     }));
   }
 
