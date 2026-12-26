@@ -57,14 +57,19 @@ async function main() {
   const only = onlyArg ? onlyArg.split(",").map((s) => s.trim().toUpperCase()) : null;
 
   const redis = new RespClient(process.env.REDIS_URL, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+  let relayRedis = null;
   let relay = null;
   try {
     await redis.connect();
+    await redis.call(["SELECT", "0"], 5000);
     let execRelay;
     if (redisOnly) {
-      // Baseline mode: mirror real Redis for supported commands, but NEVER send
-      // blocked commands (BLPOP 0, BRPOP 0, MULTI, WATCH, QUIT, FLUSHDB/ALL, SELECT)
-      // to the shared TCP socket.
+      // Baseline mode: use an independent RespClient on DB 1 so execRedis (DB 0)
+      // and execRelay (DB 1) never mutate each other's keys, and NEVER send blocked
+      // commands (BLPOP 0, BRPOP 0, MULTI, WATCH, QUIT, FLUSHDB/ALL, SELECT).
+      relayRedis = new RespClient(process.env.REDIS_URL, { connectTimeoutMs: 5000, callTimeoutMs: 5000 });
+      await relayRedis.connect();
+      await relayRedis.call(["SELECT", "1"], 5000);
       const blockedSet = new Set(
         commands.filter((c) => c.expected === "blocked").map((c) => c.command.toUpperCase())
       );
@@ -73,7 +78,7 @@ async function main() {
         if (blockedSet.has(cu)) {
           return Promise.reject(new Error(`Command '${cu}' skipped on real Redis in --redis-only mode (blocked by policy)`));
         }
-        return redis.call(args, 5000);
+        return relayRedis.call(args, 5000);
       };
     } else {
       relay = new RedRelayHttp();
@@ -103,6 +108,7 @@ async function main() {
     process.exitCode = report.summary.fail ? 1 : 0;
   } finally {
     redis.close();
+    if (relayRedis) relayRedis.close();
     if (relay) relay.close();
   }
 }

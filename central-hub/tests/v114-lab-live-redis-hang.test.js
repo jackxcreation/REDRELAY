@@ -300,15 +300,59 @@ test("v114 RespClient: handles multi-byte UTF-8 emojis/Unicode and nested arrays
   }
 });
 
-test("v114 compat/runner/run.js --redis-only: never sends blocked commands and exits cleanly with 0", async () => {
-  const dangerous = new Set(["BLPOP", "BRPOP", "MULTI", "WATCH", "QUIT", "FLUSHDB", "FLUSHALL", "SELECT"]);
-  const mock = await startMockRespServer((cmd) => {
-    const cu = cmd[0].toUpperCase();
-    if (dangerous.has(cu)) return undefined; // would hang forever if ever sent
-    if (cu === "PING") return cmd[1] !== undefined ? cmd[1] : "PONG";
-    if (cu === "ECHO") return cmd[1] === undefined ? new Error("ERR wrong number of arguments for 'echo' command") : cmd[1];
-    return "OK";
+test("v114 compat/runner/run.js --redis-only: isolates DB 0/1, never sends blocked commands and exits 0", async () => {
+  const dangerous = new Set(["BLPOP", "BRPOP", "MULTI", "WATCH", "QUIT", "FLUSHDB", "FLUSHALL"]);
+  const dbs = new Map([["0", new Map()], ["1", new Map()]]);
+  const connDb = new WeakMap();
+  const received = [];
+  const sockets = new Set();
+  const server = net.createServer((sock) => {
+    sockets.add(sock);
+    connDb.set(sock, "0");
+    sock.on("close", () => sockets.delete(sock));
+    let buf = Buffer.alloc(0);
+    sock.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const parsed = parseCommands(buf);
+      buf = parsed.rest;
+      for (const cmd of parsed.cmds) {
+        received.push(cmd);
+        const cu = cmd[0].toUpperCase();
+        if (dangerous.has(cu)) return; // would hang forever if ever sent
+        const curDb = connDb.get(sock) || "0";
+        if (!dbs.has(curDb)) dbs.set(curDb, new Map());
+        const store = dbs.get(curDb);
+        let reply;
+        if (cu === "SELECT") { connDb.set(sock, String(cmd[1])); reply = "OK"; }
+        else if (cu === "PING") reply = cmd[1] !== undefined ? cmd[1] : "PONG";
+        else if (cu === "ECHO") reply = cmd[1] === undefined ? new Error("ERR wrong number of arguments for 'echo' command") : cmd[1];
+        else if (cu === "SET") {
+          const hasNx = cmd.slice(3).some((a) => String(a).toUpperCase() === "NX");
+          const hasXx = cmd.slice(3).some((a) => String(a).toUpperCase() === "XX");
+          if (cmd.length < 3) reply = new Error("ERR wrong number of arguments for 'set' command");
+          else if (hasNx && store.has(cmd[1])) reply = null;
+          else if (hasXx && !store.has(cmd[1])) reply = null;
+          else { store.set(cmd[1], cmd[2]); reply = "OK"; }
+        } else if (cu === "GET") {
+          reply = store.has(cmd[1]) ? store.get(cmd[1]) : null;
+        } else if (cu === "DEL") {
+          let n = 0;
+          for (const k of cmd.slice(1)) { if (store.delete(k)) n++; }
+          reply = n;
+        } else if (cu === "INCR") {
+          const raw = store.get(cmd[1]);
+          if (raw !== undefined && !/^-?\d+$/.test(raw)) reply = new Error("ERR value is not an integer or out of range");
+          else { const next = Number(raw || "0") + 1; store.set(cmd[1], String(next)); reply = next; }
+        } else {
+          reply = "OK";
+        }
+        sock.write(encodeResp(reply));
+      }
+    });
   });
+
+  await new Promise((res) => server.listen(0, "127.0.0.1", res));
+  const url = "redis://127.0.0.1:" + server.address().port;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rr-compat-test-"));
   const outPath = path.join(tmpDir, "redis-only.json");
   try {
@@ -319,11 +363,11 @@ test("v114 compat/runner/run.js --redis-only: never sends blocked commands and e
           path.join(REPO_ROOT, "compat", "runner", "run.js"),
           "--redis-only",
           "--label", "mock-redis",
-          "--only", "PING,ECHO,BLPOP,BRPOP,MULTI,WATCH,QUIT,FLUSHDB,FLUSHALL,SELECT",
+          "--only", "PING,ECHO,SET,DEL,INCR,BLPOP,BRPOP,MULTI,WATCH,QUIT,FLUSHDB,FLUSHALL,SELECT",
           "--out", outPath
         ],
         {
-          env: Object.assign({}, process.env, { REDIS_URL: mock.url }),
+          env: Object.assign({}, process.env, { REDIS_URL: url }),
           stdio: ["ignore", "pipe", "pipe"]
         }
       );
@@ -332,16 +376,19 @@ test("v114 compat/runner/run.js --redis-only: never sends blocked commands and e
       child.once("error", (err) => { clearTimeout(killTimer); reject(err); });
     });
     assert.equal(exitCode, 0, "run.js --redis-only must exit 0 cleanly");
-    const sent = mock.received.map((c) => c[0].toUpperCase());
+    const sent = received.map((c) => c[0].toUpperCase());
     for (const d of dangerous) {
       assert.equal(sent.includes(d), false, `run.js --redis-only must NEVER send '${d}' to Redis`);
     }
+    const selectArgs = received.filter((c) => c[0].toUpperCase() === "SELECT").map((c) => c[1]);
+    assert.deepEqual(selectArgs.sort(), ["0", "1"]);
     const report = JSON.parse(fs.readFileSync(outPath, "utf8"));
-    assert.equal(report.summary.pass, 2);
+    assert.equal(report.summary.pass, 5);
     assert.equal(report.summary.blocked, 8);
     assert.equal(report.summary.fail, 0);
   } finally {
-    await mock.close();
+    for (const s of sockets) { try { s.destroy(); } catch {} }
+    await new Promise((res) => server.close(() => res()));
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 });
