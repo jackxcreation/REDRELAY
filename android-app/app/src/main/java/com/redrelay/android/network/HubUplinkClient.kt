@@ -484,6 +484,7 @@ class HubUplinkClient(
                 "clientOrigin" to "android_app",
                         "nodeId" to curCfg.nodeId,
                         "deviceId" to curCfg.deviceId,
+                        "deviceFingerprint" to telemetryCollector.getDeviceFingerprint(),
                         "deviceName" to curCfg.deviceName,
                         "agentVersion" to ConfigManager.AGENT_VERSION,
                         "runtimeType" to "android",
@@ -1064,6 +1065,7 @@ class HubUplinkClient(
         val payload = gson.toJson(
             mapOf(
                 "deviceId" to cfg.deviceId,
+                "deviceFingerprint" to telemetryCollector.getDeviceFingerprint(),
                 "deviceName" to cfg.deviceName,
                 "profile" to profile,
                 "initialTelemetry" to hw

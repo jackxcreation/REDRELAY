@@ -23,6 +23,7 @@ const {
   openPackagePermissionSettings,
   formatNonFdroidBanner
 } = require("./termux-env");
+const { getDeviceFingerprint } = require("./device-fingerprint");
 
 const C = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", c: "\x1b[36m", m: "\x1b[35m", b: "\x1b[1m", n: "\x1b[0m" };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -391,6 +392,7 @@ async function runBrowserPairing(cfg) {
   try {
     initRes = await initPairingWithRetry(hub, {
       deviceId: cfg.deviceId,
+      deviceFingerprint: getDeviceFingerprint(),
       deviceName: cfg.deviceName || profile.deviceName,
       profile,
       initialTelemetry: hwSnap

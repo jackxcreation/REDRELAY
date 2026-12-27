@@ -2137,6 +2137,9 @@ function attachWebSockets(httpServer) {
         record.lastHeartbeatAt = new Date().toISOString();
         if (msg.agentVersion) record.agentVersion = msg.agentVersion;
         const patch = { agentVersion: record.agentVersion, lastSeenAt: new Date() };
+        if (typeof msg.deviceFingerprint === "string" && /^[a-f0-9]{64}$/i.test(msg.deviceFingerprint.trim())) {
+          patch.deviceFingerprint = msg.deviceFingerprint.trim().toLowerCase();
+        }
         if (msg.profile) patch.profile = msg.profile;
         if (msg.runtimeType) patch.runtimeType = msg.runtimeType;
         const rawOrigin = String(msg.clientOrigin || (msg.profile && (msg.profile.clientSource || msg.profile.origin)) || "").toLowerCase();

@@ -22,6 +22,7 @@ import android.os.SystemClock
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.DeviceFingerprint
 import com.redrelay.android.core.RedRelayConfig
 import java.io.File
 import java.net.Inet4Address
@@ -55,6 +56,8 @@ class TelemetryCollector(
     private val appRxAccum = AtomicLong(0)
     private val appTxAccum = AtomicLong(0)
     private var usage: DailyUsageSnapshot = loadDailyUsage()
+
+    fun getDeviceFingerprint(): String = DeviceFingerprint.get(context)
 
     fun recordAgentTraffic(rxBytes: Long, txBytes: Long) {
         rotateDailyIfNeeded()

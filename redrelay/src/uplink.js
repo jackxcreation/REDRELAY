@@ -6,6 +6,7 @@ const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require(
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
 const { DirectPeerManager } = require("./direct-peer-manager");
 const { BackupWorker } = require("./backup-worker");
+const { getDeviceFingerprint } = require("./device-fingerprint");
 
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // Strictly below Hub 8MB maxPayload (prevents WS 1009 uplink crash!)
@@ -141,7 +142,7 @@ class HubUplink {
             : await initDeviceProfileAsync(false));
         if (this.stopping || this.ws !== ws) return;
         const fState = this.redisMgr && typeof this.redisMgr.getFencingState === "function" ? this.redisMgr.getFencingState() : { epoch: Number(this.cfg.fencingEpoch || 1), writeFenced: Boolean(this.cfg.writeFenced) };
-        this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
+        this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceFingerprint: this.cfg.deviceFingerprint || getDeviceFingerprint(), deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
         this.startLoops();
         await this.pushTelemetry(false);
         this.onStateChange(this.getStatus());

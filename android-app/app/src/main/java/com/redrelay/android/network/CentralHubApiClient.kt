@@ -504,8 +504,20 @@ class CentralHubApiClient internal constructor(
 
     // --- Pairing ---
     suspend fun getPairDetails(pairCode: String): Map<String, Any?> = request("GET", "/api/pair/details/${enc(pairCode)}")
-    suspend fun approvePair(pairCode: String, nodeName: String? = null, redisPassword: String? = null): Map<String, Any?> =
-        request("POST", "/api/pair/approve", mapOf("pairCode" to pairCode, "nodeName" to nodeName, "redisPassword" to redisPassword))
+    suspend fun approvePair(
+        pairCode: String,
+        nodeName: String? = null,
+        redisPassword: String? = null,
+        deviceFingerprint: String? = null
+    ): Map<String, Any?> {
+        val body = mutableMapOf<String, Any?>(
+            "pairCode" to pairCode,
+            "nodeName" to nodeName,
+            "redisPassword" to redisPassword
+        )
+        if (!deviceFingerprint.isNullOrBlank()) body["deviceFingerprint"] = deviceFingerprint.trim()
+        return request("POST", "/api/pair/approve", body)
+    }
     suspend fun deferPair(pairCode: String): Map<String, Any?> =
         request("POST", "/api/pair/defer", mapOf("pairCode" to pairCode))
     suspend fun rejectPair(pairCode: String): Map<String, Any?> =

@@ -124,6 +124,7 @@ const NodeSchema = new Schema({
   nodeId: { type: String, required: true, unique: true },
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   deviceId: { type: String, required: true, index: true },
+  deviceFingerprint: { type: String, default: "" },
   nodeName: { type: String, required: true },
   nodeSecretHash: { type: String, required: true },
   masterPasswordHash: { type: String, unique: true, sparse: true },
@@ -187,6 +188,10 @@ const NodeSchema = new Schema({
   connectionCount: { type: Number, default: 0 }
 }, { timestamps: true });
 NodeSchema.index({ ownerId: 1, deviceId: 1 });
+NodeSchema.index(
+  { ownerId: 1, deviceFingerprint: 1 },
+  { partialFilterExpression: { deviceFingerprint: { $gt: "" } } }
+);
 
 const DatabaseRecordSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -276,6 +281,7 @@ const PairingSessionSchema = new Schema({
   pairCode: { type: String, required: true, unique: true },
   pollSecretHash: { type: String, required: true },
   deviceId: { type: String, required: true },
+  deviceFingerprint: { type: String, default: "" },
   deviceName: { type: String, required: true },
   profile: { type: Schema.Types.Mixed, default: {} },
   initialTelemetry: { type: Schema.Types.Mixed, default: null },
@@ -284,6 +290,7 @@ const PairingSessionSchema = new Schema({
   approvedNodeName: { type: String, default: null },
   approvedOwnerUsername: { type: String, default: null },
   approvedNodeSecretEnc: { type: String, default: null },
+  approvedReclaimed: { type: Boolean, default: false },
   expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
 }, { timestamps: true });
 

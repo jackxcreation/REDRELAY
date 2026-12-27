@@ -17,6 +17,7 @@ const {
   getBaseUrl, parseCookies, extractClientIp
 } = require("./utils/crypto");
 const { IdempotencyManager } = require("./utils/idempotency");
+const { normalizeDeviceFingerprint, findNodeForAutoReclaim } = require("./utils/device-fingerprint");
 const { mergeAlertConfig, dispatchUserIntegrations, markAlertResolvedCooldown } = require("./alerts");
 const { sendAdminOpsAlert, sendUserTelegramAlert, getBridgeConfig } = require("./utils/telegram-bridge");
 const { sendEmailAlert, sendAdminEmailAlert, sendEmailVerificationCode, isEmailBridgeConfigured } = require("./utils/email-bridge");
@@ -1166,11 +1167,12 @@ app.post("/api/pair/init", async (req, res) => {
       return res.status(429).json({ ok: false, error: "Too many pairing requests." });
     }
     const deviceName = String(req.body.deviceName || "Android Phone").trim().slice(0, 50);
+    const deviceFingerprint = normalizeDeviceFingerprint(req.body.deviceFingerprint);
     const pairingId = "pair_" + randomHex(12), pairCode = generatePairCode(), pollSecret = randomHex(24);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     const safeProfile = req.body.profile && typeof req.body.profile === "object" && Buffer.byteLength(JSON.stringify(req.body.profile), "utf8") <= 8192 ? req.body.profile : {};
     const safeTel = req.body.initialTelemetry && typeof req.body.initialTelemetry === "object" && Buffer.byteLength(JSON.stringify(req.body.initialTelemetry), "utf8") <= 16384 ? req.body.initialTelemetry : null;
-    await PairingSession.create({ pairingId, pairCode, pollSecretHash: hmacTokenHash(pollSecret), deviceId, deviceName, profile: safeProfile, initialTelemetry: safeTel, status: "pending", expiresAt });
+    await PairingSession.create({ pairingId, pairCode, pollSecretHash: hmacTokenHash(pollSecret), deviceId, deviceFingerprint, deviceName, profile: safeProfile, initialTelemetry: safeTel, status: "pending", expiresAt });
     const base = getBaseUrl(req);
     res.json({ ok: true, pairingId, pairCode, pollSecret, verifyUrl: base + "/pair?code=" + encodeURIComponent(pairCode), expiresAt });
   } catch (err) { safeError(res, err, "Failed to initialize pairing"); }
@@ -1189,7 +1191,7 @@ app.get("/api/pair/poll/:pairingId", async (req, res) => {
     if (consumed && consumed.approvedNodeSecretEnc) {
       const plainSecret = decryptSecret(consumed.approvedNodeSecretEnc, "pair-node-secret");
       if (!plainSecret) return res.status(500).json({ ok: false, error: "Secret decryption failed" });
-      return res.json({ ok: true, status: "approved", nodeId: consumed.approvedNodeId, nodeName: consumed.approvedNodeName, ownerUsername: consumed.approvedOwnerUsername, nodeSecret: plainSecret, wsUrl: getBaseUrl(req).replace(/^http/i, "ws") + "/_agent/uplink" });
+      return res.json({ ok: true, status: "approved", reclaimed: Boolean(consumed.approvedReclaimed), nodeId: consumed.approvedNodeId, nodeName: consumed.approvedNodeName, ownerUsername: consumed.approvedOwnerUsername, nodeSecret: plainSecret, wsUrl: getBaseUrl(req).replace(/^http/i, "ws") + "/_agent/uplink" });
     }
     const sess = await PairingSession.findOne({ pairingId: req.params.pairingId }).lean();
     if (!sess || sess.expiresAt <= now) return res.json({ ok: true, status: "expired" });
@@ -1221,7 +1223,9 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
 
     const nodeName = customName || reserved.deviceName || "Android Node";
     const rawNodeSecret = "rrs_" + randomHex(28), nodeSecretHash = hmacTokenHash(rawNodeSecret);
-    let node = await Node.findOne({ ownerId: req.user._id, deviceId: reserved.deviceId }), generatedMasterPass = null, oldMasterHash = node ? node.masterPasswordHash : null;
+    const effectiveFp = normalizeDeviceFingerprint(req.body.deviceFingerprint || reserved.deviceFingerprint);
+    const lookupRes = await findNodeForAutoReclaim({ NodeModel: Node, ownerId: req.user._id, deviceId: reserved.deviceId, deviceFingerprint: effectiveFp });
+    let node = lookupRes.node, reclaimed = lookupRes.reclaimed, generatedMasterPass = null, oldMasterHash = node ? node.masterPasswordHash : null;
 
     if (!node || node.revoked) {
       const block = await quotaBlock(req.user, "nodes");
@@ -1236,8 +1240,11 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
     }
 
     if (node) {
-      disconnectNode(node.nodeId, 4410, "Device re-paired");
+      disconnectNode(node.nodeId, 4410, reclaimed ? "Device reclaimed on reinstall" : "Device re-paired");
+      node.deviceId = reserved.deviceId;
+      if (effectiveFp) node.deviceFingerprint = effectiveFp;
       node.nodeName = nodeName; node.nodeSecretHash = nodeSecretHash; node.revoked = false; node.profile = reserved.profile || node.profile;
+      node.lastSeenAt = new Date();
       if (reserved.initialTelemetry) node.lastTelemetry = reserved.initialTelemetry;
       if (generatedMasterPass) { node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = maskSecretHint(generatedMasterPass); }
       else if (!node.masterPasswordHash) { generatedMasterPass = randomHex(24); node.masterPasswordHash = hmacTokenHash(generatedMasterPass); node.masterPasswordHint = maskSecretHint(generatedMasterPass); }
@@ -1245,20 +1252,21 @@ app.post("/api/pair/approve", requireAuth, async (req, res) => {
       if (generatedMasterPass && oldMasterHash && oldMasterHash !== node.masterPasswordHash) revokeTokenSessions(oldMasterHash, "Master password rotated during re-pair");
     } else {
       const mp = generatedMasterPass || randomHex(24); generatedMasterPass = mp;
-      node = await Node.create({ nodeId: "nd_" + randomHex(8), ownerId: req.user._id, deviceId: reserved.deviceId, nodeName, nodeSecretHash, masterPasswordHash: hmacTokenHash(mp), masterPasswordHint: maskSecretHint(mp), profile: reserved.profile || {}, lastTelemetry: reserved.initialTelemetry || null, status: "offline" });
+      node = await Node.create({ nodeId: "nd_" + randomHex(8), ownerId: req.user._id, deviceId: reserved.deviceId, deviceFingerprint: effectiveFp, nodeName, nodeSecretHash, masterPasswordHash: hmacTokenHash(mp), masterPasswordHint: maskSecretHint(mp), profile: reserved.profile || {}, lastTelemetry: reserved.initialTelemetry || null, status: "offline" });
     }
 
     reserved.status = "approved"; reserved.approvedNodeId = node.nodeId; reserved.approvedNodeName = node.nodeName;
     reserved.approvedOwnerUsername = req.user.username; reserved.approvedNodeSecretEnc = encryptSecret(rawNodeSecret, "pair-node-secret");
+    reserved.approvedReclaimed = Boolean(reclaimed);
     await reserved.save(); invalidateAuthCache();
     syncDatabaseRecord({ ownerId: req.user._id, nodeId: node.nodeId, dbIndex: 0, name: "Default Primary", desc: "Main Redis database", color: "#00e599" });
-    recordAuditLog({ ownerId: req.user._id, nodeId: node.nodeId, category: "DEVICE", action: "device_paired", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Edge node approved & linked: " + node.nodeName + " (" + node.nodeId + ")" });
+    recordAuditLog({ ownerId: req.user._id, nodeId: node.nodeId, category: "DEVICE", action: reclaimed ? "device_reclaimed" : "device_paired", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: (reclaimed ? "Edge node auto-reclaimed via fingerprint: " : "Edge node approved & linked: ") + node.nodeName + " (" + node.nodeId + ")" });
     const pairAlert = { nodeId: node.nodeId, nodeName: node.nodeName, code: "DEVICE_PAIRED", severity: "info", title: "New Edge Node Linked", actor: req.user.username, message: "Edge node " + node.nodeName + " (" + node.nodeId + ") was approved and linked to your workspace.", fields: { IP: extractClientIp(req) }, tab: "devices" };
     dispatchUserIntegrations(req.user._id, pairAlert).catch(() => {});
     sendAdminOpsAlert(pairAlert).catch(() => {});
     sendAdminEmailAlert(pairAlert).catch(() => {});
     const connUri = generatedMasterPass ? buildConnectionUri({ baseUrl: getBaseUrl(req), secret: generatedMasterPass, db: 0, nodeId: node.nodeId, app: "admin" }) : null;
-    res.json({ ok: true, nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass, connectionUri: connUri, envLine: connUri ? ("REDRELAY_URI=" + connUri) : null });
+    res.json({ ok: true, reclaimed: Boolean(reclaimed), nodeId: node.nodeId, nodeName: node.nodeName, redisPassword: generatedMasterPass, connectionUri: connUri, envLine: connUri ? ("REDRELAY_URI=" + connUri) : null });
   } catch (err) {
     if (reserved && reserved.status === "approving") await PairingSession.updateOne({ _id: reserved._id, status: "approving" }, { $set: { status: "pending" } }).catch(() => {});
     safeError(res, err, "Failed to approve device");
