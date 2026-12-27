@@ -609,6 +609,53 @@ const DbSwitchScheduleSchema = new Schema({
 DbSwitchScheduleSchema.index({ status: 1, runAt: 1 });
 DbSwitchScheduleSchema.index({ ownerId: 1, createdAt: -1 });
 
+// Smart Hybrid Routing (Phase 1): registered SDK direct-accept endpoints and
+// short-lived Ed25519-authorized direct peer sessions.
+const DirectPeerEndpointSchema = new Schema({
+  endpointId: { type: String, required: true, unique: true, index: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  tokenId: { type: String, default: "", index: true },
+  hostname: { type: String, required: true, lowercase: true, trim: true },
+  acceptUrl: { type: String, required: true, trim: true },
+  port: { type: Number, default: 443 },
+  path: { type: String, default: "/redrelay-peer" },
+  dnsTxtRequired: { type: Boolean, default: false },
+  dnsTxtVerified: { type: Boolean, default: false },
+  dnsTxtToken: { type: String, default: "" },
+  dnsTxtVerifiedAt: { type: Date, default: null },
+  status: { type: String, enum: ["pending", "verified", "disabled", "revoked"], default: "pending", index: true },
+  lastRegisteredAt: { type: Date, default: Date.now },
+  lastError: { type: String, default: "" },
+  expiresAt: { type: Date, default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
+DirectPeerEndpointSchema.index({ ownerId: 1, hostname: 1 });
+
+const DirectPeerSessionSchema = new Schema({
+  peerSessionId: { type: String, required: true, unique: true, index: true },
+  jti: { type: String, required: true, unique: true, index: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  tokenId: { type: String, default: "", index: true },
+  logicalNodeId: { type: String, required: true, index: true },
+  activeNodeId: { type: String, required: true, index: true },
+  endpointId: { type: String, required: true, index: true },
+  acceptUrl: { type: String, required: true },
+  allowedDbs: { type: [Number], default: [0] },
+  role: { type: String, enum: ["readwrite", "readonly"], default: "readwrite" },
+  keyPrefix: { type: String, default: "" },
+  rateLimitPerMin: { type: Number, default: 3000 },
+  fencingEpoch: { type: Number, default: 1 },
+  status: { type: String, enum: ["issued", "connecting", "active", "revoked", "expired", "closed"], default: "issued", index: true },
+  issuedAt: { type: Date, default: Date.now },
+  connectedAt: { type: Date, default: null },
+  closedAt: { type: Date, default: null },
+  revokedAt: { type: Date, default: null },
+  revokeReason: { type: String, default: "" },
+  expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } }
+}, { timestamps: true });
+DirectPeerSessionSchema.index({ activeNodeId: 1, status: 1 });
+DirectPeerSessionSchema.index({ logicalNodeId: 1, status: 1 });
+DirectPeerSessionSchema.index({ tokenId: 1, status: 1 });
+
 module.exports = {
   SponsorTip: mongoose.model("SponsorTip", SponsorTipSchema),
   User: mongoose.model("User", UserSchema),
@@ -638,6 +685,8 @@ module.exports = {
   AdminVaultSession: mongoose.model("AdminVaultSession", AdminVaultSessionSchema),
   DbRegistry: mongoose.model("DbRegistry", DbRegistrySchema),
   DbSwitchSchedule: mongoose.model("DbSwitchSchedule", DbSwitchScheduleSchema),
+  DirectPeerEndpoint: mongoose.model("DirectPeerEndpoint", DirectPeerEndpointSchema),
+  DirectPeerSession: mongoose.model("DirectPeerSession", DirectPeerSessionSchema),
   MobileAppDevice: mongoose.model("MobileAppDevice", new Schema({
     ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     username: { type: String, default: "", index: true },

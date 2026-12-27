@@ -70,6 +70,22 @@ class RedRelayClient {
     this.autoPipeline = o.autoPipeline !== undefined ? Boolean(o.autoPipeline) : true; // v9.4: ON by default; opt out with autoPipeline:false (or autoPipeline=false in URI)
     this.pingIntervalMs = Number(o.pingIntervalMs || 10000);
 
+    // Optional Smart Hybrid Routing (Phase 1 Direct Mode).
+    this.directAcceptUrl = o.directAcceptUrl ? String(o.directAcceptUrl).trim() : null;
+    this.directPeerServer = o.directPeerServer || null;
+    const rawDirectTimeout = Number(o.directHandshakeTimeoutMs);
+    this.directHandshakeTimeoutMs = (Number.isFinite(rawDirectTimeout) && rawDirectTimeout > 0)
+      ? Math.max(50, Math.min(10000, Math.round(rawDirectTimeout)))
+      : 3000;
+    this.transportMode = "hub";
+    this._directPeerSessionId = null;
+    this._directWs = null;
+    this._directWsListeners = null;
+    this._directRegisterWaiters = new Map();
+    this._directFallbackReason = null;
+    this._directHandshakePromise = null;
+    this._directStats = { attempts: 0, connected: 0, fallbacks: 0, directOps: 0, hubOps: 0, lastFallbackReason: null };
+
     this.ws = null;
     this.connected = false;
     this.closed = false;
@@ -151,13 +167,29 @@ class RedRelayClient {
         this.pingTimer.unref();
 
         this._resubscribeAll();
-        if (!settled) { settled = true; resolve(this); }
+        if (this.directAcceptUrl) {
+          this._attemptDirectConnect()
+            .catch(() => {})
+            .finally(() => {
+              if (!settled) { settled = true; resolve(this); }
+            });
+        } else {
+          if (!settled) { settled = true; resolve(this); }
+        }
       });
 
       ws.on("message", (raw) => {
         this.missedPongs = 0;
         let msg; try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
         if (msg.type === "pong") return;
+        if (msg.type === "direct_peer_registered" && msg.id && this._directRegisterWaiters.has(msg.id)) {
+          const waiter = this._directRegisterWaiters.get(msg.id);
+          this._directRegisterWaiters.delete(msg.id);
+          clearTimeout(waiter.timer);
+          waiter.resolve(msg);
+          return;
+        }
+        if (msg.type === "direct_peer_unregistered") return;
         if (msg.type === "pubsub_message") {
           this._emit("message", String(msg.channel || ""), String(msg.message ?? ""));
           this._emit("pubsub", { channel: String(msg.channel || ""), message: String(msg.message ?? ""), ts: msg.ts || new Date().toISOString() });
@@ -184,46 +216,7 @@ class RedRelayClient {
         }
         if (msg.type === "reconnect" && msg.afterMs) { this.reconnectDelayMs = Math.max(300, Math.min(15000, Number(msg.afterMs))); return; }
 
-        const req = this.pending.get(msg.id); if (!req) return;
-        clearTimeout(req.timer);
-        if (req.signal && req.onAbort) try { req.signal.removeEventListener("abort", req.onAbort); } catch {}
-        this.pending.delete(msg.id);
-
-        const e2eMs = Number((performance.now() - req.t0).toFixed(2)), st = msg.timings || {};
-        const fullTimings = {
-          sdk_serialize_ms: req.serializeMs, e2e_rtt_ms: e2eMs,
-          hub_processing_ms: typeof st.hub_processing_ms === "number" ? st.hub_processing_ms : null,
-          hub_agent_rtt_ms: typeof st.hub_agent_rtt_ms === "number" ? st.hub_agent_rtt_ms : null,
-          agent_queue_wait_ms: typeof st.agent_queue_wait_ms === "number" ? st.agent_queue_wait_ms : null,
-          agent_processing_ms: typeof st.agent_processing_ms === "number" ? st.agent_processing_ms : null,
-          redis_ms: typeof st.redis_ms === "number" ? st.redis_ms : null
-        };
-
-        if (msg.ok) {
-          this._recordSample({ ok: true, opType: req.opType, timings: fullTimings, fromCache: Boolean(msg.cached) });
-          req.resolve({
-            correlationId: msg.correlationId || req.correlationId,
-            result: msg.result, results: msg.results, cached: Boolean(msg.cached),
-            idempotentReplay: Boolean(msg.idempotentReplay),
-            succeeded: msg.succeeded, failed: msg.failed, partialFailure: msg.partialFailure,
-            timings: fullTimings
-          });
-        } else {
-          const errStr = String(msg.error || "RedRelay error");
-          const errCode = typeof msg.errCode === "string" && msg.errCode ? msg.errCode : null;
-          const isStaleEpoch = errCode === "STALE_EPOCH" || /STALE_EPOCH/i.test(errStr);
-          const isFenced = errCode === "NODE_FENCED" || /NODE_FENCED/i.test(errStr);
-          const failureKind = msg.code === 504 ? "timeout" : msg.code === 429 ? "backpressure" : "error";
-          this._recordSample({ ok: false, failureKind, opType: req.opType, timings: failureKind === "timeout" ? fullTimings : null });
-          req.reject(Object.assign(new Error(errStr), {
-            statusCode: msg.code || 500,
-            code: errCode || "REDRELAY_REQUEST_FAILED",
-            correlationId: msg.correlationId || req.correlationId,
-            staleEpoch: isStaleEpoch,
-            fenced: isFenced,
-            ambiguousOutcome: msg.code === 504
-          }));
-        }
+        this._resolvePendingResponse(msg, "hub");
       });
 
       ws.on("unexpected-response", (req, res) => {
@@ -310,8 +303,219 @@ class RedRelayClient {
     for (const fn of set) { try { fn(...args); } catch {} }
   }
 
+  _resolvePendingResponse(msg, source) {
+    const req = this.pending.get(msg.id); if (!req) return;
+    clearTimeout(req.timer);
+    if (req.signal && req.onAbort) try { req.signal.removeEventListener("abort", req.onAbort); } catch {}
+    this.pending.delete(msg.id);
+
+    const e2eMs = Number((performance.now() - req.t0).toFixed(2)), st = msg.timings || {};
+    const fullTimings = {
+      sdk_serialize_ms: req.serializeMs, e2e_rtt_ms: e2eMs,
+      hub_processing_ms: typeof st.hub_processing_ms === "number" ? st.hub_processing_ms : null,
+      hub_agent_rtt_ms: typeof st.hub_agent_rtt_ms === "number" ? st.hub_agent_rtt_ms : null,
+      agent_queue_wait_ms: typeof st.agent_queue_wait_ms === "number" ? st.agent_queue_wait_ms : null,
+      agent_processing_ms: typeof st.agent_processing_ms === "number" ? st.agent_processing_ms : null,
+      redis_ms: typeof st.redis_ms === "number" ? st.redis_ms : null
+    };
+
+    if (msg.ok) {
+      this._recordSample({ ok: true, opType: req.opType, timings: fullTimings, fromCache: Boolean(msg.cached) });
+      req.resolve({
+        correlationId: msg.correlationId || req.correlationId,
+        result: msg.result, results: msg.results, cached: Boolean(msg.cached),
+        idempotentReplay: Boolean(msg.idempotentReplay),
+        succeeded: msg.succeeded, failed: msg.failed, partialFailure: msg.partialFailure,
+        transport: msg.transport || source || req.transport || "hub",
+        db: msg.db !== undefined ? msg.db : req.db,
+        timings: fullTimings
+      });
+    } else {
+      const errStr = String(msg.error || "RedRelay error");
+      const errCode = typeof msg.errCode === "string" && msg.errCode ? msg.errCode : null;
+      const isStaleEpoch = errCode === "STALE_EPOCH" || /STALE_EPOCH/i.test(errStr);
+      const isFenced = errCode === "NODE_FENCED" || /NODE_FENCED/i.test(errStr);
+      const failureKind = msg.code === 504 ? "timeout" : msg.code === 429 ? "backpressure" : "error";
+      this._recordSample({ ok: false, failureKind, opType: req.opType, timings: failureKind === "timeout" ? fullTimings : null });
+      req.reject(Object.assign(new Error(errStr), {
+        statusCode: msg.code || 500,
+        code: errCode || "REDRELAY_REQUEST_FAILED",
+        correlationId: msg.correlationId || req.correlationId,
+        staleEpoch: isStaleEpoch,
+        fenced: isFenced,
+        ambiguousOutcome: msg.code === 504
+      }));
+    }
+  }
+
+  getTransportMode() {
+    return (this.transportMode === "direct" && this._directWs && this._directWs.readyState === WebSocket.OPEN)
+      ? "direct"
+      : "hub";
+  }
+
+  getDirectStats() {
+    return {
+      transportMode: this.getTransportMode(),
+      directAcceptUrl: this.directAcceptUrl,
+      peerSessionId: this._directPeerSessionId,
+      ...this._directStats
+    };
+  }
+
+  waitForDirectReady() {
+    return this._directHandshakePromise || Promise.resolve(this.getTransportMode() === "direct");
+  }
+
+  _sendDirectRegister(timeoutMs) {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return reject(new Error("Hub WS not open for direct_peer_register"));
+      }
+      const id = "dreg_" + crypto.randomUUID();
+      const timer = setTimeout(() => {
+        this._directRegisterWaiters.delete(id);
+        reject(Object.assign(new Error("direct_peer_register timed out after " + timeoutMs + "ms"), { code: "DIRECT_HANDSHAKE_TIMEOUT" }));
+      }, Math.max(50, timeoutMs));
+      if (typeof timer.unref === "function") timer.unref();
+      this._directRegisterWaiters.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, type: "direct_peer_register", directAcceptUrl: this.directAcceptUrl }));
+      } catch (err) {
+        clearTimeout(timer);
+        this._directRegisterWaiters.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  _detachDirectPeer(notifyHub, reason) {
+    const prevWs = this._directWs;
+    const prevSid = this._directPeerSessionId;
+    const prevListeners = this._directWsListeners;
+    this._directWs = null;
+    this._directWsListeners = null;
+    this._directPeerSessionId = null;
+    this.transportMode = "hub";
+
+    if (prevWs && prevListeners) {
+      try { prevWs.removeListener("message", prevListeners.onMessage); } catch {}
+      try { prevWs.removeListener("close", prevListeners.onClose); } catch {}
+      try { prevWs.removeListener("error", prevListeners.onError); } catch {}
+    }
+    if (prevWs && prevWs.readyState === WebSocket.OPEN) {
+      try { prevWs.close(1000, reason || "Switching to Hub Relay"); } catch {}
+    }
+    if (notifyHub && prevSid && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ id: "dunreg_" + crypto.randomUUID(), type: "direct_peer_unregister", peerSessionId: prevSid, reason: reason || "Direct fallback" }));
+      } catch {}
+    }
+    // Reject only pending requests that were dispatched over the dead direct pipe.
+    for (const [reqId, req] of Array.from(this.pending.entries())) {
+      if (req.transport === "direct") {
+        clearTimeout(req.timer);
+        if (req.signal && req.onAbort) try { req.signal.removeEventListener("abort", req.onAbort); } catch {}
+        this.pending.delete(reqId);
+        this._recordSample({ ok: false, failureKind: "disconnected", opType: req.opType, timings: null });
+        req.reject(Object.assign(new Error("Direct peer dropped (" + (reason || "closed") + ")"), { transient: true, transport: "direct" }));
+      }
+    }
+  }
+
+  _fallbackToHub(reason, notifyHub) {
+    const reasonStr = String(reason || "direct_unavailable");
+    this._directFallbackReason = reasonStr;
+    this._directStats.fallbacks++;
+    this._directStats.lastFallbackReason = reasonStr;
+    this._detachDirectPeer(notifyHub !== false, reasonStr);
+    this._emit("direct_fallback", { reason: reasonStr });
+    return false;
+  }
+
+  _attemptDirectConnect() {
+    if (!this.directAcceptUrl) return Promise.resolve(false);
+    if (!this.directPeerServer || typeof this.directPeerServer.waitForReady !== "function") {
+      this._directStats.attempts++;
+      return Promise.resolve(this._fallbackToHub("directPeerServer_not_configured", false));
+    }
+
+    this._directStats.attempts++;
+    const deadlineMs = Date.now() + this.directHandshakeTimeoutMs;
+    const p = (async () => {
+      try {
+        const reg = await this._sendDirectRegister(Math.max(50, deadlineMs - Date.now()));
+        if (!reg || !reg.ok || !reg.enabled) {
+          return this._fallbackToHub((reg && reg.error) || "direct_mode_disabled", false);
+        }
+        // Install Hub's Ed25519 verification key if returned and server doesn't already pin it.
+        if (typeof this.directPeerServer.setPublicKey === "function" && (reg.publicKeyPem || reg.publicKeyJwk)) {
+          if (!this.directPeerServer._pinnedConfig) {
+            this.directPeerServer.setPublicKey(reg.kid, reg.publicKeyPem || reg.publicKeyJwk);
+            if (reg.issuer && !this.directPeerServer.issuer) this.directPeerServer.issuer = reg.issuer;
+            if (reg.audience && !this.directPeerServer.audience) this.directPeerServer.audience = reg.audience;
+          }
+        }
+        const sid = String(reg.peerSessionId || "");
+        this._directPeerSessionId = sid;
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          return this._fallbackToHub("direct_handshake_timeout", true);
+        }
+        // Wait for BOTH authenticated WSS upgrade AND protocol-level direct_peer_ready ACK!
+        const peer = await this.directPeerServer.waitForReady(sid, remainingMs);
+        if (this.closed || !peer || !peer.ws || peer.ws.readyState !== WebSocket.OPEN) {
+          return this._fallbackToHub("direct_peer_closed_early", true);
+        }
+        if (this._directPeerSessionId !== sid) {
+          return false;
+        }
+        const onMessage = (raw) => {
+          let msg;
+          try { msg = JSON.parse(raw.toString("utf8")); } catch { return; }
+          if (msg.type === "pong") return;
+          this._resolvePendingResponse(msg, "direct");
+        };
+        const onClose = () => {
+          if (this._directWs === peer.ws) {
+            this._fallbackToHub("direct_socket_closed", true);
+          }
+        };
+        const onError = () => {
+          if (this._directWs === peer.ws) {
+            this._fallbackToHub("direct_socket_error", true);
+          }
+        };
+        peer.ws.on("message", onMessage);
+        peer.ws.on("close", onClose);
+        peer.ws.on("error", onError);
+        this._directWs = peer.ws;
+        this._directWsListeners = { onMessage, onClose, onError };
+        this.transportMode = "direct";
+        this._directStats.connected++;
+        this._emit("direct_ready", {
+          peerSessionId: sid,
+          allowedDbs: peer.readyMsg && peer.readyMsg.allowedDbs ? peer.readyMsg.allowedDbs : reg.allowedDbs,
+          role: peer.readyMsg && peer.readyMsg.role ? peer.readyMsg.role : reg.role,
+          fencingEpoch: peer.readyMsg && peer.readyMsg.fencingEpoch ? peer.readyMsg.fencingEpoch : reg.fencingEpoch
+        });
+        return true;
+      } catch (err) {
+        return this._fallbackToHub((err && err.message) || "direct_handshake_failed", true);
+      }
+    })();
+    this._directHandshakePromise = p;
+    return p;
+  }
+
   close() {
     this.closed = true; clearTimeout(this.reconnectTimer); clearInterval(this.pingTimer);
+    for (const [, waiter] of this._directRegisterWaiters.entries()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error("Client closed"));
+    }
+    this._directRegisterWaiters.clear();
+    this._detachDirectPeer(true, "Client shutdown");
     this._rejectAllPending("Client closed", "disconnected");
     if (this.ws) { try { this.ws.close(1000, "Client shutdown"); } catch {} this.ws = null; }
   }
@@ -362,15 +566,24 @@ class RedRelayClient {
   }
 
   _normalizeExecOpts(t, d) {
-    if (typeof t === "number") return { timeoutMs: t, signal: null, correlationId: null, consistency: this.consistency, idempotencyKey: null, retryIdempotentWrites: false };
+    if (typeof t === "number") return { timeoutMs: t, signal: null, correlationId: null, consistency: this.consistency, idempotencyKey: null, retryIdempotentWrites: false, db: undefined };
     const o = t || {};
+    let dbVal = undefined;
+    if (o.db !== undefined && o.db !== null) {
+      const n = (typeof o.db === "boolean" || (typeof o.db === "string" && o.db.trim() === "")) ? NaN : Number(o.db);
+      if (!Number.isInteger(n) || n < 0 || n > 31) {
+        throw new RangeError("RedRelayClient: db option must be an integer between 0 and 31");
+      }
+      dbVal = n;
+    }
     return {
       timeoutMs: Number(o.timeoutMs || d || this.defaultTimeoutMs),
       signal: o.signal || null,
       correlationId: o.correlationId || null,
       consistency: o.consistency || this.consistency,
       idempotencyKey: o.idempotencyKey || null,
-      retryIdempotentWrites: Boolean(o.retryIdempotentWrites)
+      retryIdempotentWrites: Boolean(o.retryIdempotentWrites),
+      db: dbVal
     };
   }
 
@@ -382,25 +595,41 @@ class RedRelayClient {
     return p.atomic ? "MULTI" : "PIPELINE";
   }
 
+  _isPubSubPayload(payload) {
+    if (!payload || !Array.isArray(payload.cmd) || !payload.cmd.length) return false;
+    const cu = String(payload.cmd[0]).toUpperCase();
+    return cu === "SUBSCRIBE" || cu === "UNSUBSCRIBE" || cu === "PSUBSCRIBE" || cu === "PUNSUBSCRIBE" || cu === "PUBLISH" || cu === "PUBSUB";
+  }
+
   _sendFrame(payload, opts) {
     const opType = this._inferOpType(payload);
+    const hasExplicitDb = opts.db !== undefined && opts.db !== null;
+    const targetDb = hasExplicitDb ? opts.db : this.db;
+    const useDirect = !this._isPubSubPayload(payload) && this.getTransportMode() === "direct";
+    const activeSocket = useDirect ? this._directWs : this.ws;
+    const transport = useDirect ? "direct" : "hub";
+
     return new Promise((resolve, reject) => {
       if (opts.signal && opts.signal.aborted) { this._recordSample({ ok: false, failureKind: "cancelled", opType, timings: null }); return reject(Object.assign(new Error("Request aborted by caller signal"), { statusCode: 499 })); }
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) { this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient is disconnected"), { transient: true })); }
+      if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) { this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient is disconnected"), { transient: true })); }
       if (this.pending.size >= this.maxPending) { this._recordSample({ ok: false, failureKind: "backpressure", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient maxPending limit reached (" + this.maxPending + ")"), { statusCode: 429 })); }
-      if (this.ws.bufferedAmount > this.maxBufferedBytes) { this._recordSample({ ok: false, failureKind: "backpressure", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient backpressure limit reached"), { statusCode: 429 })); }
+      if (activeSocket.bufferedAmount > this.maxBufferedBytes) { this._recordSample({ ok: false, failureKind: "backpressure", opType, timings: null }); return reject(Object.assign(new Error("RedRelayClient backpressure limit reached"), { statusCode: 429 })); }
+
+      if (useDirect) this._directStats.directOps++;
+      else this._directStats.hubOps++;
 
       const id = crypto.randomUUID(), correlationId = opts.correlationId || ("cid_" + id.slice(0, 12));
       const t0 = performance.now();
       const wireObj = { ...payload, id, correlationId, timeoutMs: opts.timeoutMs, consistency: opts.consistency };
+      if (useDirect || hasExplicitDb) wireObj.db = targetDb;
       if (opts.idempotencyKey) wireObj.idempotencyKey = opts.idempotencyKey;
       const wirePayload = JSON.stringify(wireObj);
       const serializeMs = Number((performance.now() - t0).toFixed(3));
 
       const sendCancel = () => {
         try {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ type: "cancel_req", id, correlationId }));
+          if (activeSocket && activeSocket.readyState === WebSocket.OPEN) {
+            activeSocket.send(JSON.stringify({ type: "cancel_req", id, correlationId }));
           }
         } catch {}
       };
@@ -415,7 +644,7 @@ class RedRelayClient {
         reject(Object.assign(new Error("RedRelay request timed out after " + opts.timeoutMs + "ms"), { statusCode: 504, correlationId, ambiguousOutcome: true }));
       }, opts.timeoutMs);
 
-      const entry = { resolve, reject, timer, t0, serializeMs, opType, correlationId, signal: opts.signal, onAbort: null };
+      const entry = { resolve, reject, timer, t0, serializeMs, opType, correlationId, transport, db: targetDb, signal: opts.signal, onAbort: null };
       if (opts.signal) {
         entry.onAbort = () => {
           if (!this.pending.has(id)) return;
@@ -432,12 +661,15 @@ class RedRelayClient {
           clearTimeout(timer);
           if (entry.signal && entry.onAbort) try { entry.signal.removeEventListener("abort", entry.onAbort); } catch {}
           this.pending.delete(id);
+          if (useDirect && this._directWs === activeSocket) {
+            this._fallbackToHub("direct_send_error", true);
+          }
           this._recordSample({ ok: false, failureKind: "disconnected", opType, timings: null });
           reject(Object.assign(err, { transient: true }));
         }
       };
       try {
-        this.ws.send(wirePayload, (err) => { if (err) handleSendFail(err); });
+        activeSocket.send(wirePayload, (err) => { if (err) handleSendFail(err); });
       } catch (syncErr) {
         handleSendFail(syncErr);
       }
@@ -471,7 +703,8 @@ class RedRelayClient {
     }
     const groups = new Map();
     for (const item of batch) {
-      const gk = String(item.opts.timeoutMs) + ":" + String(item.opts.consistency || "strong");
+      const dbKey = (item.opts.db !== undefined && item.opts.db !== null) ? String(item.opts.db) : "default";
+      const gk = dbKey + ":" + String(item.opts.timeoutMs) + ":" + String(item.opts.consistency || "strong");
       if (!groups.has(gk)) groups.set(gk, []);
       groups.get(gk).push(item);
     }
@@ -483,7 +716,7 @@ class RedRelayClient {
         return;
       }
       const cmds = subBatch.map((b) => b.cmdArray);
-      const batchOpts = { timeoutMs: subBatch[0].opts.timeoutMs, consistency: subBatch[0].opts.consistency || "strong" };
+      const batchOpts = { timeoutMs: subBatch[0].opts.timeoutMs, consistency: subBatch[0].opts.consistency || "strong", db: subBatch[0].opts.db };
       const allSafeReads = subBatch.every((b) => Array.isArray(b.cmdArray) && SAFE_RETRY_READ_CMDS.has(String(b.cmdArray[0] || "").toUpperCase()));
       const runBatch = () => this._sendFrame({ pipeline: cmds, atomic: false }, batchOpts);
       try {

@@ -475,6 +475,57 @@ try {
 
 ---
 
+## ⚡ Smart Hybrid Routing — Direct Mode (Phase 1)
+
+Hosted Node.js backends can optionally accept an **outbound TLS WebSocket (`wss://`)** directly from your Edge Node (PC / Termux) to bypass the Hub on the data plane while keeping the Hub as the control plane for auth, revocation, hot-cache coordination, and telemetry.
+
+If you do **not** pass `directAcceptUrl`, the SDK behaves 100% identically to previous versions and routes everything over the Hub Relay.
+
+### Setup
+
+```js
+const http = require("http");
+const { RedRelayClient, RedRelayPeerServer } = require("redrelay-sdk");
+
+const server = http.createServer(app); // Your existing Express/Fastify/Node server
+
+// Attaches /redrelay-peer WSS upgrade handler without touching your other routes.
+// Ed25519 public key can be pinned here (or loaded from Hub JWKS / registration response).
+const peerServer = new RedRelayPeerServer({ server });
+
+const client = new RedRelayClient({
+  uri: process.env.REDRELAY_URI,
+  directAcceptUrl: "wss://your-app.onrender.com/redrelay-peer",
+  directPeerServer: peerServer,
+  directHandshakeTimeoutMs: 3000 // default: 3s
+});
+
+client.on("direct_ready", (info) => {
+  console.log("Direct Mode active:", info.peerSessionId, "DBs:", info.allowedDbs);
+});
+
+client.on("direct_fallback", (ev) => {
+  console.warn("Falling back to Hub Relay:", ev.reason);
+});
+
+await client.connect();
+console.log("Transport:", client.getTransportMode()); // "direct" or "hub"
+
+// Multiplex multiple authorized DBs over one Direct WSS pipe (or Hub WS fallback):
+await client.set("session:1", "ok", { db: 0 });
+await client.set("cache:1", "warm", { db: 1 });
+```
+
+### Security & Fallback Guarantees
+
+- **Strict Ed25519 (EdDSA) JWT grants:** Short-lived (30s) one-time tokens sent strictly in the `Authorization: Bearer <jwt>` header (never in URL query params). Replayed `jti` values, invalid signatures, wrong `iss`/`aud`, expired tokens, and non-`EdDSA` algorithms are rejected with `401`.
+- **Authenticated Ready ACK:** Data traffic switches to Direct Mode only after the WSS upgrade succeeds **and** the Edge Node sends a protocol-level `direct_peer_ready` ACK.
+- **Automatic 3-Second Fallback:** If Direct Mode is disabled on the Hub, DNS/TLS fails, the handshake exceeds `directHandshakeTimeoutMs` (default 3000 ms), or the direct socket drops, the client seamlessly falls back to the Hub Relay without crashing.
+- **Strict SSRF Protection on Edge Nodes:** Outbound peer dials allow only `wss://`, port `443`, fixed path `/redrelay-peer`, and public DNS hostnames — rejecting loopback, RFC1918, link-local, CGNAT, multicast, and reserved IPv4/IPv6 addresses with socket IP pinning and preserved TLS SNI.
+- **Hub Hot-Cache Consistency:** While at least 1 Direct peer is active for a logical DB, the Hub automatically disables and invalidates hot-cache entries for that DB so `consistency: "fast"` reads never serve stale data.
+
+---
+
 ## 🟦 TypeScript Usage
 
 Type declarations ship in `types/` (`types/index.d.ts`, `types/edge.d.ts`) covering all three client classes, `RedRelayClientOptions`, `ExecOptions`, `ParsedRedRelayUri`, `RedRelayHubNotice`, and the URI helper functions:

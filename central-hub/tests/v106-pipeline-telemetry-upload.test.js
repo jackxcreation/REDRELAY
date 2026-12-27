@@ -112,7 +112,7 @@ test("disconnect/revoke/notice frames track bytesOut via the shared helper", () 
   for (const fn of ["disconnectClientConnection", "disconnectMatchingClientConnections", "revokeTokenSessions", "broadcastNoticeToNodeClients"]) {
     const start = relaySrc.indexOf("function " + fn + "(");
     assert.ok(start > -1, fn + " found");
-    const slice = relaySrc.slice(start, start + 1400);
+    const slice = relaySrc.slice(start, start + 2200);
     assert.match(slice, /sendWsJsonWithTelemetry\(/, fn + " uses telemetry helper");
     assert.doesNotMatch(slice, /ws\.send\(JSON\.stringify/, fn + " has no raw JSON ws.send");
   }

@@ -10,6 +10,7 @@ const { HubHotCache } = require("./utils/hot-cache");
 const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, mergeAlertConfig } = require("./alerts");
 const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
 const { primaryHubLease } = require("./hub-lease");
+const { createDirectPeerService } = require("./direct-peer");
 
 const MAX_PENDING_PER_NODE = 256;
 const FAST_LANE_RESERVE = 32;
@@ -85,6 +86,11 @@ const nodeReconnectHistory = new Map();
 
 const wsIdempotencyMgr = new IdempotencyManager(30000);
 const hotCache = new HubHotCache({ maxKeysPerNode: 2000, maxTotalBytes: 16 * 1024 * 1024, defaultTtlMs: 30000 });
+const directPeerService = createDirectPeerService({
+  onHotCacheInvalidateDb: (nodeId, db) => {
+    hotCache.invalidateDb(nodeId, db);
+  }
+});
 const FAST_CACHEABLE_READS = new Set(["GET", "HGET", "HGETALL", "LRANGE", "LLEN", "SMEMBERS", "SISMEMBER", "SCARD", "EXISTS"]);
 
 function calcPercentiles(vals) {
@@ -172,13 +178,15 @@ function getLatencyStats(nodeId) {
   const ewmaRttMs = activeRec && activeRec.ewmaRttMs !== null ? Number(activeRec.ewmaRttMs.toFixed(2)) : null;
   const healthy = Boolean(activeRec && activeRec.healthy && activeRec.ws && activeRec.ws.readyState === 1);
 
+  const directPeers = directPeerService.getDirectPeerStats(nodeId);
   if (!b || b.totalRequests === 0) {
     return {
       measured: false, healthy, ewmaRttMs, sampleCount: 0, totalRequests: 0, successCount: 0, errorCount: 0,
       timeoutCount: 0, disconnectedCount: 0, backpressureCount: 0, fastCacheHits: 0,
       errorRatePct: 0, windowErrorRatePct: 0, timeoutRatePct: 0, queueDepth,
       hub_agent_rtt_ms: null, hub_processing_ms: null, redis_ms: null, agent_processing_ms: null,
-      byOp: { GET: null, SET: null }, waterfalls: [], history: []
+      byOp: { GET: null, SET: null }, waterfalls: [], history: [],
+      directPeers
     };
   }
   const okSamples = b.samples.filter((x) => x.ok);
@@ -201,7 +209,8 @@ function getLatencyStats(nodeId) {
       SET: calcPercentiles(b.samples.filter((x) => x.opType === "SET").map((x) => x.hub_agent_rtt_ms))
     },
     waterfalls: b.waterfalls.slice(0, 12),
-    history: b.history.slice()
+    history: b.history.slice(),
+    directPeers
   };
 }
 
@@ -749,6 +758,17 @@ function listClientConnections(nodeId, ownerId) {
 // frame, so it is tracked via meta.pingCount/lastWsPingMs, not bytesOut.
 function sendWsJsonWithTelemetry(ws, meta, payload) {
   if (!ws || ws.readyState !== 1) return false;
+  // Client outbound backpressure guard: prevent slow clients from OOMing the Hub.
+  const buffered = Number(ws.bufferedAmount || 0);
+  if (buffered > MAX_WS_BUFFERED_BYTES) {
+    if (meta && typeof meta === "object") {
+      meta.backpressureDrops = (meta.backpressureDrops || 0) + 1;
+    }
+    if (buffered > MAX_WS_BUFFERED_BYTES * 4 && typeof ws.close === "function") {
+      try { ws.close(1013, "Client outbound backpressure exceeded"); } catch {}
+    }
+    return false;
+  }
   const respStr = typeof payload === "string" ? payload : JSON.stringify(payload);
   if (meta && typeof meta === "object") {
     meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
@@ -885,6 +905,12 @@ function revokeTokenSessions(tokenHash, reason, closeCode) {
   const hashes = new Set([tokenHash]);
   const alias = tokenHashAliases.get(tokenHash);
   if (alias) hashes.add(alias);
+  // Revoke any active Direct Mode peer sessions belonging to this token.
+  const revokedDirect = directPeerService.revokeSessionsForToken(hashes, reason || "Token revoked");
+  for (const r of revokedDirect) {
+    const rec = activeNodes.get(r.session.activeNodeId);
+    if (rec) sendAgentControlFrame(rec, r.revokeFrame);
+  }
   for (const [k, entry] of Array.from(authCache.entries())) {
     if (hashes.has(k) || (entry && entry.principal && hashes.has(entry.principal.cacheKey))) authCache.delete(k);
   }
@@ -943,6 +969,11 @@ function revokeNodeClientSessions(nodeId, reason) {
   if (!nodeId) return 0;
   invalidateAuthCache();
   hotCache.invalidateNode(nodeId);
+  const revokedDirect = directPeerService.revokeSessionsForNode(nodeId, reason || "Node unlinked");
+  const nodeRec = activeNodes.get(nodeId);
+  for (const r of revokedDirect) {
+    if (nodeRec) sendAgentControlFrame(nodeRec, r.revokeFrame);
+  }
   const set = clientSocketsByNodeId.get(nodeId);
   if (!set || !set.size) return 0;
   let closed = 0;
@@ -1232,6 +1263,7 @@ function getActiveNodeForOwner(nodeId, ownerId, directOnly) {
 function cleanupNodeRecord(record, reason) {
   if (!record) return;
   hotCache.invalidateNode(record.nodeId);
+  directPeerService.revokeSessionsForNode(record.nodeId, reason || "Edge node disconnected");
   for (const [, p] of record.pending.entries()) {
     clearTimeout(p.timer);
     releasePendingBytes(record, p);
@@ -1296,8 +1328,12 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
     if (routed && routed.nodeId) nodeId = routed.nodeId;
   }
   const cacheNodeId = resolveEffectiveNodeId(nodeId, ownerId);
+  const routedLogicalIds = listLogicalNodesRoutedTo(cacheNodeId, ownerId);
+  const isDirectDbActive = directPeerService.isDbDirectActive(nodeId, db)
+    || directPeerService.isDbDirectActive(cacheNodeId, db)
+    || routedLogicalIds.some((lid) => directPeerService.isDbDirectActive(lid, db));
   const invalidateScope = (keys) => {
-    const scopes = new Set([nodeId, cacheNodeId, ...listLogicalNodesRoutedTo(cacheNodeId, ownerId)]);
+    const scopes = new Set([nodeId, cacheNodeId, ...routedLogicalIds]);
     for (const sid of scopes) {
       if (keys === null) hotCache.invalidateDb(sid, db);
       else hotCache.invalidateKeys(sid, db, keys);
@@ -1340,7 +1376,7 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
       const baseKey = String(messageObj.cmd[1]);
       readKey = cu === "GET" ? baseKey : (baseKey + "\u001f" + cu + (messageObj.cmd.length > 2 ? ("\u001f" + messageObj.cmd.slice(2).map(String).join("\u001f")) : ""));
       readStartGen = hotCache.getGeneration(cacheNodeId, db, baseKey);
-      if (consistency === "fast") {
+      if (consistency === "fast" && !isDirectDbActive) {
         const t0 = performance.now();
         const cached = hotCache.get(cacheNodeId, db, readKey);
         if (cached.hit) {
@@ -1381,13 +1417,13 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
 
   if (messageObj.type === "redis_cmd" && Array.isArray(messageObj.cmd)) {
     const cu = String(messageObj.cmd[0]).toUpperCase();
-    if (FAST_CACHEABLE_READS.has(cu) && readKey !== null) {
+    if (!isDirectDbActive && FAST_CACHEABLE_READS.has(cu) && readKey !== null) {
       hotCache.set(cacheNodeId, db, readKey, out.result, undefined, readStartGen);
     } else if ((cu === "SET" || cu === "SETEX" || cu === "PSETEX") && messageObj.cmd.length >= 3 && out.result === "OK") {
       const ttlMs = parseSetTtlMs(messageObj.cmd);
       const valArg = cu === "SET" ? String(messageObj.cmd[2]) : String(messageObj.cmd[3]);
       invalidateScope([String(messageObj.cmd[1])]);
-      hotCache.set(cacheNodeId, db, String(messageObj.cmd[1]), valArg, ttlMs || undefined);
+      if (!isDirectDbActive) hotCache.set(cacheNodeId, db, String(messageObj.cmd[1]), valArg, ttlMs || undefined);
     } else if (MUTATING_CMDS.has(cu)) {
       if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
       else invalidateScope(extractCommandKeys(messageObj.cmd));
@@ -1509,6 +1545,14 @@ function renderPrometheusMetrics() {
       lines.push("redrelay_node_rtt_p50_ms" + lbl + " " + st.hub_agent_rtt_ms.p50);
       lines.push("redrelay_node_rtt_p95_ms" + lbl + " " + st.hub_agent_rtt_ms.p95);
       lines.push("redrelay_node_rtt_p99_ms" + lbl + " " + st.hub_agent_rtt_ms.p99);
+    }
+    if (st.directPeers && st.directPeers.latestStats) {
+      const ds = st.directPeers.latestStats;
+      lines.push("redrelay_node_direct_active_peers" + lbl + " " + ds.activePeers);
+      lines.push("redrelay_node_direct_ops_total" + lbl + " " + ds.directOps);
+      lines.push("redrelay_node_direct_errors_total" + lbl + " " + ds.directErrors);
+      lines.push("redrelay_node_direct_bytes_in_total" + lbl + " " + ds.bytesIn);
+      lines.push("redrelay_node_direct_bytes_out_total" + lbl + " " + ds.bytesOut);
     }
   }
   return lines.join("\n") + "\n";
@@ -2075,6 +2119,33 @@ function attachWebSockets(httpServer) {
         for (const aid of listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId)) {
           broadcastToOwner(ws.ownerId, "audit", { nodeId: aid, line: msg.line }, aid);
         }
+        return;
+      }
+
+      if (msg.type === "direct_peer_status" && msg.peerSessionId) {
+        const existing = directPeerService._sessionsById.get(String(msg.peerSessionId));
+        if (existing && (existing.activeNodeId === ws.nodeId || existing.logicalNodeId === ws.nodeId)) {
+          directPeerService.updateSessionStatus(existing.peerSessionId, String(msg.status || "closed"), { reason: msg.reason });
+          broadcastToOwner(ws.ownerId, "direct_peer_status", { nodeId: ws.nodeId, peerSessionId: existing.peerSessionId, status: existing.status, reason: msg.reason || "" }, ws.nodeId);
+        }
+        return;
+      }
+
+      if (msg.type === "direct_peer_stats") {
+        const snap = directPeerService.recordDirectPeerStats(ws.nodeId, ws.ownerId, msg);
+        if (snap) {
+          record.lastDirectPeerStats = snap;
+          const aliases = listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId);
+          if (hasSseViewers(ws.ownerId, ws.nodeId)) {
+            broadcastToOwner(ws.ownerId, "direct_peer_stats", snap, ws.nodeId);
+          }
+          for (const aid of aliases) {
+            if (hasSseViewers(ws.ownerId, aid)) {
+              broadcastToOwner(ws.ownerId, "direct_peer_stats", { ...snap, nodeId: aid }, aid);
+            }
+          }
+        }
+        return;
       }
     });
 
@@ -2157,6 +2228,90 @@ function attachWebSockets(httpServer) {
         }
         return;
       }
+      if (type === "direct_peer_register") {
+        try {
+          if (!directPeerService.isEnabled()) {
+            return sendClientFrame(ws, meta, {
+              id, correlationId, ok: false, type: "direct_peer_registered", enabled: false,
+              code: 503, errCode: "DIRECT_MODE_DISABLED", error: directPeerService.getDisabledReason()
+            });
+          }
+          const activeRec = getActiveNodeForOwner(meta.nodeId, meta.ownerId);
+          if (!activeRec) {
+            return sendClientFrame(ws, meta, {
+              id, correlationId, ok: false, type: "direct_peer_registered", enabled: true,
+              code: 503, errCode: "NODE_OFFLINE", error: "Edge node is currently offline"
+            });
+          }
+          const endpoint = await directPeerService.registerEndpoint({
+            ownerId: meta.ownerId,
+            tokenId: meta.principal.tokenId || (meta.principal.isAdmin ? "master_admin" : ""),
+            directAcceptUrl: msg.directAcceptUrl
+          });
+          const epInfo = getAuthoritativeNodeEpoch(activeRec.nodeId);
+          const { session, grant, connectFrame } = await directPeerService.createPeerSession({
+            endpoint,
+            principal: meta.principal,
+            logicalNodeId: meta.nodeId,
+            activeNodeId: activeRec.nodeId,
+            fencingEpoch: epInfo.epoch,
+            defaultDb: meta.db
+          });
+          if (!meta.directPeerSessionIds) meta.directPeerSessionIds = new Set();
+          meta.directPeerSessionIds.add(session.peerSessionId);
+          const dispatched = sendAgentControlFrame(activeRec, connectFrame);
+          if (!dispatched) {
+            directPeerService.revokeSession(session.peerSessionId, "Failed to dispatch to edge node");
+            meta.directPeerSessionIds.delete(session.peerSessionId);
+            return sendClientFrame(ws, meta, {
+              id, correlationId, ok: false, type: "direct_peer_registered", enabled: true,
+              code: 503, errCode: "DIRECT_DISPATCH_FAILED", error: "Failed to notify edge node for direct mode"
+            });
+          }
+          const pub = directPeerService.getPublicKeyInfo();
+          return sendClientFrame(ws, meta, {
+            id, correlationId, ok: true, type: "direct_peer_registered", enabled: true,
+            endpointId: endpoint.endpointId,
+            peerSessionId: session.peerSessionId,
+            acceptUrl: endpoint.acceptUrl,
+            kid: pub.kid,
+            publicKeyPem: pub.publicKeyPem,
+            publicKeyJwk: pub.publicKeyJwk,
+            issuer: pub.issuer,
+            audience: pub.audience,
+            expiresAt: grant.expiresAt,
+            allowedDbs: session.allowedDbs,
+            role: session.role,
+            keyPrefix: session.keyPrefix,
+            rateLimitPerMin: session.rateLimitPerMin,
+            fencingEpoch: session.fencingEpoch,
+            dnsTxtRequired: endpoint.dnsTxtRequired,
+            dnsTxtVerified: endpoint.dnsTxtVerified
+          });
+        } catch (err) {
+          return sendClientFrame(ws, meta, {
+            id, correlationId, ok: false, type: "direct_peer_registered",
+            enabled: directPeerService.isEnabled(),
+            code: err.statusCode || 400,
+            errCode: err.code || "DIRECT_REGISTER_FAILED",
+            error: err.message || "Direct peer registration failed",
+            dnsTxtRecord: err.dnsTxtRecord || undefined,
+            dnsTxtToken: err.dnsTxtToken || undefined
+          });
+        }
+      }
+      if (type === "direct_peer_unregister") {
+        const sid = String(msg.peerSessionId || "");
+        if (sid && meta.directPeerSessionIds && meta.directPeerSessionIds.has(sid)) {
+          meta.directPeerSessionIds.delete(sid);
+          const rev = directPeerService.revokeSession(sid, msg.reason || "Client unregistered direct mode");
+          if (rev) {
+            const rec = activeNodes.get(rev.session.activeNodeId);
+            if (rec) sendAgentControlFrame(rec, rev.revokeFrame);
+          }
+        }
+        return sendClientFrame(ws, meta, { id, correlationId, ok: true, type: "direct_peer_unregistered", peerSessionId: sid });
+      }
 
       const frameCost = Array.isArray(pipeline) && pipeline.length ? Math.min(pipeline.length, MAX_GATEWAY_PIPELINE_COMMANDS) : 1;
       if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin, null, frameCost)) { meta.errorCount++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" }); }
@@ -2173,6 +2328,16 @@ function attachWebSockets(httpServer) {
       const t0 = performance.now();
 
       try {
+        // Optional per-frame DB selection (multiplexed fallback across DBs).
+        let frameDb = meta.db;
+        if (msg && msg.db !== undefined && msg.db !== null) {
+          const parsedDb = parseStrictDbIndex(msg.db);
+          if (parsedDb === null) throw Object.assign(new Error("Frame db must be an integer between 0 and 31"), { statusCode: 400 });
+          if (!meta.principal.isAdmin && !meta.principal.allowedDbs.includes(parsedDb)) {
+            throw Object.assign(new Error("Token is not allowed to access DB " + parsedDb), { statusCode: 403 });
+          }
+          frameDb = parsedDb;
+        }
         if (Array.isArray(pipeline) && pipeline.length) {
           if (pipeline.length > MAX_GATEWAY_PIPELINE_COMMANDS) throw Object.assign(new Error("Pipeline exceeds max " + MAX_GATEWAY_PIPELINE_COMMANDS + " commands"), { statusCode: 400 });
           for (const item of pipeline) {
@@ -2182,11 +2347,11 @@ function attachWebSockets(httpServer) {
             const rng = checkCommandRangeSafety(item); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
           }
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
-            type: "redis_pipeline", correlationId, db: meta.db, commands: pipeline, atomic: Boolean(atomic), role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
+            type: "redis_pipeline", correlationId, db: frameDb, commands: pipeline, atomic: Boolean(atomic), role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
           }, { consistency, timeoutMs: clampGatewayTimeoutMs(timeoutMs, 8000, 1000, 30000), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":wspipe:db" + frameDb + ":" + String(idempotencyKey).slice(0, 80), pipeline, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
@@ -2225,11 +2390,11 @@ function attachWebSockets(httpServer) {
           const rng = checkCommandRangeSafety(cmd); if (!rng.ok) throw Object.assign(new Error(rng.error), { statusCode: 400 });
 
           const runWork = () => executeCommandWithConsistency(meta.nodeId, meta.ownerId, {
-            type: "redis_cmd", correlationId, db: meta.db, cmd, role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
+            type: "redis_cmd", correlationId, db: frameDb, cmd, role: meta.role, sourceTag: "WS:" + meta.app + "@" + meta.ip
           }, { consistency, timeoutMs: clampGatewayTimeoutMs(timeoutMs, 4000, 500, 15000), onReqId: trackReq });
 
           const out = idempotencyKey
-            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:db" + meta.db + ":" + String(idempotencyKey).slice(0, 80), cmd, runWork)
+            ? await wsIdempotencyMgr.run(meta.nodeId + ":" + meta.tokenHash.slice(0, 16) + ":ws:db" + frameDb + ":" + String(idempotencyKey).slice(0, 80), cmd, runWork)
             : await runWork();
 
           meta.recentRtts.push(Number((performance.now() - t0).toFixed(2))); if (meta.recentRtts.length > 100) meta.recentRtts.shift();
@@ -2246,7 +2411,18 @@ function attachWebSockets(httpServer) {
 
     ws.on("close", () => {
       for (const reqId of Array.from(meta.pendingAgentReqIds)) cancelPendingRequestOnNode(meta.nodeId, meta.ownerId, reqId);
-      meta.pendingAgentReqIds.clear(); untrackClientSocket(ws);
+      meta.pendingAgentReqIds.clear();
+      if (meta.directPeerSessionIds && meta.directPeerSessionIds.size) {
+        for (const sid of Array.from(meta.directPeerSessionIds)) {
+          const rev = directPeerService.revokeSession(sid, "Client Hub WS closed");
+          if (rev) {
+            const rec = activeNodes.get(rev.session.activeNodeId);
+            if (rec) sendAgentControlFrame(rec, rev.revokeFrame);
+          }
+        }
+        meta.directPeerSessionIds.clear();
+      }
+      untrackClientSocket(ws);
     });
     ws.on("error", () => {});
   });
@@ -2272,6 +2448,7 @@ function attachWebSockets(httpServer) {
     tickCount++;
     const now = Date.now();
     wsIdempotencyMgr.cleanup();
+    directPeerService.cleanupExpired();
     for (const [k, v] of wsTicketStore.entries()) if (now > v.expiresAt) wsTicketStore.delete(k);
     for (const [k, v] of authCache.entries()) if (now > v.expiresAt) authCache.delete(k);
     for (const [k, v] of gatewayAuthFailByIp.entries()) if (now > v.resetAt) gatewayAuthFailByIp.delete(k);
@@ -2321,7 +2498,7 @@ function attachWebSockets(httpServer) {
 }
 
 module.exports = {
-  activeNodes, hotCache, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
+  activeNodes, hotCache, directPeerService, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
   listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety, isMutatingCommand, isReadonlyForbidden,
   areAllArgsPrimitives, isValidRedisCommandArray, extractCommandKeys, sendWsJsonWithTelemetry, sendAgentControlFrame, keyMatchesPrefixStrict, parseSetTtlMs,

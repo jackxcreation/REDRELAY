@@ -339,6 +339,226 @@ async function runWithGuard(fn, optionsOrIsWrite) {
   }
 }
 
+// ============================================================================
+// Per-Peer Direct Transport Validation (DB, keyPrefix incl. multi-key & SCAN,
+// command safety, and token-bucket rate limiting)
+// ============================================================================
+const PEER_ZERO_KEY_CMDS = new Set(["PING", "ECHO", "DBSIZE", "TIME"]);
+const PEER_ALL_ARGS_ARE_KEYS = new Set(["MGET", "DEL", "UNLINK", "EXISTS", "TOUCH", "WATCH", "SDIFF", "SINTER", "SUNION"]);
+const PEER_ALTERNATING_KV_CMDS = new Set(["MSET", "MSETNX"]);
+const PEER_TWO_KEY_CMDS = new Set(["RENAME", "RENAMENX", "COPY", "SMOVE", "LMOVE", "RPOPLPUSH"]);
+const PEER_SINGLE_KEY_CMDS = new Set([
+  "GET", "GETDEL", "GETEX", "SET", "SETEX", "PSETEX", "SETNX", "GETSET", "SETRANGE", "SETBIT", "APPEND", "STRLEN",
+  "INCR", "INCRBY", "INCRBYFLOAT", "DECR", "DECRBY", "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST", "TTL", "PTTL", "TYPE",
+  "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HEXISTS", "HLEN", "HSET", "HMSET", "HSETNX", "HDEL", "HINCRBY", "HINCRBYFLOAT", "HSCAN",
+  "LPUSH", "RPUSH", "LPOP", "RPOP", "LRANGE", "LLEN", "LINDEX", "LSET", "LTRIM", "LREM",
+  "SADD", "SREM", "SPOP", "SMEMBERS", "SISMEMBER", "SCARD", "SSCAN",
+  "ZADD", "ZREM", "ZRANGE", "ZREVRANGE", "ZSCORE", "ZRANK", "ZCARD", "ZRANGEBYSCORE", "ZINCRBY", "ZREMRANGEBYSCORE", "ZREMRANGEBYRANK", "ZSCAN",
+  "PFADD", "XADD", "XDEL"
+]);
+
+const MAX_PEER_RANGE_ELEMENTS = 1000;
+const MAX_PEER_MULTI_KEYS = 100;
+const MAX_PEER_SCAN_COUNT = 500;
+
+function isValidRedisCommandArray(cmdArr) {
+  return areAllArgsPrimitives(cmdArr)
+    && typeof cmdArr[0] === "string"
+    && cmdArr[0].trim().length > 0;
+}
+
+function keyMatchesPrefixStrict(keyRaw, prefixRaw) {
+  if (typeof keyRaw !== "string" && typeof keyRaw !== "number") return false;
+  const key = String(keyRaw);
+  const prefix = String(prefixRaw || "");
+  if (!prefix) return true;
+  if (/[:_\-/]$/.test(prefix)) return key.startsWith(prefix);
+  if (key === prefix) return true;
+  if (!key.startsWith(prefix)) return false;
+  return /[:_\-/]/.test(key.charAt(prefix.length));
+}
+
+function extractCommandKeys(cmdArr) {
+  if (!isValidRedisCommandArray(cmdArr) || cmdArr.length < 2) return [];
+  const cu = String(cmdArr[0]).trim().toUpperCase();
+  if (PEER_ALL_ARGS_ARE_KEYS.has(cu)) return cmdArr.slice(1).map(String);
+  if (PEER_ALTERNATING_KV_CMDS.has(cu)) {
+    const out = [];
+    for (let i = 1; i < cmdArr.length; i += 2) out.push(String(cmdArr[i]));
+    return out;
+  }
+  if (PEER_TWO_KEY_CMDS.has(cu)) {
+    return cmdArr.length >= 3 ? [String(cmdArr[1]), String(cmdArr[2])] : [String(cmdArr[1])];
+  }
+  if (cu === "BITOP") return cmdArr.slice(2).map(String);
+  if (PEER_SINGLE_KEY_CMDS.has(cu)) return [String(cmdArr[1])];
+  return [];
+}
+
+function checkScanPrefixScope(cmdArr, prefix) {
+  let matchPattern = null;
+  for (let i = 2; i < cmdArr.length; i++) {
+    if (String(cmdArr[i]).toUpperCase() === "MATCH" && i + 1 < cmdArr.length) {
+      matchPattern = String(cmdArr[i + 1]);
+      break;
+    }
+  }
+  if (!matchPattern || !keyMatchesPrefixStrict(matchPattern, prefix)) return false;
+  return !/[*?\[\]\\]/.test(matchPattern.slice(0, prefix.length));
+}
+
+function checkPeerKeyPrefix(keyPrefix, cmdArr) {
+  if (!isValidRedisCommandArray(cmdArr)) return false;
+  const prefix = String(keyPrefix || "");
+  if (!prefix) return true;
+  const cu = String(cmdArr[0]).trim().toUpperCase();
+  if (PEER_ZERO_KEY_CMDS.has(cu)) return true;
+  if (cu === "SCAN") return checkScanPrefixScope(cmdArr, prefix);
+  if (PEER_ALL_ARGS_ARE_KEYS.has(cu)) {
+    if (cmdArr.length < 2) return false;
+    for (let i = 1; i < cmdArr.length; i++) {
+      if (!keyMatchesPrefixStrict(cmdArr[i], prefix)) return false;
+    }
+    return true;
+  }
+  if (PEER_ALTERNATING_KV_CMDS.has(cu)) {
+    if (cmdArr.length < 3 || (cmdArr.length - 1) % 2 !== 0) return false;
+    for (let i = 1; i < cmdArr.length; i += 2) {
+      if (!keyMatchesPrefixStrict(cmdArr[i], prefix)) return false;
+    }
+    return true;
+  }
+  if (PEER_TWO_KEY_CMDS.has(cu)) {
+    return cmdArr.length >= 3 && keyMatchesPrefixStrict(cmdArr[1], prefix) && keyMatchesPrefixStrict(cmdArr[2], prefix);
+  }
+  if (PEER_SINGLE_KEY_CMDS.has(cu)) {
+    return cmdArr.length >= 2 && keyMatchesPrefixStrict(cmdArr[1], prefix);
+  }
+  return false;
+}
+
+function checkPeerRangeSafety(cmdArr) {
+  const cu = String(cmdArr[0]).trim().toUpperCase();
+  if ((cu === "LRANGE" || cu === "ZRANGE" || cu === "ZREVRANGE") && cmdArr.length >= 4) {
+    const start = Number(cmdArr[2]), stop = Number(cmdArr[3]);
+    if (!Number.isFinite(start) || !Number.isFinite(stop)) return { ok: false, code: 400, error: cu + " start/stop must be numeric" };
+    if ((start >= 0 && stop < 0) || (start < 0 && stop >= 0)) return { ok: false, code: 400, error: cu + " unbounded negative range is blocked" };
+    if ((stop - start + 1) > MAX_PEER_RANGE_ELEMENTS) return { ok: false, code: 400, error: cu + " range exceeds max " + MAX_PEER_RANGE_ELEMENTS };
+  }
+  if (PEER_ALL_ARGS_ARE_KEYS.has(cu) && (cmdArr.length - 1) > MAX_PEER_MULTI_KEYS) {
+    return { ok: false, code: 400, error: cu + " exceeds max " + MAX_PEER_MULTI_KEYS + " keys" };
+  }
+  if (cu === "SCAN" || cu === "HSCAN" || cu === "SSCAN" || cu === "ZSCAN") {
+    for (let i = 2; i < cmdArr.length - 1; i++) {
+      if (String(cmdArr[i]).toUpperCase() === "COUNT") {
+        const cnt = Number(cmdArr[i + 1]);
+        if (!Number.isFinite(cnt) || cnt < 1 || cnt > MAX_PEER_SCAN_COUNT) {
+          return { ok: false, code: 400, error: cu + " COUNT must be between 1 and " + MAX_PEER_SCAN_COUNT };
+        }
+      }
+    }
+  }
+  if (cu === "ZRANGEBYSCORE") {
+    let limitCount = null;
+    for (let i = 4; i < cmdArr.length - 2; i++) {
+      if (String(cmdArr[i]).toUpperCase() === "LIMIT") { limitCount = Number(cmdArr[i + 2]); break; }
+    }
+    if (limitCount === null || !Number.isFinite(limitCount) || limitCount < 0 || limitCount > MAX_PEER_RANGE_ELEMENTS) {
+      return { ok: false, code: 400, error: "ZRANGEBYSCORE requires LIMIT offset count (max " + MAX_PEER_RANGE_ELEMENTS + ")" };
+    }
+  }
+  return { ok: true };
+}
+
+function createPeerRateLimiter(rateLimitPerMin) {
+  const rate = Math.max(60, Number(rateLimitPerMin || 3000));
+  const refillPerMs = rate / 60000;
+  const capacity = Math.max(200, Math.min(2000, Math.ceil(rate / 6)));
+  let tokens = capacity;
+  let lastRefillMs = Date.now();
+
+  return {
+    rateLimitPerMin: rate,
+    capacity,
+    allow(cost) {
+      const charge = Math.max(1, Math.min(10000, Math.floor(Number(cost) || 1)));
+      const now = Date.now();
+      const elapsed = Math.max(0, now - lastRefillMs);
+      tokens = Math.min(capacity, tokens + elapsed * refillPerMs);
+      lastRefillMs = now;
+      if (tokens >= charge) {
+        tokens -= charge;
+        return true;
+      }
+      return false;
+    },
+    getRemaining() {
+      const now = Date.now();
+      return Math.min(capacity, tokens + Math.max(0, now - lastRefillMs) * refillPerMs);
+    }
+  };
+}
+
+function validatePeerDb(peerCtx, dbRaw) {
+  const allowed = Array.isArray(peerCtx && peerCtx.allowedDbs) ? peerCtx.allowedDbs : [];
+  if (dbRaw === undefined || dbRaw === null) {
+    return allowed.length ? { ok: true, db: allowed[0] } : { ok: false, code: 403, error: "No allowed DBs in peer grant" };
+  }
+  if (typeof dbRaw === "boolean" || (typeof dbRaw === "string" && !/^\d+$/.test(dbRaw.trim()))) {
+    return { ok: false, code: 400, error: "db must be an integer between 0 and 31" };
+  }
+  const dbNum = Number(dbRaw);
+  if (!Number.isInteger(dbNum) || dbNum < 0 || dbNum > 31) {
+    return { ok: false, code: 400, error: "db must be an integer between 0 and 31" };
+  }
+  if (!allowed.includes(dbNum)) {
+    return { ok: false, code: 403, error: "Peer session is not allowed to access DB " + dbNum };
+  }
+  return { ok: true, db: dbNum };
+}
+
+function validatePeerCommand(peerCtx, dbRaw, cmdArr) {
+  const dbCheck = validatePeerDb(peerCtx, dbRaw);
+  if (!dbCheck.ok) return dbCheck;
+  if (!isValidRedisCommandArray(cmdArr)) {
+    return { ok: false, code: 400, error: "Command must be a non-empty array of plain strings or finite numbers" };
+  }
+  const cmdUpper = String(cmdArr[0]).trim().toUpperCase();
+  const role = peerCtx && peerCtx.role === "readonly" ? "readonly" : "readwrite";
+  if (!isCommandAllowed(cmdUpper, role, false)) {
+    return { ok: false, code: 403, error: "Command '" + cmdUpper + "' is not allowed for peer role '" + role + "'" };
+  }
+  const keys = extractCommandKeys(cmdArr);
+  for (const k of keys) {
+    if (k.startsWith("__rr_bop:") || k.startsWith("__rr_internal:")) {
+      return { ok: false, code: 403, error: "Key prefix '__rr_bop:' / '__rr_internal:' is reserved" };
+    }
+  }
+  if (!checkPeerKeyPrefix(peerCtx && peerCtx.keyPrefix, cmdArr)) {
+    return { ok: false, code: 403, error: "Command violates peer keyPrefix policy" };
+  }
+  const rangeCheck = checkPeerRangeSafety(cmdArr);
+  if (!rangeCheck.ok) return rangeCheck;
+  return { ok: true, db: dbCheck.db, cmdUpper };
+}
+
+function validatePeerPipeline(peerCtx, dbRaw, commands, maxPipelineSize) {
+  const dbCheck = validatePeerDb(peerCtx, dbRaw);
+  if (!dbCheck.ok) return dbCheck;
+  const maxSize = Math.max(1, Number(maxPipelineSize || 100));
+  if (!Array.isArray(commands) || !commands.length) {
+    return { ok: false, code: 400, error: "Pipeline array required" };
+  }
+  if (commands.length > maxSize) {
+    return { ok: false, code: 400, error: "Pipeline exceeds max " + maxSize + " commands" };
+  }
+  for (const item of commands) {
+    const check = validatePeerCommand(peerCtx, dbCheck.db, item);
+    if (!check.ok) return check;
+  }
+  return { ok: true, db: dbCheck.db, count: commands.length };
+}
+
 module.exports = {
   READ_CMDS,
   WRITE_CMDS,
@@ -346,7 +566,17 @@ module.exports = {
   DENIED_CMDS,
   isCommandAllowed,
   areAllArgsPrimitives,
+  isValidRedisCommandArray,
   isWriteOrDelete,
+  keyMatchesPrefixStrict,
+  extractCommandKeys,
+  checkScanPrefixScope,
+  checkPeerKeyPrefix,
+  checkPeerRangeSafety,
+  createPeerRateLimiter,
+  validatePeerDb,
+  validatePeerCommand,
+  validatePeerPipeline,
   initAudit,
   writeAudit,
   logCommandAudit,

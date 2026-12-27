@@ -4,9 +4,11 @@ const WebSocket = require("ws");
 const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDeviceProfileAsync, saveConfig, validateHubUrl, parseStrictInt } = require("./config");
 const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require("./security");
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
+const { DirectPeerManager } = require("./direct-peer-manager");
 
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // Strictly below Hub 8MB maxPayload (prevents WS 1009 uplink crash!)
+const DEFAULT_DIRECT_STATS_INTERVAL_MS = 8000;
 
 // Hub "reconnect" wait: garbage/NaN must not become a NaN timer (immediate
 // reconnect spin); booleans/empty strings are not numbers either.
@@ -38,11 +40,18 @@ class HubUplink {
     this.redisMgr = redisMgr;
     this.onStateChange = typeof onStateChange === "function" ? onStateChange : () => {};
     this.ws = null; this.connected = false; this.stopping = false;
-    this.reconnectDelayMs = 1500; this.openedAtMs = 0; this.reconnectTimer = null; this.heartbeatTimer = null; this.telemetryTimer = null;
+    this.reconnectDelayMs = 1500; this.openedAtMs = 0; this.reconnectTimer = null; this.heartbeatTimer = null; this.telemetryTimer = null; this.directStatsTimer = null;
     this.missedPongs = 0; this.lastHubMsgAt = null; this.lastError = null;
     this.activeRequests = new Map();
     this.customTelemetryProvider = null;
     this.customProfileProvider = null;
+    this.directPeerMgr = new DirectPeerManager(this.cfg, this.redisMgr, {
+      onPeerEvent: (ev) => {
+        if (this.connected && ev && ev.type === "direct_peer_status") {
+          this.sendJson({ ...ev, nodeId: this.cfg.nodeId, ts: Date.now() });
+        }
+      }
+    });
   }
 
   getWsEndpoint() {
@@ -65,9 +74,10 @@ class HubUplink {
 
   stop() {
     this.stopping = true;
-    clearTimeout(this.reconnectTimer); clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer);
+    clearTimeout(this.reconnectTimer); clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer); clearInterval(this.directStatsTimer);
     for (const rec of this.activeRequests.values()) { try { rec.ctrl.abort(); } catch {} }
     this.activeRequests.clear();
+    if (this.directPeerMgr) this.directPeerMgr.revokeAll("Agent shutting down");
     persistUsage(true);
     if (this.ws) { try { this.ws.close(1000, "Agent shutting down"); } catch {} this.ws = null; }
     this.connected = false;
@@ -150,7 +160,7 @@ class HubUplink {
 
     ws.on("close", (code, reasonBuf) => {
       this.connected = false; this.ws = null;
-      clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer);
+      clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer); clearInterval(this.directStatsTimer);
       for (const rec of this.activeRequests.values()) { try { rec.ctrl.abort(); } catch {} }
       this.activeRequests.clear();
       const reason = reasonBuf ? reasonBuf.toString("utf8") : "";
@@ -165,6 +175,7 @@ class HubUplink {
         this.reconnectDelayMs = 1500;
       }
       if (code === 4410 || ((code === 4401 || code === 4403) && /revoked|unlinked/i.test(reason))) {
+        if (this.directPeerMgr) this.directPeerMgr.revokeAll("Node revoked by Hub");
         this.cfg.linked = false; this.cfg.nodeSecret = null; saveConfig(this.cfg);
         writeAudit("[REVOKED] Hub explicitly revoked this node (" + code + ": " + reason + "). Stopping uplink.");
         return;
@@ -181,7 +192,7 @@ class HubUplink {
   }
 
   startLoops() {
-    clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer);
+    clearInterval(this.heartbeatTimer); clearInterval(this.telemetryTimer); clearInterval(this.directStatsTimer);
     this.heartbeatTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       if (this.missedPongs >= 2) { try { this.ws.terminate(); } catch {} return; }
@@ -191,6 +202,21 @@ class HubUplink {
 
     const interval = Math.max(5000, Number(this.cfg.telemetryIntervalMs || 60000));
     this.telemetryTimer = setInterval(() => { this.pushTelemetry(false).catch(() => {}); }, interval);
+
+    // Send aggregated direct_peer_stats every 5-10s over Hub control WSS.
+    const rawStatsMs = Number(this.cfg.directStatsIntervalMs || DEFAULT_DIRECT_STATS_INTERVAL_MS);
+    const statsIntervalMs = Math.max(5000, Math.min(10000, Number.isFinite(rawStatsMs) ? rawStatsMs : DEFAULT_DIRECT_STATS_INTERVAL_MS));
+    this.directStatsTimer = setInterval(() => { this.pushDirectPeerStats().catch(() => {}); }, statsIntervalMs);
+    if (typeof this.directStatsTimer.unref === "function") this.directStatsTimer.unref();
+  }
+
+  async pushDirectPeerStats(redisSummaryOverride) {
+    if (!this.connected || !this.directPeerMgr) return null;
+    try {
+      const frame = await this.directPeerMgr.buildStatsFrame(redisSummaryOverride);
+      this.sendJson(frame);
+      return frame;
+    } catch { return null; }
   }
 
   scheduleReconnect() {
@@ -242,6 +268,19 @@ class HubUplink {
     if (msg.type === "agent_heartbeat_ack") return;
     if (msg.type === "hub_ping") return this.sendJson({ type: "hub_pong", pingId: msg.pingId, ts: msg.ts });
     if (msg.type === "ping") return this.sendJson({ type: "pong", reqId, correlationId, ts: Date.now() });
+
+    if (msg.type === "direct_peer_connect") {
+      if (this.directPeerMgr) {
+        this.directPeerMgr.connectPeer(msg).catch((err) => {
+          writeAudit("[DIRECT_PEER] Connect rejected session=" + String(msg.peerSessionId || "?") + " err=" + ((err && err.message) || "failed"));
+        });
+      }
+      return;
+    }
+    if (msg.type === "direct_peer_revoke") {
+      if (this.directPeerMgr) this.directPeerMgr.revokePeer(msg.peerSessionId, msg.reason || "Revoked by Hub");
+      return;
+    }
 
     const ctrl = new AbortController();
     const reqRecord = { ctrl, state: "received", startedAt: Date.now(), correlationId };

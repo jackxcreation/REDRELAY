@@ -16,6 +16,12 @@ export interface RedRelayClientOptions {
   autoPipeline?: boolean;
   allowInsecure?: boolean;
   pingIntervalMs?: number;
+  /** Optional public wss://<host>/redrelay-peer URL enabling Smart Hybrid Direct Mode. */
+  directAcceptUrl?: string;
+  /** Attached RedRelayPeerServer instance receiving the authenticated outbound peer WSS from the Edge Node. */
+  directPeerServer?: RedRelayPeerServer;
+  /** Timeout (ms) waiting for Direct Mode registration + authenticated ready ACK before falling back to Hub Relay. Default: 3000. */
+  directHandshakeTimeoutMs?: number;
 }
 export interface ParsedRedRelayUri {
   url: string;
@@ -35,6 +41,8 @@ export interface ExecOptions {
   consistency?: "strong" | "fast";
   idempotencyKey?: string;
   retryIdempotentWrites?: boolean;
+  /** Optional per-command Redis DB index (0-31) for multiplexed connections. */
+  db?: number;
 }
 export function parseRedRelayUri(rawUri: string, opts?: { allowInsecure?: boolean }): ParsedRedRelayUri;
 export function buildRedRelayUri(opts: { baseUrl?: string; token: string; db?: number; nodeId?: string; app?: string; consistency?: "strong" | "fast" }): string;
@@ -44,14 +52,59 @@ export interface RedRelayHubNotice {
   message: string;
   ts: string;
 }
+export interface RedRelayPeerServerOptions {
+  server?: import("http").Server;
+  publicKey?: string | Record<string, any> | import("crypto").KeyObject;
+  kid?: string;
+  jwks?: { keys: Record<string, any>[] } | Record<string, any>[];
+  issuer?: string;
+  audience?: string;
+  clockSkewSec?: number;
+}
+export class RedRelayPeerServer {
+  path: string;
+  stats: {
+    accepted: number;
+    rejected: number;
+    replaysRejected: number;
+    queryTokenRejected: number;
+    activePeers: number;
+  };
+  constructor(opts?: RedRelayPeerServerOptions);
+  attach(httpServer: import("http").Server): this;
+  detach(): this;
+  close(): void;
+  setPublicKey(kid: string, keyInput: string | Record<string, any> | import("crypto").KeyObject): this;
+  setJwks(jwks: { keys: Record<string, any>[] } | Record<string, any>[]): this;
+  on(event: "peer_connection" | "peer_ready" | "peer_close" | "rejected", listener: (...args: any[]) => void): this;
+  off(event: "peer_connection" | "peer_ready" | "peer_close" | "rejected", listener: (...args: any[]) => void): this;
+  getPeer(peerSessionId: string): any | null;
+  waitForReady(peerSessionId: string, timeoutMs?: number): Promise<any>;
+}
+export function verifyPeerGrantJwt(
+  token: string,
+  opts?: {
+    keysByKid?: Map<string, import("crypto").KeyObject>;
+    defaultPublicKey?: string | Record<string, any> | import("crypto").KeyObject;
+    issuer?: string;
+    audience?: string;
+    clockSkewSec?: number;
+    nowSec?: number;
+  }
+): { ok: boolean; header?: Record<string, any>; claims?: Record<string, any>; error?: string };
+export const DIRECT_PEER_PATH: "/redrelay-peer";
 export class RedRelayClient {
   lastNotice: RedRelayHubNotice | null;
+  transportMode: "hub" | "direct";
   constructor(opts?: string | RedRelayClientOptions);
-  on(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage", listener: (...args: any[]) => void): this;
-  off(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage", listener: (...args: any[]) => void): this;
+  on(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage" | "direct_ready" | "direct_fallback", listener: (...args: any[]) => void): this;
+  off(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage" | "direct_ready" | "direct_fallback", listener: (...args: any[]) => void): this;
   connect(): Promise<this>;
   connectWithTicket(): Promise<this>;
   fetchWsTicket(): Promise<string>;
+  getTransportMode(): "hub" | "direct";
+  getDirectStats(): Record<string, unknown>;
+  waitForDirectReady(): Promise<boolean>;
   close(): void;
   getLatencyMetrics(): Record<string, unknown>;
   resetMetrics(): void;

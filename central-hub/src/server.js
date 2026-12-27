@@ -46,7 +46,7 @@ const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformS
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
-  activeNodes, listClientConnections, disconnectClientConnection,
+  activeNodes, directPeerService, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
   issueWsTicket, getLatencyStats, clearNodeAlertMetrics, gracefulShutdownRelay,
@@ -744,6 +744,19 @@ app.get("/api/public/status", (_req, res) => {
     uptimeSec: Math.floor(process.uptime()),
     version: HUB_VERSION,
     timestamp: new Date().toISOString()
+  });
+});
+
+// Public Ed25519 JWKS endpoint for SDK Direct Peer JWT verification.
+app.get(["/.well-known/jwks.json", "/api/public/direct-peer/jwks"], (_req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=300");
+  const info = directPeerService.getPublicKeyInfo();
+  const jwks = directPeerService.getJwks();
+  res.json({
+    enabled: info.enabled,
+    issuer: info.issuer,
+    audience: info.audience,
+    keys: jwks.keys
   });
 });
 

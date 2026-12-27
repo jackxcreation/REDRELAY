@@ -68,8 +68,9 @@ test("every clientWss frame site goes through sendClientFrame", () => {
   const slice = clientWssSlice();
   const calls = (slice.match(/sendClientFrame\(ws, meta, \{/g) || []).length;
   // invalid JSON, pong, rate-limit 429, concurrency 429, pipeline success,
-  // pub/sub success, cmd success, invalid-cmd 400, catch error = 9 sites.
-  assert.equal(calls, 9);
+  // pub/sub success, cmd success, invalid-cmd 400, catch error (9) +
+  // direct_peer_register / direct_peer_unregister responses (6) = 15 sites.
+  assert.equal(calls, 15);
   assert.match(slice, /sendClientFrame\(ws, meta, \{ id: null, ok: false, error: "Invalid JSON" \}\)/);
   assert.match(slice, /code: 429, error: "Token rate limit exceeded"/);
   assert.match(slice, /code: 429, error: "Client WS concurrency limit reached"/);

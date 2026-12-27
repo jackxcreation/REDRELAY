@@ -111,6 +111,7 @@ test("v9.4 Relay: bridged mutating commands invalidate hot-cache entries (incl. 
 
 test("v9.4 Relay: WS idempotency scope includes db (source invariant, mirrors HTTP scope)", () => {
   const src = fs.readFileSync(path.join(__dirname, "../src/relay.js"), "utf8");
-  assert.ok(src.includes('":ws:db" + meta.db + ":"'), "single-cmd WS idempotency scope must include meta.db");
-  assert.ok(src.includes('":wspipe:db" + meta.db + ":"'), "pipeline WS idempotency scope must include meta.db");
+  assert.ok(src.includes("let frameDb = meta.db;"), "frameDb must default to meta.db for backward compatibility");
+  assert.ok(src.includes('":ws:db" + frameDb + ":"'), "single-cmd WS idempotency scope must include frameDb");
+  assert.ok(src.includes('":wspipe:db" + frameDb + ":"'), "pipeline WS idempotency scope must include frameDb");
 });
