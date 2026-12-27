@@ -1012,7 +1012,8 @@ class EmbeddedRedisServer(
                 "ECHO" -> args.firstOrNull() ?: ""
                 "SELECT" -> {
                     val idx = args.firstOrNull()?.toIntOrNull() ?: return ErrReply("ERR invalid DB index")
-                    if (idx !in 0..31) return ErrReply("ERR DB index is out of range")
+                    val maxDbs = cfg.configuredDbCount.coerceIn(1, 32)
+                    if (idx !in 0 until maxDbs) return ErrReply("ERR DB index is out of range")
                     onSelectDb(idx)
                     SimpleReply("OK")
                 }

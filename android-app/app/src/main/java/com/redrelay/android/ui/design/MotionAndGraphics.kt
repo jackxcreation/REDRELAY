@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.redrelay.android.core.AdaptiveNodeProfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -129,12 +130,21 @@ object RrMotionTokens {
  */
 val LocalReducedMotion = staticCompositionLocalOf { false }
 
+val LocalAdaptiveProfile = staticCompositionLocalOf<AdaptiveNodeProfile?> { null }
+
+@Composable
+@ReadOnlyComposable
+fun rememberAdaptiveProfile(): AdaptiveNodeProfile? = LocalAdaptiveProfile.current
+
 /**
  * Registers ONE single ContentObserver at the root of the app instead of
  * per-composable Binder IPC calls during LazyColumn scrolling.
  */
 @Composable
-fun ProvideReducedMotion(content: @Composable () -> Unit) {
+fun ProvideReducedMotion(
+    forceReducedMotion: Boolean = false,
+    content: @Composable () -> Unit
+) {
     val context = LocalContext.current
     fun readScale(): Boolean = runCatching {
         Settings.Global.getFloat(
@@ -163,7 +173,7 @@ fun ProvideReducedMotion(content: @Composable () -> Unit) {
             runCatching { context.contentResolver.unregisterContentObserver(observer) }
         }
     }
-    CompositionLocalProvider(LocalReducedMotion provides reduced, content = content)
+    CompositionLocalProvider(LocalReducedMotion provides (reduced || forceReducedMotion), content = content)
 }
 
 @Composable

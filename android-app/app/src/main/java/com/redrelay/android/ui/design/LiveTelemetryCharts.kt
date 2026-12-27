@@ -187,6 +187,7 @@ fun RrMultiSeriesLiveChart(
     horizontalPadding: Dp = 16.dp
 ) {
     val reducedMotion = rememberReducedMotion()
+    val enableLiveCharts = rememberAdaptiveProfile()?.enableLiveCharts ?: true
     val haptic = LocalHapticFeedback.current
     val maxLen = remember(series) { series.maxOfOrNull { it.points.size } ?: 0 }
     var scrubIndex by remember(title, series.size) { mutableIntStateOf(-1) }
@@ -293,7 +294,27 @@ fun RrMultiSeriesLiveChart(
 
         Spacer(Modifier.height(12.dp))
 
-        if (maxLen == 0) {
+        if (!enableLiveCharts) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RrShapes.small)
+                    .background(RrColors.SurfaceInset)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LITE mode · Live chart redraws paused to save CPU & battery",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RrColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                StatusPill("30 FPS", RrColors.Warning)
+            }
+        } else if (maxLen == 0) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -609,12 +630,13 @@ fun RrAnimatedGaugeRing(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotion()
+    val enableLiveCharts = rememberAdaptiveProfile()?.enableLiveCharts ?: true
     val animFracState = animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = RrMotionTokens.bouncySpring(reducedMotion),
         label = "gaugeRingFrac"
     )
-    val haloSpinState: State<Float>? = if (isLive && !reducedMotion) {
+    val haloSpinState: State<Float>? = if (isLive && !reducedMotion && enableLiveCharts) {
         rememberInfiniteTransition(label = "gaugeHaloSpin").animateFloat(
             initialValue = 0f,
             targetValue = 360f,

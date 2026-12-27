@@ -1,10 +1,12 @@
 package com.redrelay.android.network
 
 import com.google.gson.Gson
+import com.redrelay.android.core.AdaptiveNodeProfile
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.BackupWorker
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.DeviceTier
 import com.redrelay.android.core.GuardException
 import com.redrelay.android.core.RedRelayConfig
 import com.redrelay.android.redis.RedisManager
@@ -136,7 +138,8 @@ class HubUplinkClient(
     private val configManager: ConfigManager,
     private val redisManager: RedisManager,
     private val telemetryCollector: TelemetryCollector,
-    private val auditLogger: AuditLogger
+    private val auditLogger: AuditLogger,
+    private val deviceProfile: AdaptiveNodeProfile? = null
 ) {
     private val gson = Gson()
     private val httpClient = OkHttpClient.Builder()
@@ -176,7 +179,8 @@ class HubUplinkClient(
     val backupWorker = BackupWorker(
         scope = scope,
         redisBridge = redisManager.createDumpRestoreBridge(),
-        auditLogger = auditLogger
+        auditLogger = auditLogger,
+        flushIntervalMs = deviceProfile?.backupFlushIntervalMs ?: BackupWorker.DEFAULT_FLUSH_INTERVAL_MS
     )
 
     val directPeerManager = DirectPeerManager(
@@ -201,7 +205,8 @@ class HubUplinkClient(
             if (_status.value.connected) {
                 sendJson(ev)
             }
-        }
+        },
+        configuredMaxPeers = deviceProfile?.maxDirectPeers ?: DirectPeerManager.DEFAULT_MAX_PEERS
     )
 
     // Cached on connect / config patch so the per-frame hot path never
@@ -481,11 +486,13 @@ class HubUplinkClient(
                 sendJson(
                     mapOf(
                         "type" to "agent_hello",
-                "clientOrigin" to "android_app",
+                        "clientOrigin" to "android_app",
                         "nodeId" to curCfg.nodeId,
                         "deviceId" to curCfg.deviceId,
                         "deviceFingerprint" to telemetryCollector.getDeviceFingerprint(),
                         "deviceName" to curCfg.deviceName,
+                        "deviceTier" to (deviceProfile?.tier?.name ?: DeviceTier.BALANCED.name),
+                        "deviceProfile" to deviceProfile?.toMetadataMap(),
                         "agentVersion" to ConfigManager.AGENT_VERSION,
                         "runtimeType" to "android",
                         "profile" to profile,
@@ -657,7 +664,8 @@ class HubUplinkClient(
     private fun startTelemetryLoop() {
         telemetryJob?.cancel()
         val cfg = configManager.loadCached(maxAgeMs = 15_000L)
-        val interval = cfg.telemetryIntervalMs.coerceAtLeast(15_000L)
+        val desired = deviceProfile?.telemetryIntervalMs ?: cfg.telemetryIntervalMs
+        val interval = desired.coerceAtLeast(8_000L)
         telemetryJob = scope.launch(Dispatchers.IO) {
             while (isActive && !stopping) {
                 delay(interval)
@@ -686,10 +694,14 @@ class HubUplinkClient(
         val redis = try { redisManager.getRedisSummary() } catch (_: Exception) { null }
         val redisHealthy = redis != null || redisManager.isLocalPingOk()
         hw["redisHealthy"] = redisHealthy
+        if (deviceProfile != null) {
+            hw["deviceTier"] = deviceProfile.tier.name
+        }
         sendJson(
             mapOf(
                 "type" to "telemetry",
                 "nodeId" to cfg.nodeId,
+                "deviceTier" to (deviceProfile?.tier?.name ?: DeviceTier.BALANCED.name),
                 "hardware" to hw,
                 "redis" to redis,
                 "redisHealthy" to redisHealthy

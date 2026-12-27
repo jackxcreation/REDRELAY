@@ -1,10 +1,12 @@
 package com.redrelay.android.ui.design
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.redrelay.android.core.AdaptiveNodeProfile
 import com.redrelay.android.ui.theme.DarkRedRelayPalette
 import com.redrelay.android.ui.theme.LocalRedRelayPalette
 import com.redrelay.android.ui.theme.RedRelayExpressiveShapes
@@ -120,11 +122,15 @@ val RrShapes = RedRelayExpressiveShapes
 @Composable
 fun RedRelayDesignTheme(
     darkTheme: Boolean = true,
+    adaptiveProfile: AdaptiveNodeProfile? = null,
     content: @Composable () -> Unit
 ) {
-    ProvideReducedMotion {
-        RedRelayTheme(darkTheme = darkTheme) {
-            AppControlHostOverlay(content = content)
+    val forceReduced = adaptiveProfile?.enableAnimations == false
+    CompositionLocalProvider(LocalAdaptiveProfile provides adaptiveProfile) {
+        ProvideReducedMotion(forceReducedMotion = forceReduced) {
+            RedRelayTheme(darkTheme = darkTheme) {
+                AppControlHostOverlay(content = content)
+            }
         }
     }
 }

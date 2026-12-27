@@ -633,12 +633,14 @@ class ConfigManager internal constructor(
     }
 
     private fun buildFreshConfig(): RedRelayConfig {
-        val totalMb = getTotalRamMb()
-        val smartMaxMem = when {
-            totalMb >= 8000 -> "512mb"
-            totalMb >= 5500 -> "384mb"
-            else -> "256mb"
-        }
+        val profile = context?.let { DeviceTierProfiler.profile(it) }
+            ?: DeviceTierProfiler.computeProfile(
+                totalRamMb = getTotalRamMb().toLong(),
+                freeStorageMb = 4096L,
+                cpuCores = Runtime.getRuntime().availableProcessors(),
+                isLowRamDevice = false
+            )
+        val smartMaxMem = profile.redisMaxMemorySpec
         val keyId = "bk_v1"
         val bKey = randomHex(32)
         val nowIso = java.time.Instant.now().toString()
@@ -647,6 +649,8 @@ class ConfigManager internal constructor(
             deviceId = "dev_${randomHex(16)}",
             deviceName = defaultDeviceName(),
             redisMaxMemory = smartMaxMem,
+            configuredDbCount = profile.maxDatabases,
+            telemetryIntervalMs = profile.telemetryIntervalMs,
             redisPassword = randomHex(24),
             backupKeyId = keyId,
             backupKey = bKey,

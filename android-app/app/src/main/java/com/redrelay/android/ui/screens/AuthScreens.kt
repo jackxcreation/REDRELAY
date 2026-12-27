@@ -88,6 +88,7 @@ import com.redrelay.android.core.ConfigManager
 import com.redrelay.android.ui.InAppOAuthDialog
 import com.redrelay.android.ui.SecureClipboard
 import com.redrelay.android.ui.design.AlertBannerSeverity
+import com.redrelay.android.ui.design.DeviceTierBadge
 import com.redrelay.android.ui.design.RRAlertBanner
 import com.redrelay.android.ui.design.RRBottomSheet
 import com.redrelay.android.ui.design.RRButtonPrimary
@@ -203,8 +204,19 @@ fun WelcomeScreen(
                     }
                 }
 
-                // Operating Mode Selector (Grouped Strip — clean hairline separation)
+                // Auto-tuned Hardware Tier Badge (zero user input)
                 StaggeredEntrance(index = 2) {
+                    val context = LocalContext.current
+                    val profile = remember(context) {
+                        (context.applicationContext as? RedRelayApp)?.deviceProfile
+                    }
+                    if (profile != null) {
+                        DeviceTierBadge(profile = profile)
+                    }
+                }
+
+                // Operating Mode Selector (Grouped Strip — clean hairline separation)
+                StaggeredEntrance(index = 3) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),

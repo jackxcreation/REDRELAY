@@ -371,7 +371,13 @@ class DirectPeerManager(
         const val LOW_BATTERY_CUTOFF_PCT = 15
     }
 
-    val maxPeers: Int = configuredMaxPeers.coerceIn(1, HARD_MAX_PEERS)
+    @Volatile
+    var maxPeers: Int = configuredMaxPeers.coerceIn(1, HARD_MAX_PEERS)
+        private set
+
+    fun updateMaxPeers(limit: Int) {
+        maxPeers = limit.coerceIn(1, HARD_MAX_PEERS)
+    }
     private val gson = Gson()
 
     private class PeerEntry(

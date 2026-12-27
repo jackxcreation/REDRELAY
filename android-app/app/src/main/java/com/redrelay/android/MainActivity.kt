@@ -140,7 +140,8 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
                 onDispose {}
             }
-            RedRelayDesignTheme(darkTheme = isDark) {
+            val deviceProfile = (application as RedRelayApp).deviceProfile
+            RedRelayDesignTheme(darkTheme = isDark, adaptiveProfile = deviceProfile) {
                 RedRelayRootApp(
                     vm = viewModel,
                     permStatus = permState ?: PermissionHelper.checkAll(this, rootUiState.operatingMode),

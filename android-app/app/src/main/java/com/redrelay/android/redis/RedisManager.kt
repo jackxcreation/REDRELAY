@@ -2,11 +2,13 @@ package com.redrelay.android.redis
 
 import android.content.Context
 import com.google.gson.Gson
+import com.redrelay.android.core.AdaptiveNodeProfile
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.BackupManager
 import com.redrelay.android.core.BackupWorker
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.DeviceTierProfiler
 import com.redrelay.android.core.GuardException
 import com.redrelay.android.core.RedRelayConfig
 import com.redrelay.android.core.RedisDumpRestoreBridge
@@ -27,7 +29,8 @@ class RedisManager(
     private val context: Context,
     private val configManager: ConfigManager,
     private val auditLogger: AuditLogger,
-    val backupManager: BackupManager
+    val backupManager: BackupManager,
+    private val deviceProfile: AdaptiveNodeProfile? = null
 ) {
     private val gson = Gson()
     private var nativeProc: Process? = null
@@ -125,6 +128,20 @@ class RedisManager(
     val errorsCount = AtomicLong(0)
     private val totalRedisMsTimes100 = AtomicLong(0)
 
+    private fun clampMemorySpecToMb(rawSpec: String, maxAllowedMb: Int): String {
+        val m = Regex("^(\\d+)(kb|k|mb|m|gb|g)$", RegexOption.IGNORE_CASE).matchEntire(rawSpec.trim())
+            ?: return "${maxAllowedMb}mb"
+        val value = m.groupValues[1].toLongOrNull() ?: return "${maxAllowedMb}mb"
+        val unit = m.groupValues[2].lowercase()
+        val mb = when (unit) {
+            "gb", "g" -> value * 1024L
+            "mb", "m" -> value
+            "kb", "k" -> (value / 1024L).coerceAtLeast(1L)
+            else -> maxAllowedMb.toLong()
+        }
+        return if (mb > maxAllowedMb || mb <= 0L) "${maxAllowedMb}mb" else rawSpec.trim().lowercase()
+    }
+
     fun findNativeRedisBinary(): File? {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val candidate = File(nativeDir, "libredis-server.so")
@@ -148,12 +165,15 @@ class RedisManager(
             configManager.redisSockFile.delete()
         }
         val escPw = { s: String -> s.replace(Regex("\\s+"), "") }
+        val profile = deviceProfile ?: runCatching { DeviceTierProfiler.profile(context) }.getOrNull()
+        val effectiveDbs = profile?.let { cfg.configuredDbCount.coerceIn(1, it.maxDatabases) } ?: cfg.configuredDbCount.coerceIn(1, 32)
+        val effectiveMaxMem = profile?.let { clampMemorySpecToMb(cfg.redisMaxMemory, it.redisMaxMemoryMb) } ?: cfg.redisMaxMemory
         val lines = mutableListOf(
             "bind 127.0.0.1",
             "port ${cfg.redisPort}",
             "protected-mode yes",
             "requirepass \"${cfg.redisPassword.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
-            "databases 32",
+            "databases $effectiveDbs",
             "dir \"${configManager.dataDir.absolutePath}\"",
             if (cfg.aofEnabled) "save \"\"" else "save 120 1\nsave 300 10",
             "stop-writes-on-bgsave-error yes",
@@ -165,7 +185,7 @@ class RedisManager(
             "lazyfree-lazy-eviction yes",
             "hz 5",
             "dynamic-hz yes",
-            "maxmemory ${cfg.redisMaxMemory}",
+            "maxmemory $effectiveMaxMem",
             "maxmemory-policy ${cfg.redisEvictionPolicy}",
             "tcp-keepalive 30",
             "loglevel warning",
@@ -198,6 +218,21 @@ class RedisManager(
         configManager.ensureDirs()
         backupManager.recoverInterruptedRestore()
         val cfg = configManager.load()
+        val activeProfile = deviceProfile ?: runCatching { DeviceTierProfiler.profile(context) }.getOrNull()
+        if (activeProfile != null) {
+            val clampedDbs = cfg.configuredDbCount.coerceIn(1, activeProfile.maxDatabases)
+            val clampedMem = clampMemorySpecToMb(cfg.redisMaxMemory, activeProfile.redisMaxMemoryMb)
+            if (clampedDbs != cfg.configuredDbCount || clampedMem != cfg.redisMaxMemory) {
+                cfg.configuredDbCount = clampedDbs
+                cfg.redisMaxMemory = clampedMem
+                runCatching { configManager.save(cfg) }
+                invalidateConfigSnapshot()
+                auditLogger.write(
+                    "[DEVICE_TIER] Clamped local Redis for ${activeProfile.tier.name}: " +
+                        "maxmemory=$clampedMem maxDbs=$clampedDbs"
+                )
+            }
+        }
 
         if (isLocalPingOk()) {
             if (activeBackend == "stopped") activeBackend = "external"

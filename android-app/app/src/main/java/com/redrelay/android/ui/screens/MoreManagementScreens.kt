@@ -3480,6 +3480,11 @@ fun SettingsScreen(
             if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadSettings() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
+            // Auto-Tuned Hardware Profile Badge
+            item {
+                com.redrelay.android.ui.design.DeviceTierBadge(profile = app.deviceProfile)
+            }
+
             // 0. Appearance
             item {
                 RRFlatSection(title = "Appearance", subtitle = "Liquid Glass theme & system bar contrast") {
