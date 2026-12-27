@@ -46,7 +46,7 @@ const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformS
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
-  activeNodes, directPeerService, listClientConnections, disconnectClientConnection,
+  activeNodes, directPeerService, syncBackupConfigToOwnerNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
   issueWsTicket, getLatencyStats, clearNodeAlertMetrics, gracefulShutdownRelay,
@@ -2768,7 +2768,7 @@ attachPerfRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp }
 attachOverviewRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp });
 attachSupportRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, hitRateLimit });
-attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp });
+attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp, onBackupConfigUpdated: (ownerId) => syncBackupConfigToOwnerNodes(ownerId) });
 attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
 attachTelegramBotRoutes(app, { extractClientIp, hitRateLimit, safeError, migrateOrFailoverNode, inspectStandbyCandidates });
 attachMobileAppRoutes(app, { requireAuth, getBaseUrl, safeError });

@@ -57,6 +57,37 @@ function maskMongoUriHint(rawUri) {
   }
 }
 
+function extractMaskedMongoHost(rawUri) {
+  try {
+    const u = new URL(rawUri);
+    return u.host || "";
+  } catch {
+    return "";
+  }
+}
+
+async function resolveOwnerBackupConfig(ownerId) {
+  const disabled = { backupEnabled: false, byoMongoUri: null, maskedHost: "" };
+  if (!ownerId || mongoose.connection.readyState !== 1 || !mongoose.Types.ObjectId.isValid(String(ownerId))) {
+    return disabled;
+  }
+  const u = await User.findById(ownerId).select("userStorage").lean().catch(() => null);
+  const st = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+  const enabled = Boolean(st.backupEnabled && st.enabled !== false && st.mongoUriEnc);
+  if (!enabled) {
+    return { backupEnabled: false, byoMongoUri: null, maskedHost: st.maskedHost || extractMaskedMongoHost(st.mongoHint || "") };
+  }
+  const plainUri = decryptSecret(st.mongoUriEnc, "mongo-uri");
+  if (!plainUri) {
+    return disabled;
+  }
+  return {
+    backupEnabled: true,
+    byoMongoUri: plainUri,
+    maskedHost: st.maskedHost || extractMaskedMongoHost(plainUri)
+  };
+}
+
 async function testByoMongoConnection(rawUri, lookupFn, srvLookupFn) {
   const cleanUri = await assertSafeMongoUri(String(rawUri || "").trim(), lookupFn, srvLookupFn);
   const conn = await mongoose.createConnection(cleanUri, { serverSelectionTimeoutMS: 7000, maxPoolSize: 2 }).asPromise();
@@ -150,7 +181,75 @@ async function resolveSnapshotStorageForOwner(ownerId, opts) {
 }
 
 function attachUserStorageRoutes(app, deps) {
-  const { requireAuth, safeError, extractClientIp } = deps;
+  const { requireAuth, safeError, extractClientIp, onBackupConfigUpdated } = deps;
+  const notifyBackupSync = (ownerId) => {
+    if (typeof onBackupConfigUpdated === "function") {
+      Promise.resolve().then(() => onBackupConfigUpdated(String(ownerId))).catch(() => {});
+    }
+  };
+
+  app.get("/api/storage/backup-config", requireAuth, async (req, res) => {
+    try {
+      const u = await User.findById(req.user._id).select("userStorage").lean();
+      const st = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+      res.json({
+        ok: true,
+        backupEnabled: Boolean(st.backupEnabled && st.enabled !== false && st.mongoUriEnc),
+        maskedHost: st.maskedHost || (st.mongoHint ? extractMaskedMongoHost(st.mongoHint) : "")
+      });
+    } catch (err) { safeError(res, err, "Failed to load backup configuration"); }
+  });
+
+  app.post("/api/storage/backup-config", requireAuth, async (req, res) => {
+    try {
+      const b = req.body || {};
+      const wantEnabled = Boolean(b.backupEnabled);
+      const rawUri = typeof b.byoMongoUri === "string" ? b.byoMongoUri.trim() : "";
+      const u = await User.findById(req.user._id).select("userStorage").lean();
+      const prev = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+
+      if (!wantEnabled) {
+        await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.backupEnabled": false } });
+        notifyBackupSync(req.user._id);
+        recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_backup_disabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Disabled BYO-MongoDB async backup" });
+        return res.json({ ok: true, backupEnabled: false, maskedHost: prev.maskedHost || "" });
+      }
+
+      let nextEnc = prev.mongoUriEnc || null;
+      let nextHint = prev.mongoHint || "";
+      let nextMaskedHost = prev.maskedHost || "";
+      let verifiedAt = prev.verifiedAt || null;
+
+      if (rawUri) {
+        const cleanUri = await assertSafeMongoUri(rawUri);
+        nextEnc = encryptSecret(cleanUri, "mongo-uri");
+        nextHint = maskMongoUriHint(cleanUri);
+        nextMaskedHost = extractMaskedMongoHost(cleanUri);
+        verifiedAt = new Date().toISOString();
+        await closeByoConnection(req.user._id);
+      } else if (!nextEnc) {
+        return res.status(400).json({ ok: false, error: "byoMongoUri is required to enable BYO-MongoDB backup." });
+      }
+
+      await User.updateOne(
+        { _id: req.user._id },
+        {
+          $set: {
+            "userStorage.enabled": true,
+            "userStorage.backupEnabled": true,
+            "userStorage.mongoUriEnc": nextEnc,
+            "userStorage.mongoHint": nextHint,
+            "userStorage.maskedHost": nextMaskedHost,
+            "userStorage.verifiedAt": verifiedAt
+          }
+        }
+      );
+      notifyBackupSync(req.user._id);
+      recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_backup_enabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Enabled BYO-MongoDB async backup (" + nextMaskedHost + ")" });
+      // NEVER return plaintext byoMongoUri in API response!
+      res.json({ ok: true, backupEnabled: true, maskedHost: nextMaskedHost });
+    } catch (err) { safeError(res, err, "Failed to update backup configuration"); }
+  });
 
   app.get("/api/storage/byo-mongo", requireAuth, async (req, res) => {
     try {
@@ -213,8 +312,10 @@ function attachUserStorageRoutes(app, deps) {
 
       const updateDoc = {
         "userStorage.enabled": true,
+        "userStorage.backupEnabled": b.backupEnabled !== undefined ? Boolean(b.backupEnabled) : true,
         "userStorage.mongoUriEnc": nextEnc,
         "userStorage.mongoHint": nextHint,
+        "userStorage.maskedHost": extractMaskedMongoHost(nextHint),
         "userStorage.useForSnapshots": useForSnapshots,
         "userStorage.useForBridge": useForBridge,
         "userStorage.verifiedAt": verifiedAt
@@ -226,6 +327,7 @@ function attachUserStorageRoutes(app, deps) {
         updateDoc["githubIntegration.bridgeMongoHint"] = nextHint + " (BYO synced)";
       }
       await User.updateOne({ _id: req.user._id }, { $set: updateDoc });
+      notifyBackupSync(req.user._id);
       recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_mongo_saved", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Connected personal BYO MongoDB (" + nextHint + ") for snapshots=" + useForSnapshots + ", bridge=" + useForBridge });
       res.json({ ok: true, hint: nextHint, verifiedAt, message: "Personal MongoDB connected! Your snapshots & failover data now store in your own Atlas DB." });
     } catch (err) { safeError(res, err, "Failed to save BYO MongoDB URI"); }
@@ -234,7 +336,8 @@ function attachUserStorageRoutes(app, deps) {
   app.delete("/api/storage/byo-mongo", requireAuth, async (req, res) => {
     try {
       await closeByoConnection(req.user._id);
-      await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.enabled": false, "userStorage.mongoUriEnc": null, "userStorage.mongoHint": "", "userStorage.verifiedAt": null } });
+      await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.enabled": false, "userStorage.backupEnabled": false, "userStorage.mongoUriEnc": null, "userStorage.mongoHint": "", "userStorage.maskedHost": "", "userStorage.verifiedAt": null } });
+      notifyBackupSync(req.user._id);
       recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_mongo_removed", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Disconnected personal BYO MongoDB storage" });
       res.json({ ok: true, message: "Personal MongoDB disconnected." });
     } catch (err) { safeError(res, err, "Failed to disconnect BYO MongoDB"); }
@@ -244,6 +347,8 @@ function attachUserStorageRoutes(app, deps) {
 module.exports = {
   getSnapshotPolicy,
   maskMongoUriHint,
+  extractMaskedMongoHost,
+  resolveOwnerBackupConfig,
   testByoMongoConnection,
   resolveSnapshotStorageForOwner,
   closeByoConnection,

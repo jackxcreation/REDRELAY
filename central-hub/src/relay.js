@@ -11,6 +11,7 @@ const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, m
 const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
 const { primaryHubLease } = require("./hub-lease");
 const { createDirectPeerService } = require("./direct-peer");
+const { resolveOwnerBackupConfig } = require("./user-storage");
 
 const MAX_PENDING_PER_NODE = 256;
 const FAST_LANE_RESERVE = 32;
@@ -963,6 +964,95 @@ function repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId) {
   hotCache.invalidateNode(sourceNodeId);
   hotCache.invalidateNode(targetNodeId);
   return moved;
+}
+
+function sendBackupConfigSyncToRecord(record, backupCfg, logicalNodeId) {
+  if (!record || !record.ws || record.ws.readyState !== 1) return false;
+  const cfg = backupCfg && typeof backupCfg === "object" ? backupCfg : { backupEnabled: false, byoMongoUri: null };
+  // Sent ONLY over the authenticated Hub-to-Edge WSS control channel to this owner's node.
+  return sendAgentControlFrame(record, {
+    type: "backup_config_sync",
+    ownerId: String(record.ownerId),
+    logicalNodeId: String(logicalNodeId || record.nodeId),
+    backupEnabled: Boolean(cfg.backupEnabled && cfg.byoMongoUri),
+    byoMongoUri: (cfg.backupEnabled && cfg.byoMongoUri) ? String(cfg.byoMongoUri) : null,
+    ts: Date.now()
+  });
+}
+
+async function syncBackupConfigToOwnerNodes(ownerId, explicitConfig) {
+  const oid = String(ownerId || "");
+  if (!oid) return 0;
+  const cfg = explicitConfig || await resolveOwnerBackupConfig(oid).catch(() => ({ backupEnabled: false, byoMongoUri: null }));
+  let sent = 0;
+  for (const rec of activeNodes.values()) {
+    if (String(rec.ownerId) === oid && rec.ws && rec.ws.readyState === 1) {
+      if (sendBackupConfigSyncToRecord(rec, cfg, rec.nodeId)) sent++;
+    }
+  }
+  return sent;
+}
+
+async function rotateDirectPeersForFailover({ logicalNodeId, oldActiveNodeId, newActiveNodeId, ownerId, fencingEpoch, reason }) {
+  const revokedList = [];
+  const seenIds = new Set();
+  const candidates = [
+    ...directPeerService.revokeSessionsForNode(logicalNodeId, reason || "Failover promotion"),
+    ...(oldActiveNodeId && oldActiveNodeId !== logicalNodeId ? directPeerService.revokeSessionsForNode(oldActiveNodeId, reason || "Failover promotion") : [])
+  ];
+  for (const r of candidates) {
+    if (!r || !r.session || seenIds.has(r.session.peerSessionId)) continue;
+    seenIds.add(r.session.peerSessionId);
+    revokedList.push(r.session);
+    const oldRec = activeNodes.get(r.session.activeNodeId) || (oldActiveNodeId ? activeNodes.get(oldActiveNodeId) : null);
+    if (oldRec && oldRec.ws && oldRec.ws.readyState === 1) {
+      sendAgentControlFrame(oldRec, r.revokeFrame);
+    }
+  }
+
+  const reissued = [];
+  const newRec = newActiveNodeId ? activeNodes.get(newActiveNodeId) : null;
+  if (newRec && newRec.ws && newRec.ws.readyState === 1 && String(newRec.ownerId) === String(ownerId) && directPeerService.isEnabled()) {
+    for (const prev of revokedList) {
+      if (String(prev.ownerId) !== String(ownerId)) continue;
+      const endpoint = directPeerService.getEndpointById(prev.endpointId) || {
+        endpointId: prev.endpointId,
+        acceptUrl: prev.acceptUrl
+      };
+      if (!endpoint || !endpoint.acceptUrl) continue;
+      try {
+        const { session, grant, connectFrame } = await directPeerService.createPeerSession({
+          endpoint,
+          principal: {
+            ownerId: prev.ownerId,
+            tokenId: prev.tokenId,
+            cacheKey: prev.tokenHash || "",
+            allowedDbs: prev.allowedDbs,
+            role: prev.role,
+            keyPrefix: prev.keyPrefix,
+            rateLimitPerMin: prev.rateLimitPerMin,
+            isAdmin: prev.tokenId === "master_admin"
+          },
+          logicalNodeId: String(logicalNodeId),
+          activeNodeId: String(newActiveNodeId),
+          fencingEpoch: Math.max(1, Number(fencingEpoch || prev.fencingEpoch || 1)),
+          defaultDb: Array.isArray(prev.allowedDbs) && prev.allowedDbs.length ? prev.allowedDbs[0] : 0
+        });
+        if (sendAgentControlFrame(newRec, connectFrame)) {
+          reissued.push({ peerSessionId: session.peerSessionId, fencingEpoch: session.fencingEpoch, expiresAt: grant.expiresAt });
+        } else {
+          directPeerService.revokeSession(session.peerSessionId, "Failed to dispatch post-failover direct grant");
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    revokedCount: revokedList.length,
+    reissuedCount: reissued.length,
+    revokedSessions: revokedList.map((s) => s.peerSessionId),
+    reissuedSessions: reissued
+  };
 }
 
 function revokeNodeClientSessions(nodeId, reason) {
@@ -2074,6 +2164,14 @@ function attachWebSockets(httpServer) {
           }
         }
         Node.updateOne({ nodeId: ws.nodeId }, { $set: patch }).catch(() => {});
+        // Sync owner's BYO-MongoDB backup config ONLY to this authenticated Edge Node.
+        resolveOwnerBackupConfig(ws.ownerId)
+          .then((backupCfg) => {
+            if (activeNodes.get(ws.nodeId) === record) {
+              sendBackupConfigSyncToRecord(record, backupCfg, ws.nodeId);
+            }
+          })
+          .catch(() => {});
         return;
       }
 
@@ -2498,7 +2596,7 @@ function attachWebSockets(httpServer) {
 }
 
 module.exports = {
-  activeNodes, hotCache, directPeerService, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
+  activeNodes, hotCache, directPeerService, sendBackupConfigSyncToRecord, syncBackupConfigToOwnerNodes, rotateDirectPeersForFailover, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
   listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety, isMutatingCommand, isReadonlyForbidden,
   areAllArgsPrimitives, isValidRedisCommandArray, extractCommandKeys, sendWsJsonWithTelemetry, sendAgentControlFrame, keyMatchesPrefixStrict, parseSetTtlMs,

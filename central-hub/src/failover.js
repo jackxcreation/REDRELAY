@@ -2,7 +2,7 @@
 
 const zlib = require("zlib");
 const { Node, DatabaseRecord, ApiToken, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest, DistributedLock } = require("./models");
-const { resolveSnapshotStorageForOwner } = require("./user-storage");
+const { resolveSnapshotStorageForOwner, resolveOwnerBackupConfig } = require("./user-storage");
 
 const MAX_HUB_SNAPSHOT_BYTES_PER_USER = Math.max(512 * 1024, Number(process.env.MAX_HUB_SNAPSHOT_BYTES_PER_USER || (4 * 1024 * 1024)));
 
@@ -39,7 +39,7 @@ const { activateBridge, flushBridgeToTargetNode, isBridging, deactivateBridge } 
 const {
   activeNodes, sendToNode, broadcastToOwner, invalidateAuthCache, getActiveNodeForOwner,
   hotCache, getLatencyStats, setNodeFailoverRoute, getNodeFailoverRoute, registerLifecycleHooks, resolveEffectiveNodeId,
-  setAuthoritativeNodeEpoch, repointClientSocketsInPlace
+  setAuthoritativeNodeEpoch, repointClientSocketsInPlace, directPeerService, sendAgentControlFrame, sendBackupConfigSyncToRecord, rotateDirectPeersForFailover
 } = require("./relay");
 
 const offlineFailoverTimers = new Map(); // logicalNodeId -> timer
@@ -819,6 +819,33 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       if (capRes && capRes.generationId) snapshotGenId = capRes.generationId;
     }
 
+    // Capture active Direct Peer session specs BEFORE revoking them on the old Primary,
+    // so we can re-issue fresh Ed25519 grants bound to nextEpoch on the promoted Standby!
+    const priorDirectSessions = [
+      ...directPeerService.getActiveSessionsForNode(logicalNodeId),
+      ...(currentSource !== logicalNodeId ? directPeerService.getActiveSessionsForNode(currentSource) : [])
+    ];
+    const priorDirectMap = new Map();
+    for (const ps of priorDirectSessions) priorDirectMap.set(ps.peerSessionId, ps);
+    const directPeersToReissue = Array.from(priorDirectMap.values());
+
+    // Step 1 (Direct-Aware Failover): Revoke active Direct Peer sessions on old Primary immediately.
+    let directPeersRevoked = 0;
+    const oldPrimaryRevokes = [
+      ...directPeerService.revokeSessionsForNode(logicalNodeId, "Primary fenced for failover"),
+      ...(currentSource !== logicalNodeId ? directPeerService.revokeSessionsForNode(currentSource, "Primary fenced for failover") : [])
+    ];
+    const revokedSeen = new Set();
+    for (const r of oldPrimaryRevokes) {
+      if (!r || !r.session || revokedSeen.has(r.session.peerSessionId)) continue;
+      revokedSeen.add(r.session.peerSessionId);
+      directPeersRevoked++;
+      const oldRec = activeNodes.get(r.session.activeNodeId) || activeNodes.get(currentSource);
+      if (oldRec && oldRec.ws && oldRec.ws.readyState === 1) {
+        sendAgentControlFrame(oldRec, r.revokeFrame);
+      }
+    }
+
     const scopeSet = new Set([0]);
     if (targetDoc.dbMeta && typeof targetDoc.dbMeta === "object") {
       for (const k of Object.keys(targetDoc.dbMeta)) { const idx = Number(k); if (Number.isInteger(idx) && idx >= 0) scopeSet.add(idx); }
@@ -827,19 +854,45 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       for (const k of Object.keys(primary.dbMeta)) { const idx = Number(k); if (Number.isInteger(idx) && idx >= 0) scopeSet.add(idx); }
     }
 
+    // Step 2 (BYO-MongoDB Auto-Restore): If owner has BYO-MongoDB backup enabled, sync config and restore on promoted Standby!
+    let byoBackupRestored = false;
+    let byoRestoredKeys = 0;
+    const backupCfg = await resolveOwnerBackupConfig(ownerId).catch(() => ({ backupEnabled: false, byoMongoUri: null }));
+    if (backupCfg && backupCfg.backupEnabled && backupCfg.byoMongoUri) {
+      const targetRec = activeNodes.get(effectiveTargetId);
+      if (targetRec) sendBackupConfigSyncToRecord(targetRec, backupCfg, logicalNodeId);
+      try {
+        const byoRes = await sendToNode(effectiveTargetId, ownerId, {
+          type: "backup_restore",
+          _directNode: true,
+          logicalNodeId,
+          dbs: Array.from(scopeSet).sort((a, b) => a - b),
+          epoch: nextEpoch,
+          allowWhenFenced: true
+        }, 30000);
+        if (byoRes && byoRes.ok !== false) {
+          byoBackupRestored = true;
+          byoRestoredKeys = Number(byoRes.restoredKeys || byoRes.keysRestored || 0);
+        }
+      } catch {}
+    }
+
     const restoreRes = await restoreSnapshotToTarget(logicalNodeId, effectiveTargetId, ownerId, {
-      strict: !unsafeOverride,
+      strict: !unsafeOverride && !byoBackupRestored,
       generationId: snapshotGenId,
-      cleanTargetDb: true,
+      cleanTargetDb: !byoBackupRestored,
       reconcileDbScope: Array.from(scopeSet).sort((a, b) => a - b),
       epoch: nextEpoch,
       allowWhenFenced: true
     });
-    if (restoreRes.snapshotState === "missing_snapshot" && !unsafeOverride) {
+    if (restoreRes.snapshotState === "missing_snapshot" && !unsafeOverride && !byoBackupRestored) {
       throw Object.assign(
         new Error("Missing verified Hub snapshot — refusing automatic/unsafe promotion (state=missing_snapshot)"),
         { statusCode: 409, snapshotState: "missing_snapshot" }
       );
+    }
+    if (byoBackupRestored && byoRestoredKeys > 0) {
+      restoreRes.keysRestored = Math.max(Number(restoreRes.keysRestored || 0), byoRestoredKeys);
     }
 
     const mergedTargetMeta = Object.assign({}, targetDoc.dbMeta || {}, primary.dbMeta || {}, restoreRes.restoredDbMeta || {});
@@ -901,6 +954,41 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       await commitFailoverCutover();
     }
 
+    // Step 3 (Direct-Aware Failover): Re-issue fresh Ed25519 Direct Peer grants bound to nextEpoch to the promoted Standby!
+    let directPeersReissued = 0;
+    const promotedRec = activeNodes.get(effectiveTargetId);
+    if (promotedRec && promotedRec.ws && promotedRec.ws.readyState === 1 && directPeerService.isEnabled() && directPeersToReissue.length) {
+      for (const prev of directPeersToReissue) {
+        if (String(prev.ownerId) !== String(ownerId)) continue;
+        const endpoint = directPeerService.getEndpointById(prev.endpointId) || {
+          endpointId: prev.endpointId,
+          acceptUrl: prev.acceptUrl
+        };
+        if (!endpoint || !endpoint.acceptUrl) continue;
+        try {
+          const { session, connectFrame } = await directPeerService.createPeerSession({
+            endpoint,
+            principal: {
+              ownerId: prev.ownerId,
+              tokenId: prev.tokenId,
+              cacheKey: prev.tokenHash || "",
+              allowedDbs: prev.allowedDbs,
+              role: prev.role,
+              keyPrefix: prev.keyPrefix,
+              rateLimitPerMin: prev.rateLimitPerMin,
+              isAdmin: prev.tokenId === "master_admin"
+            },
+            logicalNodeId: String(logicalNodeId),
+            activeNodeId: String(effectiveTargetId),
+            fencingEpoch: nextEpoch,
+            defaultDb: Array.isArray(prev.allowedDbs) && prev.allowedDbs.length ? prev.allowedDbs[0] : 0
+          });
+          if (sendAgentControlFrame(promotedRec, connectFrame)) directPeersReissued++;
+          else directPeerService.revokeSession(session.peerSessionId, "Failed to dispatch post-failover direct grant");
+        } catch {}
+      }
+    }
+
     const summary = {
       logicalNodeId,
       logicalNodeName: primary.nodeName,
@@ -914,6 +1002,9 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
       dbsRestored: restoreRes.dbsRestored,
       keysRestored: restoreRes.keysRestored,
       failedKeys: restoreRes.failedKeys,
+      byoBackupRestored,
+      directPeersRevoked,
+      directPeersReissued,
       tokensMoved,
       switchedAt: nowIso
     };

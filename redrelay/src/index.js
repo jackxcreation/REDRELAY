@@ -6,12 +6,13 @@ const telemetry = require("./telemetry");
 const platform = require("./platform");
 const termuxEnv = require("./termux-env");
 const { BackupManager } = require("./backup-manager");
+const { BackupWorker } = require("./backup-worker");
 const { RedisManager } = require("./redis-manager");
 const { HubUplink } = require("./uplink");
 const { DirectPeerManager, validateDirectAcceptUrl, isPrivateOrReservedIp } = require("./direct-peer-manager");
 
 module.exports = {
   AGENT_VERSION: config.AGENT_VERSION,
-  config, security, telemetry, platform, termuxEnv, BackupManager, RedisManager, HubUplink,
+  config, security, telemetry, platform, termuxEnv, BackupManager, BackupWorker, RedisManager, HubUplink,
   DirectPeerManager, validateDirectAcceptUrl, isPrivateOrReservedIp
 };

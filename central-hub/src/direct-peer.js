@@ -722,6 +722,20 @@ function createDirectPeerService(options) {
     }
   }
 
+  function getEndpointById(endpointId) {
+    return endpointsById.get(String(endpointId || "")) || null;
+  }
+
+  function getActiveSessionsForNode(nodeId) {
+    const out = [];
+    for (const s of sessionsById.values()) {
+      if ((s.activeNodeId === nodeId || s.logicalNodeId === nodeId) && (s.status === "issued" || s.status === "connecting" || s.status === "active")) {
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
   return {
     isEnabled,
     getDisabledReason,
@@ -736,6 +750,8 @@ function createDirectPeerService(options) {
     revokeSession,
     revokeSessionsForToken,
     revokeSessionsForNode,
+    getEndpointById,
+    getActiveSessionsForNode,
     isDbDirectActive,
     getActiveDirectDbs,
     recordDirectPeerStats,

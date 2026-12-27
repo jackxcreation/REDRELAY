@@ -5,6 +5,7 @@ const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDevicePro
 const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require("./security");
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
 const { DirectPeerManager } = require("./direct-peer-manager");
+const { BackupWorker } = require("./backup-worker");
 
 const MAX_WS_BUFFERED_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // Strictly below Hub 8MB maxPayload (prevents WS 1009 uplink crash!)
@@ -52,6 +53,10 @@ class HubUplink {
         }
       }
     });
+    this.backupWorker = new BackupWorker(this.cfg, this.redisMgr);
+    if (this.redisMgr && typeof this.redisMgr.setBackupWorker === "function") {
+      this.redisMgr.setBackupWorker(this.backupWorker);
+    }
   }
 
   getWsEndpoint() {
@@ -78,6 +83,7 @@ class HubUplink {
     for (const rec of this.activeRequests.values()) { try { rec.ctrl.abort(); } catch {} }
     this.activeRequests.clear();
     if (this.directPeerMgr) this.directPeerMgr.revokeAll("Agent shutting down");
+    if (this.backupWorker) this.backupWorker.stop().catch(() => {});
     persistUsage(true);
     if (this.ws) { try { this.ws.close(1000, "Agent shutting down"); } catch {} this.ws = null; }
     this.connected = false;
@@ -281,6 +287,10 @@ class HubUplink {
       if (this.directPeerMgr) this.directPeerMgr.revokePeer(msg.peerSessionId, msg.reason || "Revoked by Hub");
       return;
     }
+    if (msg.type === "backup_config_sync") {
+      if (this.backupWorker) this.backupWorker.applyConfig(msg);
+      return;
+    }
 
     const ctrl = new AbortController();
     const reqRecord = { ctrl, state: "received", startedAt: Date.now(), correlationId };
@@ -319,6 +329,12 @@ class HubUplink {
     const replyErr = (err) => { if (reqId && !ctrl.signal.aborted) { reqRecord.state = "failed"; this.sendJson({ type: "response", reqId, correlationId, ok: false, code: (err && err.statusCode) || 500, errCode: (err && err.code) || undefined, lifecycle: reqRecord.state, error: (err && err.message) || "Agent execution error" }); } };
 
     try {
+      if (msg.type === "backup_restore") {
+        const res = this.backupWorker
+          ? await this.backupWorker.restoreFromBackup(msg)
+          : { ok: false, skipped: true, reason: "backup_worker_unavailable", restoredKeys: 0 };
+        return reqId ? replyOk(res) : this.sendJson({ type: "backup_restore_result", ...res });
+      }
       if (msg.type === "redis_cmd") return replyOk(await this.redisMgr.execCommand(msg.db, msg.cmd, msg.role, msg.sourceTag, msg.isConsoleCli, execOpts));
       if (msg.type === "redis_pipeline") return replyOk(await this.redisMgr.execPipeline(msg.db, msg.commands, msg.role, msg.sourceTag, msg.isConsoleCli, execOpts));
       if (msg.type === "admin_op") {

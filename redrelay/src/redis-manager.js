@@ -31,12 +31,54 @@ class RedisManager {
     this.adminClients = new Map();
     this.aclUserActive = false;
     this.fencingDegraded = false;
+    this._detectedRedisMajor = null;
     this.activeSnapshotExports = 0;
     this.customClientFactory = typeof customClientFactory === "function" ? customClientFactory : null;
     this.customAdminClientFactory = typeof customAdminClientFactory === "function" ? customAdminClientFactory : null;
     this.backupMgr = new BackupManager(cfg, this);
+    this.backupWorker = null;
     this.commandFreq = new Map();
     this.stats = { totalCommands: 0, pipelines: 0, writes: 0, reads: 0, deletes: 0, errors: 0, totalRedisMs: 0 };
+  }
+
+  setBackupWorker(worker) {
+    this.backupWorker = worker || null;
+  }
+
+  // Fire-and-forget async hook for BYO-MongoDB BackupWorker (0ms client RTT impact).
+  _notifyBackupAfterWrite(dbNum, cmdUpper, args) {
+    const bw = this.backupWorker;
+    if (!bw || typeof bw.isEnabled !== "function" || !bw.isEnabled()) return;
+    try {
+      const cu = String(cmdUpper || "").toUpperCase();
+      if (cu === "FLUSHDB") {
+        bw.markFlushDb(dbNum);
+        return;
+      }
+      if (cu === "DEL" || cu === "UNLINK") {
+        for (const k of (args || [])) bw.markDeleted(dbNum, String(k));
+        return;
+      }
+      if ((cu === "RENAME" || cu === "RENAMENX") && Array.isArray(args) && args.length >= 2) {
+        bw.markDeleted(dbNum, String(args[0]));
+        bw.markDirty(dbNum, String(args[1]));
+        return;
+      }
+      if (cu === "COPY" && Array.isArray(args) && args.length >= 2) {
+        bw.markDirty(dbNum, String(args[1]));
+        return;
+      }
+      if (cu === "GETDEL" && Array.isArray(args) && args.length >= 1) {
+        bw.markDeleted(dbNum, String(args[0]));
+        return;
+      }
+      if (isWriteOrDelete(cu)) {
+        const keys = this.extractRedisKeyArgs(cu, args);
+        for (const k of keys) {
+          if (k) bw.markDirty(dbNum, k);
+        }
+      }
+    } catch {}
   }
 
   recordCommandFreq(cmdUpper) {
@@ -757,6 +799,7 @@ class RedisManager {
       if (DELETE_CMDS.has(cmdUpper)) this.stats.deletes++;
       else if (isWrite) this.stats.writes++;
       else this.stats.reads++;
+      if (isWrite) this._notifyBackupAfterWrite(dbNum, cmdUpper, args);
 
       logCommandAudit(this.cfg, (sourceTag || "hub") + cidNote, dbNum, cmdUpper, args, res, redisMs, null);
       return { result: res, ms: redisMs, timings: { redis_ms: redisMs, agent_queue_wait_ms: queueWaitMs, agent_processing_ms: agentMs } };
@@ -826,6 +869,7 @@ class RedisManager {
       if (DELETE_CMDS.has(cu)) this.stats.deletes++;
       else if (isWriteOrDelete(cu)) this.stats.writes++;
       else this.stats.reads++;
+      if (isWriteOrDelete(cu)) this._notifyBackupAfterWrite(dbNum, cu, args);
       logCommandAudit(this.cfg, sourceTag || "pipe", dbNum, cu, args, val, redisMs, null);
       return val;
     });
