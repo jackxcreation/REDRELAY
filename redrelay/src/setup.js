@@ -11,6 +11,8 @@ const { collectTelemetry } = require("./telemetry");
 const {
   detectPlatform,
   hasCommand,
+  findNativeRedisBinary,
+  installPortableWindowsRedis,
   detectRedisBackend,
   setupPcAutostart
 } = require("./platform");
@@ -288,12 +290,61 @@ function setupTermuxBoot() {
 // ==============================================================================
 // PC (WINDOWS / LINUX / MACOS) SETUP STEPS
 // ==============================================================================
-async function ensurePcRedisEngine(plat, cfg) {
-  let backend = detectRedisBackend({ platformInfo: plat });
+async function ensurePcRedisEngine(plat, cfg, opts) {
+  const o = opts || {};
+  const detectNativeFn = o.findNativeRedisBinary || findNativeRedisBinary;
+  const installWinPortableFn = o.installPortableWindowsRedis || installPortableWindowsRedis;
+  const detectBackendFn = o.detectRedisBackend || detectRedisBackend;
+  const saveCfgFn = o.saveConfig || saveConfig;
+
+  if (plat.osFamily === "windows") {
+    const existingNative = detectNativeFn({ platformInfo: plat });
+    if (existingNative) {
+      const backend = { type: "native", binary: existingNative, osFamily: "windows" };
+      cfg.redisBackend = "native";
+      cfg.redisUseUnixSocket = false;
+      saveCfgFn(cfg);
+      say(C.g + "  OK: Local Redis backend ready -> NATIVE (" + existingNative + ")" + C.n);
+      return { ok: true, backend };
+    }
+
+    say(C.c + "  No native redis-server.exe found in PATH or ~/.redrelay/bin/redis/ — auto-installing portable Windows Redis (zero-admin)..." + C.n);
+    const portable = await installWinPortableFn({
+      onLog: (msg) => say(C.c + "  -> " + msg + C.n)
+    });
+    if (portable && portable.ok && portable.binary) {
+      const backend = { type: "native", binary: portable.binary, osFamily: "windows" };
+      cfg.redisBackend = "native";
+      cfg.redisUseUnixSocket = false;
+      saveCfgFn(cfg);
+      say(C.g + "  OK: Portable Windows Redis installed -> " + portable.binary + C.n);
+      return { ok: true, backend };
+    }
+
+    say(C.y + "  WARN: Portable Windows Redis download failed (" + ((portable && portable.error) || "unknown error") + "). Checking Docker/WSL fallbacks..." + C.n);
+    const fallback = detectBackendFn({ platformInfo: plat });
+    if (fallback.type !== "missing") {
+      cfg.redisBackend = fallback.type;
+      cfg.redisUseUnixSocket = false;
+      saveCfgFn(cfg);
+      say(C.g + "  OK: Local Redis fallback ready -> " + fallback.type.toUpperCase() + (fallback.binary ? (" (" + fallback.binary + ")") : "") + C.n);
+      return { ok: true, backend: fallback };
+    }
+
+    say("\n" + C.y + C.b + "  [PC REDIS REQUIRED]" + C.n + " Portable download failed and no Docker/WSL Redis fallback was found.");
+    say("  Choose ANY ONE option on Windows, then run " + C.g + "redrelay start" + C.n + ":");
+    say("    Option A (Retry portable): Check internet access and re-run " + C.g + "redrelay setup" + C.n);
+    say("    Option B (Docker Desktop): Start Docker Desktop — RedRelay auto-runs redis:7-alpine.");
+    say("    Option C (WSL2 Ubuntu)   : wsl sudo apt update && wsl sudo apt install -y redis-server");
+    say("    Option D (Manual Winget) : winget install -e --id Redis.Redis (may require Admin/UAC)\n");
+    return { ok: false, backend: fallback };
+  }
+
+  let backend = detectBackendFn({ platformInfo: plat });
   if (backend.type !== "missing") {
     cfg.redisBackend = backend.type;
     cfg.redisUseUnixSocket = false;
-    saveConfig(cfg);
+    saveCfgFn(cfg);
     say(C.g + "  OK: Local Redis backend ready -> " + backend.type.toUpperCase() + (backend.binary ? (" (" + backend.binary + ")") : "") + C.n);
     return { ok: true, backend };
   }
@@ -303,38 +354,27 @@ async function ensurePcRedisEngine(plat, cfg) {
   if (plat.osFamily === "macos" && hasBin("brew")) {
     say(C.c + "  -> Installing Redis via Homebrew (brew install redis)..." + C.n);
     spawnSync("brew", ["install", "redis"], { stdio: "inherit" });
-    backend = detectRedisBackend({ platformInfo: plat });
+    backend = detectBackendFn({ platformInfo: plat });
   } else if (plat.osFamily === "linux") {
     const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
     if (isRoot && hasBin("apt-get")) {
       say(C.c + "  -> Installing redis-server via apt-get..." + C.n);
       spawnSync("apt-get", ["update", "-y"], { stdio: "ignore" });
       spawnSync("apt-get", ["install", "-y", "redis-server"], { stdio: "inherit" });
-      backend = detectRedisBackend({ platformInfo: plat });
-    }
-  } else if (plat.osFamily === "windows") {
-    if (hasBin("winget")) {
-      say(C.c + "  -> Installing Redis on Windows via winget (Redis.Redis)..." + C.n);
-      spawnSync("winget", ["install", "-e", "--id", "Redis.Redis", "--accept-package-agreements", "--accept-source-agreements"], { stdio: "inherit", timeout: 120000 });
-      backend = detectRedisBackend({ platformInfo: plat });
+      backend = detectBackendFn({ platformInfo: plat });
     }
   }
 
   if (backend.type !== "missing") {
     cfg.redisBackend = backend.type;
     cfg.redisUseUnixSocket = false;
-    saveConfig(cfg);
+    saveCfgFn(cfg);
     say(C.g + "  OK: Redis backend installed -> " + backend.type.toUpperCase() + C.n);
     return { ok: true, backend };
   }
 
   say("\n" + C.y + C.b + "  [PC REDIS REQUIRED]" + C.n + " Automatic install could not finish without admin/Docker.");
-  if (plat.osFamily === "windows") {
-    say("  Choose ANY ONE option on Windows, then run " + C.g + "redrelay start" + C.n + ":");
-    say("    Option A (Docker Desktop): Start Docker Desktop — RedRelay auto-runs redis:7-alpine.");
-    say("    Option B (WSL2 Ubuntu)   : wsl sudo apt update && wsl sudo apt install -y redis-server");
-    say("    Option C (Native Winget) : winget install -e --id Redis.Redis\n");
-  } else if (plat.osFamily === "macos") {
+  if (plat.osFamily === "macos") {
     say("  Run: " + C.g + "brew install redis" + C.n + " (or start Docker Desktop), then run " + C.g + "redrelay start" + C.n + "\n");
   } else {
     say("  Run: " + C.g + "sudo apt install -y redis-server" + C.n + " (or start Docker), then run " + C.g + "redrelay start" + C.n + "\n");
@@ -537,11 +577,11 @@ async function runFullSetup(opts) {
     if (!cfg.linked || options.forceRelink) pairResult = await runBrowserPairing(cfg);
     else say(C.g + "  OK: Already linked as " + cfg.nodeId + " (@" + cfg.ownerUsername + ")." + C.n);
 
-    logStep(4, 4, "Starting detached background PC supervisor & connecting WSS...");
+    logStep(4, 4, "Starting local Redis & detached background PC supervisor (connecting WSS)...");
     if (cfg.linked && redisReady.ok) {
       const pid = launchDetachedDaemon();
       let alive = false;
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 10; i++) {
         await sleep(1000);
         if (isDaemonRunning()) { alive = true; if (i >= 2) break; }
       }
@@ -553,7 +593,7 @@ async function runFullSetup(opts) {
       say(C.c + "  Dashboard : " + cfg.hubUrl + C.n);
       say(C.c + "  Commands  : redrelay status | stats | logs | doctor --net | stop\n" + C.n);
     } else if (cfg.linked && !redisReady.ok) {
-      say(C.y + "\n  PC is linked to @" + cfg.ownerUsername + "! Install one of the Redis options above, then run: redrelay start\n" + C.n);
+      say(C.y + "\n  PC is linked to @" + cfg.ownerUsername + "! Resolve the Redis option above, then run: redrelay start\n" + C.n);
     } else if (pairResult.status !== "deferred" && pairResult.status !== "rejected") {
       say(C.y + "\n  PC setup ready! Finish linking anytime with: redrelay link\n" + C.n);
     }

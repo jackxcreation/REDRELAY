@@ -61,6 +61,7 @@ if (require.main === module || process.argv[2] === "_supervisor") {
     if (sup.stopping) return;
     const logFd = fs.openSync(AGENT_LOG_FILE, "a");
     const child = spawn(process.execPath, [binPath, "_daemon"], {
+      windowsHide: true,
       stdio: ["ignore", logFd, logFd],
       env: { ...process.env, REDRELAY_SUPERVISED: "1" }
     });

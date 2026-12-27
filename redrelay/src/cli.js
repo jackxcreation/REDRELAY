@@ -9,7 +9,7 @@ const {
 } = require("./config");
 const { collectTelemetry } = require("./telemetry");
 const { RedisManager } = require("./redis-manager");
-const { runFullSetup, runBrowserPairing, launchDetachedDaemon } = require("./setup");
+const { runFullSetup, runBrowserPairing, launchDetachedDaemon, ensurePcRedisEngine } = require("./setup");
 const { detectTermuxSource, checkCompanionAppInstalled } = require("./termux-env");
 const { detectPlatform, detectRedisBackend, getPcStartupPath, removePcAutostart } = require("./platform");
 const renderPlatform = require("./platforms/render");
@@ -97,8 +97,11 @@ async function handleBackupCli(args) {
 
 async function showStatus() {
   const cfg = loadConfig(), pid = isDaemonRunning(), rt = readJsonSafe(RUNTIME_FILE, null), priv = cfg.telemetry || {};
+  const plat = detectPlatform();
+  const rb = detectRedisBackend({ platformInfo: plat });
   console.log("\n" + C.c + "================ REDRELAY NODE STATUS (v" + AGENT_VERSION + ") ================" + C.n);
   console.log("  Daemon     : " + (pid ? C.g + "RUNNING (PID " + pid + ")" + C.n : C.r + "STOPPED" + C.n));
+  console.log("  Redis      : " + (rb.type !== "missing" ? C.g + rb.type.toUpperCase() + (rb.binary ? (" (" + rb.binary + ")") : "") + C.n : C.y + "MISSING (run: redrelay setup)" + C.n));
   console.log("  Hub URL    : " + C.c + cfg.hubUrl + C.n);
   console.log("  Linked     : " + (cfg.linked ? C.g + "YES (" + cfg.nodeId + " | @" + cfg.ownerUsername + ")" + C.n : C.y + "NO (run: redrelay link)" + C.n));
   console.log("  Durability : AOF=" + (cfg.aofEnabled !== false ? "everysec" : "OFF") + " | Policy=" + cfg.redisEvictionPolicy + " | BackupEvery=" + cfg.backupIntervalMin + "m");
@@ -281,7 +284,22 @@ async function runCli(argv) {
   if (hubIdx >= 0 && !hubArg) { console.log(C.r + "Usage: --hub <url>" + C.n); process.exitCode = 1; return; }
   switch (cmd) {
     case "setup": if (githubPlatform.isGithubEnv()) { console.log("GitHub Actions detected — run: npx redrelay start"); return; } if (renderPlatform.isRenderEnv()) return renderPlatform.prepareBuild(); return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null, noClear: rest.includes("--no-clear"), forceNonFdroid: rest.includes("--force") });
-    case "start": { if (githubPlatform.isGithubEnv()) return githubPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); if (renderPlatform.isRenderEnv()) return renderPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); const cfg = loadConfig(); if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null }); console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n); return; }
+    case "start": {
+      if (githubPlatform.isGithubEnv()) return githubPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null });
+      if (renderPlatform.isRenderEnv()) return renderPlatform.runStart({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null });
+      const cfg = loadConfig();
+      if (!cfg.linked) return runFullSetup({ hubUrl: hubArg ? validateConfigPatch("hubUrl", hubArg) : null });
+      const plat = detectPlatform();
+      if (plat.osFamily === "windows" && ["auto", "native"].includes(String(cfg.redisBackend || "auto").toLowerCase())) {
+        const redisReady = await ensurePcRedisEngine(plat, cfg);
+        if (!redisReady.ok) {
+          process.exitCode = 1;
+          return;
+        }
+      }
+      console.log(C.g + "Started (PID: " + launchDetachedDaemon() + ")." + C.n);
+      return;
+    }
     case "stop": return stopDaemon();
     case "restart": stopDaemon(); console.log(C.g + "Restarted (PID: " + launchDetachedDaemon() + ")." + C.n); return;
     case "status": return showStatus();

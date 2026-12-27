@@ -76,6 +76,18 @@ function hasCommand(binName, opts) {
   }
 }
 
+const WINDOWS_PORTABLE_REDIS_URL = "https://github.com/tporadowski/redis/releases/download/v5.0.14.1/Redis-x64-5.0.14.1.zip";
+
+function getWindowsPortableRedisDir(opts) {
+  const o = opts || {};
+  const home = o.homedir || os.homedir();
+  return o.targetDir || path.join(home, ".redrelay", "bin", "redis");
+}
+
+function getWindowsPortableRedisBinary(opts) {
+  return path.join(getWindowsPortableRedisDir(opts), "redis-server.exe");
+}
+
 function findNativeRedisBinary(opts) {
   const o = opts || {};
   const plat = o.platform || process.platform;
@@ -92,7 +104,8 @@ function findNativeRedisBinary(opts) {
 
   if (plat === "win32") {
     const commonPaths = [
-      path.join(os.homedir(), ".redrelay", "bin", "redis-server.exe"),
+      getWindowsPortableRedisBinary(o),
+      path.join(o.homedir || os.homedir(), ".redrelay", "bin", "redis-server.exe"),
       "C:\\Program Files\\Redis\\redis-server.exe",
       "C:\\Program Files\\Memurai\\memurai.exe",
       "C:\\ProgramData\\chocolatey\\bin\\redis-server.exe"
@@ -102,6 +115,85 @@ function findNativeRedisBinary(opts) {
     }
   }
   return null;
+}
+
+async function installPortableWindowsRedis(opts) {
+  const o = opts || {};
+  const targetDir = getWindowsPortableRedisDir(o);
+  const targetBin = path.join(targetDir, "redis-server.exe");
+  const exists = o.existsSync || fs.existsSync;
+  const sp = o.spawnSync || spawnSync;
+  const fetchFn = o.fetchFn || globalThis.fetch;
+  const url = o.url || WINDOWS_PORTABLE_REDIS_URL;
+  const timeoutMs = Number(o.timeoutMs || 90000);
+  const log = typeof o.onLog === "function" ? o.onLog : () => {};
+
+  if (exists(targetBin)) {
+    return { ok: true, binary: targetBin, dir: targetDir, downloaded: false };
+  }
+  if (typeof fetchFn !== "function") {
+    return { ok: false, error: "Node.js built-in fetch is unavailable (Node >= 20 required)" };
+  }
+
+  fs.mkdirSync(targetDir, { recursive: true });
+  const zipPath = path.join(os.tmpdir(), "redrelay-redis-win-" + process.pid + "-" + Date.now() + ".zip");
+
+  try {
+    log("Downloading portable Windows Redis from " + url + " ...");
+    const resp = await fetchFn(url, {
+      redirect: "follow",
+      signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined
+    });
+    if (!resp || !resp.ok) {
+      throw new Error("HTTP " + (resp ? resp.status : "error") + " downloading portable Windows Redis");
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 100 * 1024) {
+      throw new Error("Downloaded archive is unexpectedly small (" + buf.length + " bytes)");
+    }
+    fs.writeFileSync(zipPath, buf);
+
+    log("Extracting portable Windows Redis to " + targetDir + " ...");
+    const escPs = (p) => String(p).replace(/'/g, "''");
+    const psCmd = "Expand-Archive -LiteralPath '" + escPs(zipPath) + "' -DestinationPath '" + escPs(targetDir) + "' -Force";
+    const ex = sp("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psCmd], {
+      encoding: "utf8",
+      timeout: 60000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    if (!ex || ex.error || ex.status !== 0) {
+      const detail = String((ex && ex.stderr) || (ex && ex.stdout) || (ex && ex.error && ex.error.message) || ("exit " + (ex ? ex.status : "?"))).trim();
+      throw new Error("Expand-Archive failed: " + detail);
+    }
+
+    // Handle archives that wrap contents inside a single top-level directory
+    if (!exists(targetBin) && fs.existsSync(targetDir)) {
+      const entries = fs.readdirSync(targetDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const subDir = path.join(targetDir, entry.name);
+        const nestedBin = path.join(subDir, "redis-server.exe");
+        if (exists(nestedBin)) {
+          for (const item of fs.readdirSync(subDir)) {
+            const dest = path.join(targetDir, item);
+            if (!fs.existsSync(dest)) fs.renameSync(path.join(subDir, item), dest);
+          }
+          break;
+        }
+      }
+    }
+
+    if (!exists(targetBin)) {
+      throw new Error("redis-server.exe not found after extracting archive to " + targetDir);
+    }
+
+    return { ok: true, binary: targetBin, dir: targetDir, downloaded: true };
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) };
+  } finally {
+    try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch {}
+  }
 }
 
 function isDockerDaemonRunning(opts) {
@@ -248,7 +340,11 @@ function removePcAutostart(opts) {
 module.exports = {
   detectPlatform,
   hasCommand,
+  WINDOWS_PORTABLE_REDIS_URL,
+  getWindowsPortableRedisDir,
+  getWindowsPortableRedisBinary,
   findNativeRedisBinary,
+  installPortableWindowsRedis,
   isDockerDaemonRunning,
   hasWslRedis,
   detectRedisBackend,

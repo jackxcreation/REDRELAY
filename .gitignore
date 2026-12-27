@@ -1,4 +1,4 @@
-node_modules/
+﻿node_modules/
 .env
 *.env
 *.log
@@ -87,3 +87,4 @@ reliability-results/
 txt/
 *.js.txt
 
+publish-py.ps1
