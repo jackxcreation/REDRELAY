@@ -9,7 +9,6 @@ const { WebSocketServer } = require("ws");
 
 const { RedRelayClient, RedRelayPeerServer } = require("../src/index");
 const { DirectPeerManager } = require("../../redrelay/src/direct-peer-manager");
-const { createDirectPeerService } = require("../../central-hub/src/direct-peer");
 
 function createFakeRedisMgr() {
   const store = new Map(); // db -> Map<k, v>
@@ -45,21 +44,91 @@ function createFakeRedisMgr() {
   };
 }
 
-function genHubKeys() {
+function b64url(input) {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+// Self-contained Ed25519 grant/JWKS issuer so redrelay-sdk tests never depend
+// on central-hub (or mongoose) when CI runs inside redrelay-sdk/.
+function createTestDirectGrantIssuer() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync("ed25519");
+  const kid = "hub-k1";
+  const issuer = "redrelay-hub";
+  const audience = "redrelay-peer";
+  const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString("utf8");
+  const publicKeyJwk = { ...publicKey.export({ format: "jwk" }), kid, alg: "EdDSA", use: "sig" };
+
   return {
-    DIRECT_PEER_KEY_ID: "hub-k1",
-    DIRECT_PEER_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "pem" }).toString("utf8"),
-    DIRECT_PEER_PUBLIC_KEY: publicKey.export({ type: "spki", format: "pem" }).toString("utf8"),
-    DIRECT_PEER_ISSUER: "redrelay-hub",
-    DIRECT_PEER_AUDIENCE: "redrelay-peer"
+    getPublicKeyInfo() {
+      return { kid, issuer, audience, publicKeyPem, publicKeyJwk };
+    },
+    issue({ ownerId, tokenId, directAcceptUrl, allowedDbs, role, keyPrefix, rateLimitPerMin, logicalNodeId, activeNodeId, fencingEpoch }) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const endpointId = "ep_" + crypto.randomBytes(8).toString("hex");
+      const peerSessionId = "dps_" + crypto.randomBytes(10).toString("hex");
+      const claims = {
+        iss: issuer,
+        aud: audience,
+        iat: nowSec,
+        nbf: nowSec,
+        exp: nowSec + 30,
+        jti: crypto.randomBytes(16).toString("hex"),
+        peerSessionId,
+        ownerId: String(ownerId),
+        tokenId: String(tokenId),
+        logicalNodeId: String(logicalNodeId),
+        activeNodeId: String(activeNodeId),
+        allowedDbs,
+        role,
+        keyPrefix: keyPrefix || "",
+        rateLimitPerMin: rateLimitPerMin || 3000,
+        fencingEpoch: Number(fencingEpoch || 1),
+        endpointId
+      };
+      const header = { alg: "EdDSA", typ: "JWT", kid };
+      const signingInput = b64url(JSON.stringify(header)) + "." + b64url(JSON.stringify(claims));
+      const sig = crypto.sign(null, Buffer.from(signingInput, "utf8"), privateKey);
+      const token = signingInput + "." + b64url(sig);
+      const expiresAt = new Date((nowSec + 30) * 1000).toISOString();
+
+      return {
+        endpoint: { endpointId, acceptUrl: directAcceptUrl },
+        session: { peerSessionId, allowedDbs, role, keyPrefix: keyPrefix || "", rateLimitPerMin: claims.rateLimitPerMin },
+        grant: { token, expiresAt, claims },
+        connectFrame: {
+          type: "direct_peer_connect",
+          peerSessionId,
+          endpointId,
+          acceptUrl: directAcceptUrl,
+          jwt: token,
+          kid,
+          expiresAt,
+          grant: {
+            peerSessionId,
+            ownerId: claims.ownerId,
+            tokenId: claims.tokenId,
+            logicalNodeId: claims.logicalNodeId,
+            activeNodeId: claims.activeNodeId,
+            allowedDbs,
+            role,
+            keyPrefix: keyPrefix || "",
+            rateLimitPerMin: claims.rateLimitPerMin,
+            fencingEpoch: claims.fencingEpoch,
+            endpointId
+          }
+        }
+      };
+    }
   };
 }
 
 describe("Smart Hybrid Routing E2E (Gates 1, 2, 5, 6)", () => {
   it("Gate 1 & 5 & 6: Direct WSS succeeds E2E, multiplexes DBs with independent keyPrefix enforcement, and emits direct_peer_stats", async () => {
-    const hubEnv = genHubKeys();
-    const directSvc = createDirectPeerService({ env: hubEnv, persistToDb: false, allowNonPublicForTest: true });
+    const grantIssuer = createTestDirectGrantIssuer();
     const fakeRedis = createFakeRedisMgr();
 
     // User backend HTTP server with RedRelayPeerServer attached
@@ -90,16 +159,19 @@ describe("Smart Hybrid Routing E2E (Gates 1, 2, 5, 6)", () => {
       ws.on("message", async (raw) => {
         const msg = JSON.parse(raw.toString("utf8"));
         if (msg.type === "direct_peer_register") {
-          const ep = await directSvc.registerEndpoint({ ownerId: "u1", tokenId: "t1", directAcceptUrl: msg.directAcceptUrl });
-          const { session, grant, connectFrame } = await directSvc.createPeerSession({
-            endpoint: ep,
-            principal: { ownerId: "u1", tokenId: "t1", allowedDbs: [0, 1], role: "readwrite", keyPrefix: "app:", rateLimitPerMin: 3000 },
+          const { endpoint: ep, session, grant, connectFrame } = grantIssuer.issue({
+            ownerId: "u1",
+            tokenId: "t1",
+            directAcceptUrl: msg.directAcceptUrl,
+            allowedDbs: [0, 1],
+            role: "readwrite",
+            keyPrefix: "app:",
+            rateLimitPerMin: 3000,
             logicalNodeId: "nd_e2e",
             activeNodeId: "nd_e2e",
-            fencingEpoch: 2,
-            defaultDb: 0
+            fencingEpoch: 2
           });
-          const pub = directSvc.getPublicKeyInfo();
+          const pub = grantIssuer.getPublicKeyInfo();
           ws.send(JSON.stringify({
             id: msg.id, ok: true, type: "direct_peer_registered", enabled: true,
             endpointId: ep.endpointId, peerSessionId: session.peerSessionId,

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔌 `redrelay-sdk` — Node.js, Real-Time Pub/Sub & Edge Client (`v3.1.1`)
+# 🔌 `redrelay-sdk` — Node.js, Direct WSS, Pub/Sub & Edge Client (`v3.2.0`)
 
 ### Persistent TLS WebSocket, Real-Time Pub/Sub, `ioredis`-Compatible API & Cloudflare/Vercel Edge Client — Powered by a Single `REDRELAY_URI`
 
@@ -15,7 +15,7 @@
 
 </div>
 
-> **Version note:** This README documents source version **`v3.1.1`** (the `version` in this package's `package.json`). The npm badge above shows the latest version actually published to npm, which may lag the source version until the next publish.
+> **Version note:** This README documents source version **`v3.2.0`** (the `version` in this package's `package.json`). The npm badge above shows the latest version actually published to npm, which may lag the source version until the next publish.
 
 ---
 
@@ -25,6 +25,7 @@ Connect your Node.js, TypeScript, or Edge backend to your private **RedRelay Edg
 
 > ⚠️ **Do not run a 24×7 Redis node on GitHub Actions.** GitHub Actions is a CI service, not a hosting platform; long-running nodes there violate its terms and accounts have been banned for it. Run your node on Termux/a spare phone, a PC/VPS, or Render instead.
 
+* **⚡ Smart Hybrid Direct Routing (`RedRelayPeerServer`, `v3.2.0`):** Attach `/redrelay-peer` to your existing Node.js `http.Server` so your Edge Node connects **directly** over authenticated `wss://` using short-lived (30s) Ed25519 JWT grants (one-time `jti` replay protection, multiplexed per-command `db` framing) — with automatic **3-second fallback** to the Hub Relay if direct connect fails or drops.
 * **1 Runtime Dependency:** Only `ws` for the Node.js WebSocket client — lightweight and fast to install. The Edge client has **zero** dependencies (pure Web `fetch()`).
 * **`ioredis`-Compatible API:** Use `RedRelayIORedis` with familiar methods — strings, hashes, lists, sets, sorted sets, `pipeline()`, and `multi().exec()` (full table below). It covers the common command surface, not 100% of `ioredis` (no Cluster mode); `call()` is the escape hatch for anything else the Hub allows.
 * **Real-Time Redis Pub/Sub (since `v3.1.0`):** `publish`, `subscribe`, `unsubscribe`, `psubscribe`, `punsubscribe`, `message`/`pmessage` events, and **automatic re-subscribe on reconnect**.
@@ -45,7 +46,7 @@ Requires **Node.js >= 20** for the WebSocket client. The package is CommonJS; na
 
 | Import | What you get |
 | :--- | :--- |
-| `redrelay-sdk` | Everything: `RedRelayClient`, `RedRelayIORedis`, `RedRelayEdgeClient`, `SDK_VERSION`, `DEFAULT_CENTRAL_HUB_URL`, `parseRedRelayUri`, `buildRedRelayUri`, `maskRedRelayUri` |
+| `redrelay-sdk` | Everything: `RedRelayClient`, `RedRelayIORedis`, `RedRelayEdgeClient`, `RedRelayPeerServer`, `SDK_VERSION`, `DEFAULT_CENTRAL_HUB_URL`, `parseRedRelayUri`, `buildRedRelayUri`, `maskRedRelayUri` |
 | `redrelay-sdk/edge` | `RedRelayEdgeClient` only (no `ws` pulled in — use this on Edge runtimes) |
 | `redrelay-sdk/package.json` | Package metadata |
 

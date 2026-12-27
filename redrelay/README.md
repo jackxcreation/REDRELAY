@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.2.8` · Platform `v8.3`)
+# ⚡ `redrelay` — Autonomous Edge Redis Agent & CLI (`v3.3.0`)
 
 ### Turn Any Android Phone (Termux), PC/VPS, or Render Container Into a Private Redis 7/8 Cloud Node — With Zero Open Ports
 
@@ -29,8 +29,11 @@ npm install -g redrelay@latest
 
 ---
 
-## ✨ What's New With Platform `v8.3`
+## ✨ What's New in `v3.3.0`
 
+* **⚡ Smart Hybrid Direct Peer Transport (`DirectPeerManager`):** Accepts Hub-issued `direct_peer_connect` grants to open outbound `wss://` peer pipes straight to your hosted backend's `/redrelay-peer` listener (eliminating the Hub hop for hot traffic). Sends Ed25519 JWT strictly in `Authorization: Bearer <jwt>`, enforces strict IPv4/IPv6 SSRF protection with socket IP pinning & preserved TLS SNI, enforces per-node peer caps (default 8 / hard cap 16 PC, default 4 / hard cap 8 Termux), binds per-peer `allowedDbs` / `role` / `keyPrefix` / `rateLimitPerMin` / `fencingEpoch`, and streams aggregated `direct_peer_stats` every 8s.
+* **🗄️ Zero-Impact BYO-MongoDB & Turso Cloud Backup (`BackupWorker`):** Receives encrypted-at-rest config via `backup_config_sync` (`backupProvider: "none" | "mongodb" | "turso"`). Tracks mutated/deleted keys asynchronously after Redis returns `OK`, coalesces rapid writes, flushes every 3s (or 100 dirty keys) via MongoDB `bulkWrite()` or Turso LibSQL HTTP `/v2/pipeline` (`INSERT ... ON CONFLICT DO UPDATE`), includes a circuit breaker (3 failures, 30s cooldown), and supports exact-type + TTL recovery via `restoreFromBackup()` (`DUMP` + `PTTL` → `RESTORE ... REPLACE`).
+* **🔐 Stable Device Fingerprinting (`getDeviceFingerprint` / `computeFingerprint`):** Computes a deterministic 64-char lowercase hex `sha256("redrelay-fp-v1:" + platform + ":" + rawId)` from Windows `MachineGuid` (fallback PowerShell/WMIC), Linux `/etc/machine-id` (or `/var/lib/dbus/machine-id`), macOS `IOPlatformUUID`, or a persisted Termux UUID in `~/.redrelay-device-id`. Sent during pairing and `agent_hello` so reinstalling `redrelay` automatically reclaims your existing node with zero duplicates (raw hardware IDs are never logged or transmitted).
 * **📡 Real-Time Redis Pub/Sub Support (Hub-Brokered):** Connected apps can now run `PUBLISH`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`, `PUNSUBSCRIBE`, and `PUBSUB` over WSS & HTTP without adding blocking load to your phone/PC Redis process — and active subscriptions survive 1-Click Live Switch & Failover.
 * **🗄️ Personal BYO MongoDB Snapshot Storage:** Link your own free MongoDB Atlas URI in Console **Settings** so your node's encrypted cloud failover snapshots and changeover bridge OpLogs store directly in your own database (up to **64 MB** per snapshot, **0 bytes** on shared Hub Atlas).
 * **🌐 Multi-Language Client Ecosystem:** Pair your node once and query it from **Node.js** (`RedRelayIORedis` / `RedRelayClient`), **Python 3.9+** (`redrelay-py`, zero dependencies), **Cloudflare Workers / Vercel Edge** (`RedRelayEdgeClient`), or direct HTTP/cURL.
@@ -229,22 +232,28 @@ The CLI above is the primary interface, but the package also exports its buildin
 
 ```js
 const {
-  AGENT_VERSION,   // string — agent version, e.g. "3.2.8"
-  config,          // loadConfig / saveConfig / validateConfigPatch / validateHubUrl /
-                   // getDeviceProfile / initDeviceProfileAsync / isTermuxEnv /
-                   // isDaemonRunning / acquireDaemonLock / releaseDaemonLock + path constants
-  security,        // isCommandAllowed / isWriteOrDelete / runWithGuard (thermal & concurrency guard) /
-                   // initAudit / writeAudit / logCommandAudit / getAuditRing / updateGuardPolicy
-  telemetry,       // collectTelemetry / getThermalSnapshot / recordAgentTraffic / persistUsage
-  platform,        // detectPlatform / detectRedisBackend / findNativeRedisBinary /
-                   // setupPcAutostart / removePcAutostart / getPcStartupPath
-  termuxEnv,       // detectTermuxSource / checkCompanionAppInstalled / resolveFdroidApkInfo /
-                   // downloadFdroidApk / launchTermuxBootOnce
-  BackupManager,   // new BackupManager(cfg, redisMgr) — createBackup / verifyBackup /
-                   // restoreBackup / getStatus
-  RedisManager,    // new RedisManager(cfg) — local Redis lifecycle, ACL provisioning,
-                   // guarded command execution, fencing, snapshots (rm.backupMgr)
-  HubUplink        // new HubUplink(cfg, redisMgr, onStateChange) — start() / stop() / getStatus()
+  AGENT_VERSION,        // string — agent version, e.g. "3.3.0"
+  config,               // loadConfig / saveConfig / validateConfigPatch / validateHubUrl /
+                        // getDeviceProfile / initDeviceProfileAsync / isTermuxEnv /
+                        // isDaemonRunning / acquireDaemonLock / releaseDaemonLock + path constants
+  security,             // isCommandAllowed / isWriteOrDelete / runWithGuard (thermal & concurrency guard) /
+                        // initAudit / writeAudit / logCommandAudit / getAuditRing / updateGuardPolicy
+  telemetry,            // collectTelemetry / getThermalSnapshot / recordAgentTraffic / persistUsage
+  platform,             // detectPlatform / detectRedisBackend / findNativeRedisBinary /
+                        // setupPcAutostart / removePcAutostart / getPcStartupPath
+  termuxEnv,            // detectTermuxSource / checkCompanionAppInstalled / resolveFdroidApkInfo /
+                        // downloadFdroidApk / launchTermuxBootOnce
+  BackupManager,        // new BackupManager(cfg, redisMgr) — createBackup / verifyBackup /
+                        // restoreBackup / getStatus
+  BackupWorker,         // BYO-MongoDB & Turso batched async dirty-key backup + restoreFromBackup()
+  DirectPeerManager,    // Outbound Direct WSS peer manager (SSRF-pinned, per-peer ACL/rate-limit)
+  validateDirectAcceptUrl,
+  isPrivateOrReservedIp,
+  getDeviceFingerprint, // Stable 64-char SHA-256 device fingerprint (never exposes raw hardware ID)
+  computeFingerprint,   // Pure sha256("redrelay-fp-v1:" + platform + ":" + rawId) helper
+  RedisManager,         // new RedisManager(cfg) — local Redis lifecycle, ACL provisioning,
+                        // guarded command execution, fencing, snapshots (rm.backupMgr)
+  HubUplink             // new HubUplink(cfg, redisMgr, onStateChange) — start() / stop() / getStatus()
 } = require("redrelay");
 
 const cfg = config.loadConfig();

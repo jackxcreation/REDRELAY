@@ -48,6 +48,27 @@ Related packages (separate folders/repos, documented in their own READMEs): the 
 
 ## Features actually in this codebase
 
+### Smart Hybrid Direct Peer Routing & JWKS
+
+- Ed25519 (EdDSA) keypair loading (`src/direct-peer.js`) with `kid` support. If signing keys are omitted or invalid, Direct Mode disables cleanly while Hub Relay remains 100% active.
+- Public JWKS endpoints: `GET /.well-known/jwks.json` and `GET /api/public/direct-peer/jwks`.
+- Mints short-lived (30s) one-time JWT peer grants (`jti`, `peerSessionId`, `ownerId`, `tokenId`, `logicalNodeId`, `activeNodeId`, `allowedDbs`, `role`, `keyPrefix`, `rateLimitPerMin`, `fencingEpoch`, `endpointId`) and enforces strict SSRF protection on `directAcceptUrl` (`wss://`, port `443`, `/redrelay-peer`, public DNS only).
+- DNS TXT domain-ownership checks are gated behind `DIRECT_PEER_REQUIRE_DNS_TXT` (`false` by default for `*.onrender.com` / Vercel / Railway staging; set `true` for production custom domains).
+- Automatically disables and invalidates Hub hot-cache for any logical DB with an active Direct peer, guards slow clients via `ws.bufferedAmount` backpressure checks, and records periodic `direct_peer_stats` telemetry.
+
+### BYO-MongoDB & Turso Cloud Backup + Direct-Aware Failover
+
+- Users can choose `"none"`, `"mongodb"`, or `"turso"` via `GET/POST /api/storage/backup-config` (Web Console & Android Settings).
+- `byoMongoUri` and `tursoAuthToken` are encrypted at rest with AES-256-GCM + AAD (`HUB_ENCRYPTION_KEY`) and **never** returned in API responses or logs (only `{ ok, backupEnabled, backupProvider, maskedHost }`).
+- `tursoUrl` (`https://*.turso.io` or `libsql://*.turso.io`, normalized to `https://`) and `byoMongoUri` are validated with strict SSRF checks.
+- Over the authenticated Hub-to-Edge WSS channel, `backup_config_sync` pushes decrypted config **only** to that owner's authenticated Edge Nodes.
+- **Direct-Aware Failover (`src/failover.js`):** When a Primary fails and a Standby is promoted, the Hub revokes old Primary Direct Peer sessions (`direct_peer_revoke`), triggers `backup_restore` when BYO backup is enabled, and issues fresh Ed25519 grants (`direct_peer_connect`) bound to the new `fencingEpoch`.
+
+### Owner-Scoped Device Fingerprinting & Auto-Reclaim
+
+- `NodeSchema` stores `deviceFingerprint` (64-char hex SHA-256) with a partial compound index `{ ownerId: 1, deviceFingerprint: 1 }`.
+- Pairing (`/api/pair/init`, `/api/pair/approve`, `/api/pair/poll/:pairingId`) and `agent_hello` support auto-reclaim matching **strictly both** `{ ownerId, deviceFingerprint }` (never `deviceFingerprint` alone, preventing cross-account hijacking on resold devices). Reinstalls reuse the existing `nodeId`, rotate `nodeSecretHash`, and return `{ reclaimed: true }`.
+
 ### Gateway and routing
 
 - Reverse WebSocket agent uplink (`WSS /_agent/uplink`) plus HTTP and WebSocket data gateways: `POST /db/:db`, `POST /db/:db/pipeline`, `POST /db/:db/batch`, the same under `/v1/:nodeId/db/:db`, and WSS equivalents after `POST /api/v1/ws-ticket`.
@@ -207,6 +228,10 @@ Set these in the Render dashboard (Environment tab) for production, or in a loca
 | `ADMIN_REQUIRE_2FA` | `true` requires a 6-digit Telegram/email OTP on every vault unlock. |
 | `HUB_ENCRYPTION_PREV_KEYS`, `HUB_TOKEN_PREV_PEPPERS`, `ALLOW_LEGACY_SHA256_TOKENS` | Key/pepper rotation and legacy token-hash migration. Keep legacy hashes off unless migrating. |
 | `REQUIRE_BYO_MONGO_FOR_SNAPSHOTS` | `true` forces users to link BYO MongoDB for snapshots. |
+| `DIRECT_PEER_KEY_ID` | Key ID (`kid`) for Ed25519 Direct Peer JWT signing (default `rr-ed25519-1`). |
+| `DIRECT_PEER_PRIVATE_KEY` / `DIRECT_PEER_PUBLIC_KEY` | Ed25519 PKCS#8 private & SPKI public PEM keys for Direct Mode grants. Leave blank to cleanly disable Direct Mode. |
+| `DIRECT_PEER_ISSUER` / `DIRECT_PEER_AUDIENCE` | JWT `iss`/`aud` claims (defaults `redrelay-hub` / `redrelay-peer`). |
+| `DIRECT_PEER_REQUIRE_DNS_TXT` | `false` (default) for `*.onrender.com`/Vercel/Railway staging; `true` enforces DNS TXT domain verification for production custom domains. |
 | `ATLAS_QUOTA_MB` / `ATLAS_WARN_PCT` / `ATLAS_CRIT_PCT` | Atlas storage-guard thresholds (defaults 512 / 75 / 85). |
 | `ADMIN_DIGEST_ENABLED` / `ADMIN_DIGEST_HOUR_IST` | Daily founder digest on/off and IST hour (default on, 9). |
 | `TELEGRAM_SERVER_URL`, `REDRELAY_TG_BRIDGE_SECRET` (or `TELEGRAM_BRIDGE_SECRET`), `REDRELAY_OFFICIAL_TG_BOT` | Telegram bridge/bot for OTP, alerts, digest. |
