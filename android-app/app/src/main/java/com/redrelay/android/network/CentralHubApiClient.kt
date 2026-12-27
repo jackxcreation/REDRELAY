@@ -1108,6 +1108,24 @@ class CentralHubApiClient internal constructor(
         request("POST", "/api/storage/byo-mongo", mapOf("mongoUri" to mongoUri, "useForSnapshots" to useForSnapshots, "useForBridge" to useForBridge))
     suspend fun deleteByoMongo(): Map<String, Any?> = request("DELETE", "/api/storage/byo-mongo")
 
+    suspend fun getBackupConfig(): Map<String, Any?> = request("GET", "/api/storage/backup-config")
+    suspend fun updateBackupConfig(
+        backupProvider: String,
+        byoMongoUri: String? = null,
+        tursoUrl: String? = null,
+        tursoAuthToken: String? = null
+    ): Map<String, Any?> {
+        val cleanProvider = backupProvider.trim().lowercase()
+        val body = linkedMapOf<String, Any?>(
+            "backupEnabled" to (cleanProvider != "none"),
+            "backupProvider" to cleanProvider
+        )
+        if (!byoMongoUri.isNullOrBlank()) body["byoMongoUri"] = byoMongoUri.trim()
+        if (!tursoUrl.isNullOrBlank()) body["tursoUrl"] = tursoUrl.trim()
+        if (!tursoAuthToken.isNullOrBlank()) body["tursoAuthToken"] = tursoAuthToken.trim()
+        return request("POST", "/api/storage/backup-config", body)
+    }
+
     suspend fun getNodeSettings(nodeId: String): Map<String, Any?> = request("GET", "/api/nodes/${enc(nodeId)}/settings")
     suspend fun saveNodeSettings(nodeId: String, settings: Map<String, Any?>): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/settings", settings)

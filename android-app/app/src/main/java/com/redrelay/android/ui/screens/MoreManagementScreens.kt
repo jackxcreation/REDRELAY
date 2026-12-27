@@ -3323,6 +3323,15 @@ fun SettingsScreen(
     var byoSnapshots by remember { mutableStateOf(true) }
     var byoBridge by remember { mutableStateOf(true) }
 
+    // Unified Zero-Lock-in Cloud Backup (Turso / MongoDB / Disabled)
+    var cloudBackupStatus by remember { mutableStateOf<String?>(LiveUiCache.get("settings:cloudBackupStatus")) }
+    var cloudBackupProvider by remember { mutableStateOf("turso") }
+    var cloudBackupEnabled by remember { mutableStateOf(false) }
+    var tursoUrlIn by remember { mutableStateOf("") }
+    var tursoTokenIn by remember { mutableStateOf("") }
+    var cloudMongoUriIn by remember { mutableStateOf("") }
+    var cloudBackupBusy by remember { mutableStateOf(false) }
+
     // Remote Hub Node Settings Sync
     var remoteAof by remember { mutableStateOf(true) }
     var remoteAuditWrites by remember { mutableStateOf(true) }
@@ -3362,9 +3371,24 @@ fun SettingsScreen(
         if (!silent && byoStatus == null) { loading = true; err = null }
         try {
             coroutineScope {
+                val cbDef = async { runCatching { app.hubApi.getBackupConfig() } }
                 val byoDef = async { runCatching { app.hubApi.getByoMongoStatus() } }
                 val nsDef = if (node != null) async { runCatching { app.hubApi.getNodeSettings(node.nodeId) } } else null
                 val errors = mutableListOf<String>()
+                cbDef.await().onSuccess { res ->
+                    val enabled = res["backupEnabled"] == true
+                    val prov = res["backupProvider"]?.toString()?.lowercase() ?: "none"
+                    val host = res["maskedHost"]?.toString().orEmpty()
+                    cloudBackupEnabled = enabled
+                    if (enabled && (prov == "turso" || prov == "mongodb")) cloudBackupProvider = prov
+                    val txt = when {
+                        enabled && prov == "turso" -> "Active: Turso" + if (host.isNotBlank()) " ($host)" else ""
+                        enabled && prov == "mongodb" -> "Active: MongoDB" + if (host.isNotBlank()) " ($host)" else ""
+                        else -> "Disabled (In-Memory Redis)"
+                    }
+                    cloudBackupStatus = txt
+                    LiveUiCache.put("settings:cloudBackupStatus", txt)
+                }
                 byoDef.await().onSuccess { res ->
                     val st = res["storage"] as? Map<*, *>
                     val connected = st?.get("connected") == true
@@ -3681,6 +3705,108 @@ fun SettingsScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             RRButtonSecondary("Rotate Password", onClick = { confirmRotateMaster = true }, modifier = Modifier.weight(1f))
                             RRButtonSecondary("Wipe Hub Telemetry", contentColor = RrColors.Danger, onClick = { confirmWipeTelemetry = true }, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // 4b. Zero-Lock-in Cloud Backup (BYO-DB: Turso / MongoDB / Disable)
+            if (uiState.authenticated) {
+                item {
+                    RRFlatSection(
+                        title = "Cloud Backup (BYO-DB)",
+                        subtitle = cloudBackupStatus ?: "Checking status..."
+                    ) {
+                        Text(
+                            "Your data stays 100% yours. Connect Turso (5 GB free, zero IP whitelist) or MongoDB Atlas for automatic cloud failover, or disable for pure in-memory Redis.",
+                            color = RrColors.TextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (cloudBackupProvider == "turso") {
+                                RRButtonPrimary("Turso (Rec.)", onClick = { cloudBackupProvider = "turso" }, modifier = Modifier.weight(1f))
+                            } else {
+                                RRButtonSecondary("Turso (Rec.)", onClick = { cloudBackupProvider = "turso" }, modifier = Modifier.weight(1f))
+                            }
+                            if (cloudBackupProvider == "mongodb") {
+                                RRButtonPrimary("MongoDB", onClick = { cloudBackupProvider = "mongodb" }, modifier = Modifier.weight(1f))
+                            } else {
+                                RRButtonSecondary("MongoDB", onClick = { cloudBackupProvider = "mongodb" }, modifier = Modifier.weight(1f))
+                            }
+                            if (cloudBackupProvider == "none") {
+                                RRButtonPrimary("Disable", onClick = { cloudBackupProvider = "none" }, modifier = Modifier.weight(1f))
+                            } else {
+                                RRButtonSecondary("Disable", contentColor = RrColors.Danger, onClick = { cloudBackupProvider = "none" }, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (cloudBackupProvider == "turso") {
+                            RRTextInput(tursoUrlIn, { tursoUrlIn = it }, "libsql://your-db-org.turso.io")
+                            Spacer(Modifier.height(8.dp))
+                            RRTextInput(tursoTokenIn, { tursoTokenIn = it }, "Turso Auth Token", visualTransformation = PasswordVisualTransformation())
+                            Spacer(Modifier.height(8.dp))
+                        } else if (cloudBackupProvider == "mongodb") {
+                            RRTextInput(cloudMongoUriIn, { cloudMongoUriIn = it }, "mongodb+srv://...", visualTransformation = PasswordVisualTransformation())
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val saveLabel = when {
+                                cloudBackupBusy -> "Saving..."
+                                cloudBackupProvider == "none" -> "Disable Backup"
+                                else -> "Save Backup Config"
+                            }
+                            RRButtonPrimary(saveLabel, onClick = {
+                                if (cloudBackupBusy) return@RRButtonPrimary
+                                cloudBackupBusy = true
+                                err = null
+                                scope.launch {
+                                    runCatching {
+                                        app.hubApi.updateBackupConfig(
+                                            backupProvider = cloudBackupProvider,
+                                            byoMongoUri = if (cloudBackupProvider == "mongodb") cloudMongoUriIn else null,
+                                            tursoUrl = if (cloudBackupProvider == "turso") tursoUrlIn else null,
+                                            tursoAuthToken = if (cloudBackupProvider == "turso") tursoTokenIn else null
+                                        )
+                                    }.onSuccess { res ->
+                                        // Immediately clear plaintext credentials from Compose state!
+                                        tursoTokenIn = ""
+                                        cloudMongoUriIn = ""
+                                        val enabled = res["backupEnabled"] == true
+                                        val prov = res["backupProvider"]?.toString()?.lowercase() ?: "none"
+                                        val host = res["maskedHost"]?.toString().orEmpty()
+                                        cloudBackupEnabled = enabled
+                                        val txt = when {
+                                            enabled && prov == "turso" -> "Active: Turso" + if (host.isNotBlank()) " ($host)" else ""
+                                            enabled && prov == "mongodb" -> "Active: MongoDB" + if (host.isNotBlank()) " ($host)" else ""
+                                            else -> "Disabled (In-Memory Redis)"
+                                        }
+                                        cloudBackupStatus = txt
+                                        LiveUiCache.put("settings:cloudBackupStatus", txt)
+                                        msg = if (enabled) "Cloud backup saved ($txt) & synced to nodes" else "Cloud backup disabled"
+                                    }.onFailure { e ->
+                                        err = e.message ?: "Failed to save cloud backup config"
+                                    }
+                                    cloudBackupBusy = false
+                                }
+                            }, modifier = Modifier.weight(1f))
+                            if (cloudBackupEnabled && cloudBackupProvider != "none") {
+                                RRButtonSecondary("Disable", contentColor = RrColors.Danger, onClick = {
+                                    if (cloudBackupBusy) return@RRButtonSecondary
+                                    cloudBackupBusy = true
+                                    scope.launch {
+                                        runCatching { app.hubApi.updateBackupConfig(backupProvider = "none") }
+                                            .onSuccess {
+                                                cloudBackupEnabled = false
+                                                cloudBackupProvider = "none"
+                                                cloudBackupStatus = "Disabled (In-Memory Redis)"
+                                                LiveUiCache.put("settings:cloudBackupStatus", cloudBackupStatus!!)
+                                                msg = "Cloud backup disabled"
+                                            }.onFailure { e -> err = e.message }
+                                        cloudBackupBusy = false
+                                    }
+                                })
+                            }
                         }
                     }
                 }
