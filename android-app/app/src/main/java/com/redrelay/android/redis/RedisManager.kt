@@ -4,10 +4,12 @@ import android.content.Context
 import com.google.gson.Gson
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.BackupManager
+import com.redrelay.android.core.BackupWorker
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
 import com.redrelay.android.core.GuardException
 import com.redrelay.android.core.RedRelayConfig
+import com.redrelay.android.core.RedisDumpRestoreBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -30,6 +32,55 @@ class RedisManager(
     private val gson = Gson()
     private var nativeProc: Process? = null
     private val embeddedServer = EmbeddedRedisServer(configManager.kotlinStoreFile) { configManager.loadCached(maxAgeMs = 15_000L) }
+    @Volatile var backupWorker: BackupWorker? = null
+        private set
+
+    fun attachBackupWorker(worker: BackupWorker?) {
+        backupWorker = worker
+    }
+
+    // Fire-and-forget async notification for BYO-MongoDB BackupWorker (0ms client RTT impact).
+    private fun notifyBackupAfterWrite(dbNum: Int, cmdUpper: String, args: List<String>) {
+        val bw = backupWorker ?: return
+        if (!bw.isEnabled()) return
+        try {
+            when (cmdUpper) {
+                "FLUSHDB" -> bw.markFlushDb(dbNum)
+                "DEL", "UNLINK" -> args.forEach { bw.markDeleted(dbNum, it) }
+                "GETDEL" -> args.firstOrNull()?.let { bw.markDeleted(dbNum, it) }
+                "RENAME", "RENAMENX" -> if (args.size >= 2) {
+                    bw.markDeleted(dbNum, args[0])
+                    bw.markDirty(dbNum, args[1])
+                }
+                "COPY" -> if (args.size >= 2) bw.markDirty(dbNum, args[1])
+                "MSET", "MSETNX" -> args.filterIndexed { idx, _ -> idx % 2 == 0 }.forEach { bw.markDirty(dbNum, it) }
+                else -> if (CommandSecurityGuard.isWriteOrDelete(cmdUpper)) {
+                    args.firstOrNull()?.let { bw.markDirty(dbNum, it) }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun createDumpRestoreBridge(): RedisDumpRestoreBridge = object : RedisDumpRestoreBridge {
+        override suspend fun dumpKey(db: Int, key: String): Pair<ByteArray?, Long> = withContext(Dispatchers.IO) {
+            val client = getAdminClient(db.coerceIn(0, 31))
+            val dumpRaw = client.call("DUMP", key)
+            val pttl = (client.call("PTTL", key) as? Number)?.toLong() ?: -1L
+            val bytes = when (dumpRaw) {
+                is ByteArray -> dumpRaw
+                is String -> dumpRaw.toByteArray(Charsets.UTF_8)
+                else -> null
+            }
+            bytes to pttl
+        }
+
+        override suspend fun restoreKey(db: Int, key: String, ttlMs: Long, dumpBytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
+            val client = getAdminClient(db.coerceIn(0, 31))
+            val payload = String(dumpBytes, Charsets.UTF_8)
+            val res = client.call("RESTORE", key, ttlMs.coerceAtLeast(0L).toString(), payload, "REPLACE")
+            res != null
+        }
+    }
 
     private val runtimePool = ConcurrentHashMap<Int, RespClient>()
     private val adminPool = ConcurrentHashMap<Int, RespClient>()
@@ -400,6 +451,7 @@ class RedisManager(
                 isWrite -> writesCount.incrementAndGet()
                 else -> readsCount.incrementAndGet()
             }
+            if (isWrite) notifyBackupAfterWrite(dbNum, cu, args)
             auditLogger.logCommand(cfg, sourceTag, dbNum, cu, args, result, redisMs, null)
             mapOf(
                 "result" to result,
@@ -500,6 +552,7 @@ class RedisManager(
                 if (cu in CommandSecurityGuard.DELETE_CMDS) deletesCount.incrementAndGet()
                 else if (CommandSecurityGuard.isWriteOrDelete(cu)) writesCount.incrementAndGet()
                 else readsCount.incrementAndGet()
+                if (CommandSecurityGuard.isWriteOrDelete(cu)) notifyBackupAfterWrite(dbNum, cu, args)
                 val v = res.getOrNull()
                 auditLogger.logCommand(cfg, sourceTag, dbNum, cu, args, v, redisMs, null)
                 v

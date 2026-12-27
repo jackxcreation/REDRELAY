@@ -65,6 +65,7 @@ class EmbeddedRedisServer(
     private val dataLock = Any()
     private val gson = Gson()
     private val running = AtomicBoolean(false)
+    @Volatile var onWriteHook: ((db: Int, cmdUpper: String, args: List<String>) -> Unit)? = null
     private var serverSocket: ServerSocket? = null
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
     private var acceptThread: Thread? = null
@@ -1005,8 +1006,8 @@ class EmbeddedRedisServer(
         }
 
         val map = dbs[dbIdx]
-        synchronized(dataLock) {
-            return when (cu) {
+        val reply: Any? = synchronized(dataLock) {
+            when (cu) {
                 "PING" -> if (args.isEmpty()) SimpleReply("PONG") else args[0]
                 "ECHO" -> args.firstOrNull() ?: ""
                 "SELECT" -> {
@@ -1214,6 +1215,44 @@ class EmbeddedRedisServer(
                     if (e.expiresAtMs <= 0) return -1L
                     val rem = (e.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
                     if (cu == "TTL") (rem + 999L) / 1000L else rem
+                }
+                "DUMP" -> {
+                    val k = args.getOrNull(0) ?: return ErrReply("ERR wrong number of arguments for 'dump' command")
+                    val e = getLiveEntry(map, k) ?: return null
+                    val pe = when (e) {
+                        is ValueEntry.Str -> PersistEntry("str", e.expiresAtMs, str = e.value)
+                        is ValueEntry.Hash -> PersistEntry("hash", e.expiresAtMs, hash = LinkedHashMap(e.map))
+                        is ValueEntry.ListVal -> PersistEntry("list", e.expiresAtMs, list = e.list.toList())
+                        is ValueEntry.SetVal -> PersistEntry("set", e.expiresAtMs, set = e.set.toList())
+                        is ValueEntry.ZSetVal -> PersistEntry("zset", e.expiresAtMs, zset = LinkedHashMap(e.map))
+                        is ValueEntry.StreamVal -> PersistEntry("str", e.expiresAtMs, str = gson.toJson(e.entries.map { mapOf("id" to it.first, "fields" to it.second) }))
+                    }
+                    "RRD1:" + java.util.Base64.getEncoder().encodeToString(gson.toJson(pe).toByteArray(Charsets.UTF_8))
+                }
+                "RESTORE" -> {
+                    if (args.size < 3) return ErrReply("ERR wrong number of arguments for 'restore' command")
+                    val k = args[0]
+                    val ttlMs = args[1].toLongOrNull() ?: return ErrReply("ERR invalid ttl")
+                    val rawPayload = args[2]
+                    val replace = args.drop(3).any { it.equals("REPLACE", ignoreCase = true) }
+                    if (!replace && getLiveEntry(map, k) != null) return ErrReply("BUSYKEY Target key name already exists.")
+                    val jsonStr = if (rawPayload.startsWith("RRD1:")) {
+                        runCatching { String(java.util.Base64.getDecoder().decode(rawPayload.removePrefix("RRD1:")), Charsets.UTF_8) }.getOrNull()
+                    } else null
+                    val pe = jsonStr?.let { runCatching { gson.fromJson(it, PersistEntry::class.java) }.getOrNull() }
+                        ?: return ErrReply("ERR DUMP payload version or checksum are wrong")
+                    val expMs = if (ttlMs > 0L) System.currentTimeMillis() + ttlMs else -1L
+                    val restored: ValueEntry = when (pe.type) {
+                        "str" -> ValueEntry.Str(pe.str ?: "", expMs)
+                        "hash" -> ValueEntry.Hash(LinkedHashMap(pe.hash ?: emptyMap()), expMs)
+                        "list" -> ValueEntry.ListVal((pe.list ?: emptyList()).toMutableList(), expMs)
+                        "set" -> ValueEntry.SetVal(LinkedHashSet(pe.set ?: emptyList()), expMs)
+                        "zset" -> ValueEntry.ZSetVal(LinkedHashMap(pe.zset ?: emptyMap()), expMs)
+                        else -> return ErrReply("ERR unsupported DUMP payload type")
+                    }
+                    map[k] = restored
+                    if (restored is ValueEntry.ListVal) (dataLock as Object).notifyAll()
+                    SimpleReply("OK")
                 }
                 "RENAME", "RENAMENX" -> {
                     val src = getLiveEntry(map, args[0]) ?: return ErrReply("ERR no such key")
@@ -1533,6 +1572,10 @@ class EmbeddedRedisServer(
                 else -> ErrReply("ERR unknown or unsupported command '$cu' in Kotlin fallback engine")
             }
         }
+        if (isWrite && reply !is ErrReply) {
+            runCatching { onWriteHook?.invoke(dbIdx, cu, args) }
+        }
+        return reply
     }
 
     private fun handleAcl(args: List<String>, user: String, cfg: RedRelayConfig): Any? {

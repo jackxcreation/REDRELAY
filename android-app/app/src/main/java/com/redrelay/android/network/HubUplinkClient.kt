@@ -2,6 +2,7 @@ package com.redrelay.android.network
 
 import com.google.gson.Gson
 import com.redrelay.android.core.AuditLogger
+import com.redrelay.android.core.BackupWorker
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
 import com.redrelay.android.core.GuardException
@@ -169,7 +170,39 @@ class HubUplinkClient(
     private var reconnectJob: Job? = null
     private var telemetryJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var directStatsJob: Job? = null
     private val activeRequests = ConcurrentHashMap<String, Job>()
+
+    val backupWorker = BackupWorker(
+        scope = scope,
+        redisBridge = redisManager.createDumpRestoreBridge(),
+        auditLogger = auditLogger
+    )
+
+    val directPeerManager = DirectPeerManager(
+        scope = scope,
+        nodeIdProvider = { runCatching { configManager.loadCached().nodeId }.getOrNull().orEmpty() },
+        auditLogger = auditLogger,
+        execCommandFn = { db, cmd, role, sourceTag, epoch ->
+            redisManager.execCommand(db, cmd, role, sourceTag, isConsoleCli = false, reqEpoch = epoch)
+        },
+        execPipelineFn = { db, cmds, role, sourceTag, atomic, epoch ->
+            redisManager.execPipeline(db, cmds, role, sourceTag, isConsoleCli = false, atomic = atomic, reqEpoch = epoch)
+        },
+        redisSummaryProvider = { runCatching { redisManager.getRedisSummary() }.getOrNull() },
+        batteryProvider = {
+            val info = runCatching { telemetryCollector.getBatteryInfo() }.getOrNull()
+            BatterySnapshot(
+                percentage = (info?.get("percentage") as? Number)?.toInt(),
+                charging = info?.get("charging") == true
+            )
+        },
+        onPeerEvent = { ev ->
+            if (_status.value.connected) {
+                sendJson(ev)
+            }
+        }
+    )
 
     // Cached on connect / config patch so the per-frame hot path never
     // calls configManager.load() (file read + 6 AndroidKeystore unseals
@@ -179,6 +212,7 @@ class HubUplinkClient(
     @Volatile private var cachedMaxResponseBytes: Int = 4 * 1024 * 1024
 
     init {
+        redisManager.attachBackupWorker(backupWorker)
         val cfgRes = runCatching { configManager.load() }
         val cfg = cfgRes.getOrNull()
         _status.value = UplinkUiStatus(
@@ -349,8 +383,11 @@ class HubUplinkClient(
         reconnectJob?.cancel()
         telemetryJob?.cancel()
         heartbeatJob?.cancel()
+        directStatsJob?.cancel()
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
+        runCatching { directPeerManager.stop() }
+        runCatching { backupWorker.stop() }
         runCatching { telemetryCollector.persistUsage(force = true) }
         val toClose: WebSocket?
         synchronized(wsLock) {
@@ -459,6 +496,7 @@ class HubUplinkClient(
                 auditLogger.write("[UPLINK_OPEN] Connected to $url")
                 startHeartbeatLoop()
                 startTelemetryLoop()
+                startDirectStatsLoop()
                 scope.launch(Dispatchers.IO) { pushTelemetry() }
             }
 
@@ -562,6 +600,7 @@ class HubUplinkClient(
         if (!isCurrentSocket) return
         telemetryJob?.cancel()
         heartbeatJob?.cancel()
+        directStatsJob?.cancel()
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
         val readableReason = formatDisconnectReason(code, reason)
@@ -571,6 +610,8 @@ class HubUplinkClient(
             reconnectDelayMs = 1500L
         }
         if (code == 4410 || ((code == 4401 || code == 4403) && reason.contains(Regex("revoked|unlinked", RegexOption.IGNORE_CASE)))) {
+            runCatching { directPeerManager.stop() }
+            runCatching { backupWorker.stop() }
             runCatching {
                 val cfg = configManager.load()
                 cfg.linked = false
@@ -624,6 +665,19 @@ class HubUplinkClient(
         }
     }
 
+    private fun startDirectStatsLoop() {
+        directStatsJob?.cancel()
+        directStatsJob = scope.launch(Dispatchers.IO) {
+            while (isActive && !stopping) {
+                delay(9_000L)
+                if (_status.value.connected) {
+                    val frame = runCatching { directPeerManager.buildDirectPeerStats() }.getOrNull()
+                    if (frame != null) sendJson(frame)
+                }
+            }
+        }
+    }
+
     suspend fun pushTelemetry(): Map<String, Any?>? {
         if (!_status.value.connected) return null
         val cfg = configManager.loadCached(maxAgeMs = 15_000L)
@@ -663,6 +717,24 @@ class HubUplinkClient(
         }
         if (type == "ping") {
             sendJson(mapOf("type" to "pong", "reqId" to reqId, "correlationId" to correlationId, "ts" to System.currentTimeMillis()))
+            return
+        }
+        if (type == "direct_peer_connect") {
+            directPeerManager.connectPeer(msg)
+            return
+        }
+        if (type == "direct_peer_revoke") {
+            val sid = msg["peerSessionId"]?.toString().orEmpty()
+            if (sid.isNotBlank()) directPeerManager.revokePeer(sid, msg["reason"]?.toString() ?: "Revoked by Hub")
+            return
+        }
+        if (type == "backup_config_sync") {
+            backupWorker.applyConfig(
+                enabled = msg["backupEnabled"] == true,
+                uri = msg["byoMongoUri"]?.toString(),
+                owner = msg["ownerId"]?.toString(),
+                nodeId = msg["logicalNodeId"]?.toString()
+            )
             return
         }
 
@@ -716,6 +788,24 @@ class HubUplinkClient(
                 val allowFenced = msg["allowWhenFenced"] == true
 
                 when (type) {
+                    "backup_restore" -> {
+                        val dbs = (msg["dbs"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }
+                        val res = backupWorker.restoreFromBackup(
+                            requestedOwnerId = msg["ownerId"]?.toString(),
+                            requestedLogicalNodeId = msg["logicalNodeId"]?.toString(),
+                            dbs = dbs
+                        )
+                        val payload = mapOf(
+                            "ok" to res.ok,
+                            "skipped" to res.skipped,
+                            "reason" to res.reason,
+                            "restoredKeys" to res.restoredKeys,
+                            "skippedExpired" to res.skippedExpired,
+                            "failedKeys" to res.failedKeys,
+                            "dbs" to res.dbs
+                        )
+                        if (reqId != null) replyOk(payload) else sendJson(payload + ("type" to "backup_restore_result"))
+                    }
                     "redis_cmd" -> {
                         val cmd = HubFrameContract.cmdOf(msg)
                         replyOk(redisManager.execCommand(db, cmd, role, sourceTag, isCli, epoch, reqEpoch, allowFenced))
