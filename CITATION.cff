@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use or reference RedRelay, please cite it as below."
 title: "RedRelay"
 type: software
-version: "3.2.8"
+version: "3.3.0"
 date-released: 2026-12-26
 authors:
   - family-names: "Tripathy"
