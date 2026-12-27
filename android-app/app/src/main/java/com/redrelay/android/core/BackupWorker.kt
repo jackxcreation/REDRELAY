@@ -88,12 +88,15 @@ class BackupWorker(
     }
 
     @Volatile private var backupEnabled: Boolean = false
+    @Volatile private var backupProvider: String = "none"
     @Volatile private var byoMongoUri: String? = null
+    @Volatile private var tursoUrl: String? = null
+    @Volatile private var tursoAuthToken: String? = null
     @Volatile private var ownerId: String = ""
     @Volatile private var logicalNodeId: String = ""
 
     @Volatile private var adapter: BackupStorageAdapter? = null
-    @Volatile private var connectedUri: String? = null
+    @Volatile private var connectedKey: String? = null
 
     private val queueLock = Any()
     private val dirtyKeys = LinkedHashMap<String, Pair<Int, String>>()
@@ -122,7 +125,16 @@ class BackupWorker(
     val circuitDrops = AtomicLong(0)
     val errorsCount = AtomicLong(0)
 
-    fun isEnabled(): Boolean = backupEnabled && !byoMongoUri.isNullOrBlank()
+    fun isEnabled(): Boolean {
+        if (!backupEnabled) return false
+        return if (backupProvider == "turso") {
+            !tursoUrl.isNullOrBlank() && !tursoAuthToken.isNullOrBlank()
+        } else {
+            backupProvider == "mongodb" && !byoMongoUri.isNullOrBlank()
+        }
+    }
+
+    fun getProvider(): String = backupProvider
 
     fun getPendingDirtyCount(): Int = synchronized(queueLock) { dirtyKeys.size }
     fun getPendingDeletedCount(): Int = synchronized(queueLock) { deletedKeys.size }
@@ -133,16 +145,37 @@ class BackupWorker(
         enabled: Boolean,
         uri: String?,
         owner: String? = null,
-        nodeId: String? = null
+        nodeId: String? = null,
+        provider: String? = null,
+        tursoEndpointUrl: String? = null,
+        tursoToken: String? = null
     ): Boolean {
         if (!owner.isNullOrBlank()) ownerId = owner
         if (!nodeId.isNullOrBlank()) logicalNodeId = nodeId
-        val cleanUri = uri?.trim()?.takeIf { it.isNotEmpty() }
-        val nextEnabled = enabled && cleanUri != null
 
-        if (!nextEnabled) {
+        val cleanMongoUri = uri?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTursoUrl = tursoEndpointUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTursoToken = tursoToken?.trim()?.takeIf { it.isNotEmpty() }
+        val rawProvider = provider?.trim()?.lowercase().orEmpty()
+        val resolvedProvider = when {
+            rawProvider in setOf("none", "mongodb", "turso") -> rawProvider
+            cleanTursoUrl != null && cleanTursoToken != null -> "turso"
+            cleanMongoUri != null -> "mongodb"
+            else -> "none"
+        }
+
+        val hasValidCreds = when (resolvedProvider) {
+            "turso" -> cleanTursoUrl != null && cleanTursoToken != null
+            "mongodb" -> cleanMongoUri != null
+            else -> false
+        }
+
+        if (!enabled || !hasValidCreds) {
             backupEnabled = false
+            backupProvider = "none"
             byoMongoUri = null
+            tursoUrl = null
+            tursoAuthToken = null
             synchronized(queueLock) {
                 dirtyKeys.clear()
                 deletedKeys.clear()
@@ -153,16 +186,26 @@ class BackupWorker(
             return false
         }
 
-        val uriChanged = connectedUri != null && connectedUri != cleanUri
+        val nextKey = if (resolvedProvider == "turso") "turso|$cleanTursoUrl|$cleanTursoToken" else "mongodb|$cleanMongoUri"
+        val changed = connectedKey != null && connectedKey != nextKey
         backupEnabled = true
-        byoMongoUri = cleanUri
-        if (uriChanged) {
+        backupProvider = resolvedProvider
+        if (resolvedProvider == "turso") {
+            byoMongoUri = null
+            tursoUrl = cleanTursoUrl
+            tursoAuthToken = cleanTursoToken
+        } else {
+            byoMongoUri = cleanMongoUri
+            tursoUrl = null
+            tursoAuthToken = null
+        }
+        if (changed) {
             closeAdapter()
             resetCircuit()
         }
         startTimer()
-        // Never log byoMongoUri!
-        auditLogger?.write("[BACKUP_WORKER] BYO-MongoDB async backup enabled (node=${logicalNodeId.ifBlank { "android" }})")
+        // Never log credentials (byoMongoUri / tursoAuthToken)!
+        auditLogger?.write("[BACKUP_WORKER] BYO async backup enabled (provider=$resolvedProvider node=${logicalNodeId.ifBlank { "android" }})")
         return true
     }
 
@@ -184,7 +227,7 @@ class BackupWorker(
     private fun closeAdapter() {
         val prev = adapter
         adapter = null
-        connectedUri = null
+        connectedKey = null
         if (prev != null) runCatching { prev.close() }
     }
 
@@ -227,13 +270,28 @@ class BackupWorker(
     }
 
     private suspend fun getAdapter(): BackupStorageAdapter? {
-        val uri = byoMongoUri ?: return null
         if (!backupEnabled) return null
+        val curKey = when (backupProvider) {
+            "turso" -> {
+                val u = tursoUrl ?: return null
+                val t = tursoAuthToken ?: return null
+                "turso|$u|$t"
+            }
+            "mongodb" -> {
+                val u = byoMongoUri ?: return null
+                "mongodb|$u"
+            }
+            else -> return null
+        }
         val cur = adapter
-        if (cur != null && connectedUri == uri) return cur
-        val created = adapterFactory(uri)
+        if (cur != null && connectedKey == curKey) return cur
+        val created: BackupStorageAdapter = if (backupProvider == "turso") {
+            TursoBackupStorageAdapter(tursoUrl!!, tursoAuthToken!!)
+        } else {
+            adapterFactory(byoMongoUri!!)
+        }
         adapter = created
-        connectedUri = uri
+        connectedKey = curKey
         return created
     }
 

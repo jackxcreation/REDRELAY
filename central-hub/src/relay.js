@@ -968,14 +968,24 @@ function repointClientSocketsInPlace(sourceNodeId, targetNodeId, ownerId) {
 
 function sendBackupConfigSyncToRecord(record, backupCfg, logicalNodeId) {
   if (!record || !record.ws || record.ws.readyState !== 1) return false;
-  const cfg = backupCfg && typeof backupCfg === "object" ? backupCfg : { backupEnabled: false, byoMongoUri: null };
+  const cfg = backupCfg && typeof backupCfg === "object" ? backupCfg : { backupEnabled: false, backupProvider: "none", byoMongoUri: null, tursoUrl: null, tursoAuthToken: null };
+  const provider = cfg.backupProvider || (cfg.tursoUrl && cfg.tursoAuthToken ? "turso" : (cfg.byoMongoUri ? "mongodb" : "none"));
+  const enabled = Boolean(
+    cfg.backupEnabled && (
+      (provider === "turso" && cfg.tursoUrl && cfg.tursoAuthToken) ||
+      (provider === "mongodb" && cfg.byoMongoUri)
+    )
+  );
   // Sent ONLY over the authenticated Hub-to-Edge WSS control channel to this owner's node.
   return sendAgentControlFrame(record, {
     type: "backup_config_sync",
     ownerId: String(record.ownerId),
     logicalNodeId: String(logicalNodeId || record.nodeId),
-    backupEnabled: Boolean(cfg.backupEnabled && cfg.byoMongoUri),
-    byoMongoUri: (cfg.backupEnabled && cfg.byoMongoUri) ? String(cfg.byoMongoUri) : null,
+    backupEnabled: enabled,
+    backupProvider: enabled ? provider : "none",
+    byoMongoUri: (enabled && provider === "mongodb") ? String(cfg.byoMongoUri) : null,
+    tursoUrl: (enabled && provider === "turso") ? String(cfg.tursoUrl) : null,
+    tursoAuthToken: (enabled && provider === "turso") ? String(cfg.tursoAuthToken) : null,
     ts: Date.now()
   });
 }

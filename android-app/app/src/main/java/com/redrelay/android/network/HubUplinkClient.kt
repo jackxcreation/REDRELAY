@@ -733,7 +733,10 @@ class HubUplinkClient(
                 enabled = msg["backupEnabled"] == true,
                 uri = msg["byoMongoUri"]?.toString(),
                 owner = msg["ownerId"]?.toString(),
-                nodeId = msg["logicalNodeId"]?.toString()
+                nodeId = msg["logicalNodeId"]?.toString(),
+                provider = msg["backupProvider"]?.toString(),
+                tursoEndpointUrl = msg["tursoUrl"]?.toString(),
+                tursoToken = msg["tursoAuthToken"]?.toString()
             )
             return
         }

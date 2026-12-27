@@ -857,8 +857,14 @@ async function migrateOrFailoverNode({ logicalNodeId, targetNodeId, ownerId, rea
     // Step 2 (BYO-MongoDB Auto-Restore): If owner has BYO-MongoDB backup enabled, sync config and restore on promoted Standby!
     let byoBackupRestored = false;
     let byoRestoredKeys = 0;
-    const backupCfg = await resolveOwnerBackupConfig(ownerId).catch(() => ({ backupEnabled: false, byoMongoUri: null }));
-    if (backupCfg && backupCfg.backupEnabled && backupCfg.byoMongoUri) {
+    const backupCfg = await resolveOwnerBackupConfig(ownerId).catch(() => ({ backupEnabled: false, backupProvider: "none", byoMongoUri: null, tursoUrl: null, tursoAuthToken: null }));
+    const hasBackupCreds = Boolean(
+      backupCfg && backupCfg.backupEnabled && (
+        (backupCfg.backupProvider === "turso" && backupCfg.tursoUrl && backupCfg.tursoAuthToken) ||
+        backupCfg.byoMongoUri
+      )
+    );
+    if (hasBackupCreds) {
       const targetRec = activeNodes.get(effectiveTargetId);
       if (targetRec) sendBackupConfigSyncToRecord(targetRec, backupCfg, logicalNodeId);
       try {

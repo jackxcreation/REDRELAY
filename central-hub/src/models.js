@@ -26,7 +26,19 @@ const UserSchema = new Schema({
   cloudBootstrapKeyHint: { type: String, default: "" },
   userStorage: {
     type: Schema.Types.Mixed,
-    default: () => ({ enabled: false, backupEnabled: false, mongoUriEnc: null, mongoHint: "", maskedHost: "", useForSnapshots: true, useForBridge: true, verifiedAt: null })
+    default: () => ({
+      enabled: false,
+      backupEnabled: false,
+      backupProvider: "none",
+      mongoUriEnc: null,
+      mongoHint: "",
+      tursoUrl: "",
+      tursoAuthTokenEnc: null,
+      maskedHost: "",
+      useForSnapshots: true,
+      useForBridge: true,
+      verifiedAt: null
+    })
   },
   githubAuth: {
     type: Schema.Types.Mixed,

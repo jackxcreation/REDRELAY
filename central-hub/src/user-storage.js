@@ -2,7 +2,7 @@
 
 const mongoose = require("mongoose");
 const { User, NodeSnapshot, NodeSnapshotChunk, NodeSnapshotManifest } = require("./models");
-const { encryptSecret, decryptSecret, assertSafeMongoUri } = require("./utils/crypto");
+const { encryptSecret, decryptSecret, assertSafeMongoUri, assertSafeWebhookUrl } = require("./utils/crypto");
 const { recordAuditLog } = require("./db-logger");
 
 const BYO_CONN_IDLE_MS = 10 * 60 * 1000;
@@ -66,24 +66,88 @@ function extractMaskedMongoHost(rawUri) {
   }
 }
 
+async function normalizeAndValidateTursoUrl(rawUrl, lookupFn) {
+  let s = String(rawUrl || "").trim();
+  if (!s) throw Object.assign(new Error("tursoUrl is required"), { statusCode: 400 });
+  if (/^libsql:\/\//i.test(s)) {
+    s = "https://" + s.slice(9);
+  }
+  let u;
+  try { u = new URL(s); } catch {
+    throw Object.assign(new Error("Invalid tursoUrl"), { statusCode: 400 });
+  }
+  if (u.protocol !== "https:") {
+    throw Object.assign(new Error("tursoUrl must use https:// or libsql://"), { statusCode: 400 });
+  }
+  if (u.username || u.password) {
+    throw Object.assign(new Error("tursoUrl must not contain embedded credentials"), { statusCode: 400 });
+  }
+  if (u.search || u.hash) {
+    throw Object.assign(new Error("tursoUrl must not contain query parameters or fragments"), { statusCode: 400 });
+  }
+  const host = u.hostname.toLowerCase();
+  if (!host.endsWith(".turso.io") || host.length <= 9 || host.startsWith(".")) {
+    throw Object.assign(new Error("tursoUrl must use a valid *.turso.io hostname"), { statusCode: 400 });
+  }
+  const normalized = ("https://" + u.host).replace(/\/+$/, "");
+  await assertSafeWebhookUrl(normalized, lookupFn);
+  return { tursoUrl: normalized, maskedHost: u.host.toLowerCase() };
+}
+
+function inferBackupProvider(st) {
+  if (!st || typeof st !== "object") return "none";
+  const raw = String(st.backupProvider || "").trim().toLowerCase();
+  if (raw === "turso" || raw === "mongodb" || raw === "none") {
+    if (raw === "none" && st.backupEnabled && st.mongoUriEnc) return "mongodb";
+    return raw;
+  }
+  return st.mongoUriEnc ? "mongodb" : "none";
+}
+
 async function resolveOwnerBackupConfig(ownerId) {
-  const disabled = { backupEnabled: false, byoMongoUri: null, maskedHost: "" };
+  const disabled = {
+    backupEnabled: false,
+    backupProvider: "none",
+    byoMongoUri: null,
+    tursoUrl: null,
+    tursoAuthToken: null,
+    maskedHost: ""
+  };
   if (!ownerId || mongoose.connection.readyState !== 1 || !mongoose.Types.ObjectId.isValid(String(ownerId))) {
     return disabled;
   }
   const u = await User.findById(ownerId).select("userStorage").lean().catch(() => null);
   const st = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
-  const enabled = Boolean(st.backupEnabled && st.enabled !== false && st.mongoUriEnc);
-  if (!enabled) {
-    return { backupEnabled: false, byoMongoUri: null, maskedHost: st.maskedHost || extractMaskedMongoHost(st.mongoHint || "") };
+  const provider = inferBackupProvider(st);
+  if (!st.backupEnabled || st.enabled === false || provider === "none") {
+    return {
+      ...disabled,
+      backupProvider: provider,
+      maskedHost: st.maskedHost || extractMaskedMongoHost(st.tursoUrl || st.mongoHint || "")
+    };
   }
+  if (provider === "turso") {
+    if (!st.tursoUrl || !st.tursoAuthTokenEnc) return disabled;
+    const plainToken = decryptSecret(st.tursoAuthTokenEnc, "turso-token");
+    if (!plainToken) return disabled;
+    return {
+      backupEnabled: true,
+      backupProvider: "turso",
+      byoMongoUri: null,
+      tursoUrl: String(st.tursoUrl),
+      tursoAuthToken: plainToken,
+      maskedHost: st.maskedHost || extractMaskedMongoHost(st.tursoUrl)
+    };
+  }
+  if (!st.mongoUriEnc) return disabled;
   const plainUri = decryptSecret(st.mongoUriEnc, "mongo-uri");
-  if (!plainUri) {
-    return disabled;
-  }
+  if (!plainUri) return disabled;
   return {
     backupEnabled: true,
+    backupProvider: "mongodb",
     byoMongoUri: plainUri,
+    tursoUrl: null,
+    tursoAuthToken: null,
     maskedHost: st.maskedHost || extractMaskedMongoHost(plainUri)
   };
 }
@@ -181,7 +245,7 @@ async function resolveSnapshotStorageForOwner(ownerId, opts) {
 }
 
 function attachUserStorageRoutes(app, deps) {
-  const { requireAuth, safeError, extractClientIp, onBackupConfigUpdated } = deps;
+  const { requireAuth, safeError, extractClientIp, onBackupConfigUpdated, tursoLookupFn } = deps;
   const notifyBackupSync = (ownerId) => {
     if (typeof onBackupConfigUpdated === "function") {
       Promise.resolve().then(() => onBackupConfigUpdated(String(ownerId))).catch(() => {});
@@ -192,10 +256,17 @@ function attachUserStorageRoutes(app, deps) {
     try {
       const u = await User.findById(req.user._id).select("userStorage").lean();
       const st = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
+      const provider = inferBackupProvider(st);
+      const active = Boolean(
+        st.backupEnabled &&
+        st.enabled !== false &&
+        ((provider === "turso" && st.tursoUrl && st.tursoAuthTokenEnc) || (provider === "mongodb" && st.mongoUriEnc))
+      );
       res.json({
         ok: true,
-        backupEnabled: Boolean(st.backupEnabled && st.enabled !== false && st.mongoUriEnc),
-        maskedHost: st.maskedHost || (st.mongoHint ? extractMaskedMongoHost(st.mongoHint) : "")
+        backupEnabled: active,
+        backupProvider: provider,
+        maskedHost: st.maskedHost || (st.tursoUrl ? extractMaskedMongoHost(st.tursoUrl) : (st.mongoHint ? extractMaskedMongoHost(st.mongoHint) : ""))
       });
     } catch (err) { safeError(res, err, "Failed to load backup configuration"); }
   });
@@ -204,17 +275,68 @@ function attachUserStorageRoutes(app, deps) {
     try {
       const b = req.body || {};
       const wantEnabled = Boolean(b.backupEnabled);
-      const rawUri = typeof b.byoMongoUri === "string" ? b.byoMongoUri.trim() : "";
       const u = await User.findById(req.user._id).select("userStorage").lean();
       const prev = (u && u.userStorage && typeof u.userStorage === "object") ? u.userStorage : {};
 
-      if (!wantEnabled) {
-        await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.backupEnabled": false } });
-        notifyBackupSync(req.user._id);
-        recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_backup_disabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Disabled BYO-MongoDB async backup" });
-        return res.json({ ok: true, backupEnabled: false, maskedHost: prev.maskedHost || "" });
+      const rawProvider = b.backupProvider !== undefined ? String(b.backupProvider || "").trim().toLowerCase() : "";
+      const hasTursoInput = typeof b.tursoUrl === "string" && b.tursoUrl.trim().length > 0;
+      const hasMongoInput = typeof b.byoMongoUri === "string" && b.byoMongoUri.trim().length > 0;
+      const provider = rawProvider || (hasTursoInput ? "turso" : (hasMongoInput ? "mongodb" : (inferBackupProvider(prev) !== "none" ? inferBackupProvider(prev) : "mongodb")));
+
+      if (!["none", "mongodb", "turso"].includes(provider)) {
+        return res.status(400).json({ ok: false, error: "Invalid backupProvider (allowed: none, mongodb, turso)." });
       }
 
+      if (!wantEnabled || provider === "none") {
+        const nextProvider = provider === "none" ? "none" : provider;
+        await User.updateOne({ _id: req.user._id }, { $set: { "userStorage.backupEnabled": false, "userStorage.backupProvider": nextProvider } });
+        notifyBackupSync(req.user._id);
+        recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_backup_disabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Disabled BYO async backup (provider=" + nextProvider + ")" });
+        return res.json({ ok: true, backupEnabled: false, backupProvider: nextProvider, maskedHost: prev.maskedHost || "" });
+      }
+
+      if (provider === "turso") {
+        const rawTursoUrl = typeof b.tursoUrl === "string" ? b.tursoUrl.trim() : "";
+        const rawTursoToken = typeof b.tursoAuthToken === "string" ? b.tursoAuthToken.trim() : "";
+        let nextTursoUrl = prev.tursoUrl || "";
+        let nextMaskedHost = prev.maskedHost || "";
+        let nextTokenEnc = prev.tursoAuthTokenEnc || null;
+
+        if (rawTursoUrl) {
+          const valid = await normalizeAndValidateTursoUrl(rawTursoUrl, tursoLookupFn);
+          nextTursoUrl = valid.tursoUrl;
+          nextMaskedHost = valid.maskedHost;
+        } else if (!nextTursoUrl) {
+          return res.status(400).json({ ok: false, error: "tursoUrl is required to enable Turso backup." });
+        }
+
+        if (rawTursoToken) {
+          nextTokenEnc = encryptSecret(rawTursoToken, "turso-token");
+        } else if (!nextTokenEnc) {
+          return res.status(400).json({ ok: false, error: "tursoAuthToken is required to enable Turso backup." });
+        }
+
+        await User.updateOne(
+          { _id: req.user._id },
+          {
+            $set: {
+              "userStorage.enabled": true,
+              "userStorage.backupEnabled": true,
+              "userStorage.backupProvider": "turso",
+              "userStorage.tursoUrl": nextTursoUrl,
+              "userStorage.tursoAuthTokenEnc": nextTokenEnc,
+              "userStorage.maskedHost": nextMaskedHost,
+              "userStorage.verifiedAt": new Date().toISOString()
+            }
+          }
+        );
+        notifyBackupSync(req.user._id);
+        recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_turso_backup_enabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Enabled Turso async backup (" + nextMaskedHost + ")" });
+        // NEVER return plaintext tursoAuthToken in API response!
+        return res.json({ ok: true, backupEnabled: true, backupProvider: "turso", maskedHost: nextMaskedHost });
+      }
+
+      const rawUri = typeof b.byoMongoUri === "string" ? b.byoMongoUri.trim() : "";
       let nextEnc = prev.mongoUriEnc || null;
       let nextHint = prev.mongoHint || "";
       let nextMaskedHost = prev.maskedHost || "";
@@ -237,6 +359,7 @@ function attachUserStorageRoutes(app, deps) {
           $set: {
             "userStorage.enabled": true,
             "userStorage.backupEnabled": true,
+            "userStorage.backupProvider": "mongodb",
             "userStorage.mongoUriEnc": nextEnc,
             "userStorage.mongoHint": nextHint,
             "userStorage.maskedHost": nextMaskedHost,
@@ -247,7 +370,7 @@ function attachUserStorageRoutes(app, deps) {
       notifyBackupSync(req.user._id);
       recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "byo_backup_enabled", level: "info", actor: req.user.username, ip: extractClientIp(req), message: "Enabled BYO-MongoDB async backup (" + nextMaskedHost + ")" });
       // NEVER return plaintext byoMongoUri in API response!
-      res.json({ ok: true, backupEnabled: true, maskedHost: nextMaskedHost });
+      res.json({ ok: true, backupEnabled: true, backupProvider: "mongodb", maskedHost: nextMaskedHost });
     } catch (err) { safeError(res, err, "Failed to update backup configuration"); }
   });
 
@@ -348,6 +471,8 @@ module.exports = {
   getSnapshotPolicy,
   maskMongoUriHint,
   extractMaskedMongoHost,
+  normalizeAndValidateTursoUrl,
+  inferBackupProvider,
   resolveOwnerBackupConfig,
   testByoMongoConnection,
   resolveSnapshotStorageForOwner,
