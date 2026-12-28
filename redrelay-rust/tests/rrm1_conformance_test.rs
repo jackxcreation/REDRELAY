@@ -282,7 +282,7 @@ fn rate_limit_429_backoff_and_backpressure_sync() {
         }
     });
 
-    let c = Client::new(&format!("redrelay://tok123@{}/0?insecure=1", addr))
+    let c = Client::new(&format!("http://tok123@{}/0?insecure=1", addr))
         .unwrap()
         .rate_limit_backoff(50, 80);
     assert_eq!(c.active_transport_tier(), "TIER4_HUB_HTTPS");
@@ -385,7 +385,7 @@ async fn async_happy_eyeballs_rtt_race_and_mesh_e2e() {
             while let Ok((stream, _)) = listener.accept().await {
                 let n_pub_hex = n_pub_hex.clone();
                 tokio::spawn(async move {
-                    let ws = accept_async(stream).await.unwrap();
+                    let Ok(ws) = accept_async(stream).await else { return; };
                     let (mut write, mut read) = ws.split();
                     let mut sess: Option<MeshSession> = None;
                     while let Some(Ok(Message::Binary(frame))) = read.next().await {
@@ -416,7 +416,7 @@ async fn async_happy_eyeballs_rtt_race_and_mesh_e2e() {
                 });
             }
         });
-        format!("ws://{}", addr)
+        format!("ws://{}/relay", addr)
     };
 
     let ep1 = spawn_relay(node_kp.private_key, node_kp.public_key_hex.clone(), session_id).await;

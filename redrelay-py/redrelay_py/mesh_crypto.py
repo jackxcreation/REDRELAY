@@ -441,9 +441,12 @@ def compute_x25519_shared_secret(raw_priv_input: Union[bytes, str], raw_peer_pub
     raw_priv = decode_raw32(raw_priv_input, "x25519 privateKey")
     raw_peer_pub = decode_raw32(raw_peer_pub_input, "x25519 peerPublicKey")
     if HAS_CRYPTOGRAPHY:
-        priv = _crypto_x.X25519PrivateKey.from_private_bytes(raw_priv)
-        peer = _crypto_x.X25519PublicKey.from_public_bytes(raw_peer_pub)
-        secret = priv.exchange(peer)
+        try:
+            priv = _crypto_x.X25519PrivateKey.from_private_bytes(raw_priv)
+            peer = _crypto_x.X25519PublicKey.from_public_bytes(raw_peer_pub)
+            secret = priv.exchange(peer)
+        except ValueError as exc:
+            raise MeshCryptoError("Invalid X25519 shared secret (all-zero low-order point rejected)", code="ALL_ZERO_SECRET") from exc
     else:
         secret = _x25519_scalarmult(raw_priv, raw_peer_pub)
     if len(secret) != 32 or hmac.compare_digest(secret, ZERO_32):

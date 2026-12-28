@@ -30,7 +30,7 @@
 
 ```bash
 npm install -g redrelay@3.4.0
-npm install redrelay-sdk@3.4.0
+npm install redrelay-sdk@3.4.1
 pip install "redrelay-py==3.4.0"
 go get github.com/jackxcreation/redrelay-go@v3.4.0
 ```

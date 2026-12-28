@@ -23,17 +23,25 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install redrelay & redrelay-sdk dependencies
+        run: |
+          for pkg in redrelay redrelay-sdk; do
+            if [ -f "$pkg/package-lock.json" ]; then
+              npm --prefix "$pkg" ci --ignore-scripts
+            else
+              npm --prefix "$pkg" install --ignore-scripts --no-audit --no-fund
+            fi
+          done
+
       - name: Test redrelay (CLI & Agent)
         working-directory: redrelay
         run: |
-          if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi
           npm test
           npm pack --dry-run
 
       - name: Test redrelay-sdk
         working-directory: redrelay-sdk
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund; fi
           npm test
           node --test --test-concurrency=1 tests/v92-audit-fixes.test.js
           npm pack --dry-run

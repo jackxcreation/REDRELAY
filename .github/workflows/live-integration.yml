@@ -47,9 +47,9 @@ jobs:
         run: |
           for pkg in central-hub redrelay redrelay-sdk; do
             if [ -f "$pkg/package-lock.json" ]; then
-              npm --prefix "$pkg" ci
+              npm --prefix "$pkg" ci --ignore-scripts
             else
-              npm --prefix "$pkg" install --no-audit --no-fund
+              npm --prefix "$pkg" install --ignore-scripts --no-audit --no-fund
             fi
           done
 

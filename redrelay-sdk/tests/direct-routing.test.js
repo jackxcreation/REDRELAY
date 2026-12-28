@@ -4,6 +4,13 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const http = require("node:http");
+const path = require("node:path");
+const Module = require("node:module");
+const localNm = path.resolve(__dirname, "..", "node_modules");
+if (!String(process.env.NODE_PATH || "").includes(localNm)) {
+  process.env.NODE_PATH = process.env.NODE_PATH ? (localNm + path.delimiter + process.env.NODE_PATH) : localNm;
+  Module._initPaths();
+}
 const WebSocket = require("ws");
 const { WebSocketServer } = require("ws");
 

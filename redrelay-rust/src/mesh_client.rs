@@ -21,6 +21,27 @@ use tokio::time::timeout;
 use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
+fn append_ws_query(endpoint: &str, query: &str) -> String {
+    let base = match endpoint.find("://") {
+        Some(scheme_end) => {
+            let after_scheme = &endpoint[scheme_end + 3..];
+            if !after_scheme.contains('/') {
+                if let Some(q_idx) = after_scheme.find('?') {
+                    let split_at = scheme_end + 3 + q_idx;
+                    format!("{}/{}", &endpoint[..split_at], &endpoint[split_at..])
+                } else {
+                    format!("{}/", endpoint)
+                }
+            } else {
+                endpoint.to_string()
+            }
+        }
+        None => endpoint.to_string(),
+    };
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{}{}{}", base, sep, query)
+}
+
 pub const TIER1_LAN_TIMEOUT_MS: u64 = 250;
 pub const TIER2_WEBRTC_TIMEOUT_MS: u64 = 1500;
 pub const TIER3_RTT_RACE_TIMEOUT_MS: u64 = 300;
@@ -349,8 +370,7 @@ impl MeshClient {
                     }
                 } else {
                     let wss = cand["endpoints"]["wss"].as_str().unwrap_or("");
-                    let sep = if wss.contains('?') { '&' } else { '?' };
-                    let probe_url = format!("{}{}probe=1", wss, sep);
+                    let probe_url = append_ws_query(wss, "probe=1");
                     let t0 = Instant::now();
                     match timeout(dur, connect_async_with_config(probe_url.as_str(), None, true)).await {
                         Ok(Ok((mut ws, _))) => {
@@ -742,8 +762,7 @@ impl MeshClient {
             MeshSession::new("client", route_id, sid, &shared, epoch).map_err(|e| e.to_string())?,
         );
 
-        let sep = if endpoint.contains('?') { '&' } else { '?' };
-        let ws_url = format!("{}{}routeId={}&side=a", endpoint, sep, route_id);
+        let ws_url = append_ws_query(endpoint, &format!("routeId={}&side=a", route_id));
         let (ws_stream, _) = timeout(conn_timeout, connect_async_with_config(ws_url.as_str(), None, true))
             .await
             .map_err(|_| "WebSocket connect timeout".to_string())?

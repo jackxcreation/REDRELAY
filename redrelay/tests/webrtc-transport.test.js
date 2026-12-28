@@ -3,6 +3,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
+const path = require("path");
+const Module = require("module");
+const localNm = path.resolve(__dirname, "..", "node_modules");
+if (!String(process.env.NODE_PATH || "").includes(localNm)) {
+  process.env.NODE_PATH = process.env.NODE_PATH ? (localNm + path.delimiter + process.env.NODE_PATH) : localNm;
+  Module._initPaths();
+}
 
 const meshCrypto = require("../src/mesh-crypto");
 const { MeshTunnelClient } = require("../src/mesh-tunnel-client");

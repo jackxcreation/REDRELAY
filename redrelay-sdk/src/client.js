@@ -130,6 +130,7 @@ class RedRelayClient {
     this.missedPongs = 0;
     this.pending = new Map();
     this.connectPromise = null;
+    this._backoffTimers = new Set();
     this._listeners = new Map();
     this._subscribedChannels = new Set();
     this._subscribedPatterns = new Set();
@@ -582,6 +583,11 @@ class RedRelayClient {
 
   close() {
     this.closed = true; clearTimeout(this.reconnectTimer); clearInterval(this.pingTimer);
+    for (const item of Array.from(this._backoffTimers)) {
+      clearTimeout(item.timer);
+      item.resolve();
+    }
+    this._backoffTimers.clear();
     for (const [, waiter] of this._directRegisterWaiters.entries()) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error("Client closed"));
@@ -858,9 +864,14 @@ class RedRelayClient {
           const delayMs = Math.min(2000, Math.round((50 + Math.random() * 250) * Math.pow(2, rateRetries)));
           rateRetries++;
           await new Promise((resolve) => {
-            const t = setTimeout(resolve, delayMs);
-            if (typeof t.unref === "function") t.unref();
+            const entry = { timer: null, resolve };
+            entry.timer = setTimeout(() => {
+              this._backoffTimers.delete(entry);
+              resolve();
+            }, delayMs);
+            this._backoffTimers.add(entry);
           });
+          if (this.closed) throw err;
           continue;
         }
         const isNonRetryableErr = Boolean(!err || err.staleEpoch || err.fenced || err.ambiguousOutcome || err.statusCode === 429 || err.statusCode === 409);

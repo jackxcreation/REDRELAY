@@ -59,7 +59,6 @@ function happyEyeballsRace({ ipv6Attempt, ipv4Attempt, staggerMs = HAPPY_EYEBALL
         reject(new Error("Happy Eyeballs timeout after " + timeoutMs + "ms"));
       }
     }, Math.max(50, timeoutMs));
-    if (typeof overallTimer.unref === "function") overallTimer.unref();
 
     const startV4 = () => {
       if (settled || !hasV4) return;
@@ -90,7 +89,6 @@ function happyEyeballsRace({ ipv6Attempt, ipv4Attempt, staggerMs = HAPPY_EYEBALL
           staggerTimer = null;
           startV4();
         }, Math.max(0, staggerMs));
-        if (typeof staggerTimer.unref === "function") staggerTimer.unref();
       }
     } else {
       startV4();
@@ -219,7 +217,6 @@ class MeshClient {
         resolve({ relay, rttMs });
       };
       const timer = setTimeout(() => finish(null), timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
 
       if (this.probeRelayFn) {
         Promise.resolve()
@@ -407,7 +404,6 @@ class MeshClient {
             reject(new Error("WebRTC RRM1 handshake timeout"));
           }
         }, Math.min(1000, timeoutMs));
-        if (typeof hsTimer.unref === "function") hsTimer.unref();
       });
 
       const hsSalt = crypto.createHash("sha256").update(routeId + ":handshake", "utf8").digest();
@@ -550,7 +546,6 @@ class MeshClient {
           reject(new Error("Mesh handshake timeout on " + relayId));
         }
       }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
 
       const sharedSecret = meshCrypto.computeX25519SharedSecret(this.keyPair.privateKey, this.targetNodePubKey);
       const nextSession = new meshCrypto.MeshSession({
@@ -689,7 +684,6 @@ class MeshClient {
         this.pending.delete(id);
         reject(Object.assign(new Error("Mesh request timed out after " + timeoutMs + "ms"), { statusCode: 504 }));
       }, timeoutMs);
-      if (typeof timer.unref === "function") timer.unref();
 
       const entry = { wireObj, resolve, reject, timer, sent: false };
       this.pending.set(id, entry);

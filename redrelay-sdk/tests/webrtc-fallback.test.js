@@ -2,6 +2,13 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const path = require("node:path");
+const Module = require("node:module");
+const localNm = path.resolve(__dirname, "..", "node_modules");
+if (!String(process.env.NODE_PATH || "").includes(localNm)) {
+  process.env.NODE_PATH = process.env.NODE_PATH ? (localNm + path.delimiter + process.env.NODE_PATH) : localNm;
+  Module._initPaths();
+}
 
 const { RedRelayClient, MeshClient, meshCrypto } = require("../src/index");
 const { MeshTunnelClient } = require("../../redrelay/src/mesh-tunnel-client");

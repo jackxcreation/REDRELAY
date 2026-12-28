@@ -271,7 +271,6 @@ class WebRtcTransportAdapter {
           if (rej) rej(Object.assign(new Error("WebRTC ICE/DTLS connect timeout after " + ms + "ms"), { code: "WEBRTC_TIMEOUT" }));
         }
       }, ms);
-      if (typeof this._connectTimer.unref === "function") this._connectTimer.unref();
     });
   }
 

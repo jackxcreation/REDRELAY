@@ -14,13 +14,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install dependencies and run redrelay-sdk suite
+      - name: Install dependencies (redrelay-sdk + sibling redrelay) and run test suite
         run: |
-          if [ -f redrelay-sdk/package-lock.json ]; then
-            npm --prefix redrelay-sdk ci
-          else
-            npm --prefix redrelay-sdk install --no-audit --no-fund
-          fi
+          for pkg in redrelay redrelay-sdk; do
+            if [ -f "$pkg/package-lock.json" ]; then
+              npm --prefix "$pkg" ci --ignore-scripts
+            else
+              npm --prefix "$pkg" install --ignore-scripts --no-audit --no-fund
+            fi
+          done
           npm --prefix redrelay-sdk test
 
   python-sdk:
