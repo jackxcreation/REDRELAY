@@ -327,7 +327,7 @@
         { b: "4 · ENGINE", c: "#a78bfa", t: "Local Redis 7 / 8", s: "Unix Socket IPC\nAOF everysec durable\nReal-time telemetry" }
       ],
       title: "Zero-Port Outbound TLS WebSocket Relay",
-      desc: "Unlike traditional self-hosting that breaks behind Jio/Airtel CGNAT, your edge node dials OUT to Central Hub over standard port 443.",
+      desc: "Unlike traditional self-hosting that breaks behind mobile 4G/5G CGNAT, your edge node dials OUT to Central Hub over standard port 443.",
       steps: [
         "1. App calls redis.set() via redrelay-sdk or HTTP POST /db/0.",
         "2. Central Hub verifies token scope, rate limit & idempotency key.",

@@ -37,8 +37,14 @@
 //! }
 //! ```
 
+pub mod async_client;
+pub mod mesh_client;
+pub mod mesh_crypto;
 pub mod uri;
+pub mod webrtc_transport;
 
+pub use async_client::{AsyncClient, AsyncClientOptions};
+pub use mesh_client::{MeshClient, MeshConfig};
 pub use uri::{
     mask_redrelay_uri, parse_redrelay_uri, parse_redrelay_uri_with_options, ParsedUri,
     DEFAULT_HUB_URL,
@@ -46,11 +52,12 @@ pub use uri::{
 
 use serde_json::{json, Map, Value};
 use std::fmt;
+use std::sync::Mutex;
 use std::time::Duration;
 use uri::percent_encode_segment;
 
 /// SDK version, also sent in the `User-Agent` header.
-pub const VERSION: &str = "0.1.0-beta";
+pub const VERSION: &str = "3.4.0";
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const MIN_TIMEOUT: Duration = Duration::from_millis(500);
@@ -126,6 +133,8 @@ pub struct SetOptions {
 /// [`Client::with_token`].
 pub struct Client {
     base_url: String,
+    bootstrap_hub_urls: Vec<String>,
+    hub_index: Mutex<usize>,
     token: String,
     db: u8,
     node_id: Option<String>,
@@ -133,6 +142,10 @@ pub struct Client {
     consistency: String,
     timeout: Duration,
     agent: ureq::Agent,
+    retry_on_rate_limit: bool,
+    max_rate_limit_retries: usize,
+    rate_limit_base_ms: u64,
+    rate_limit_max_ms: u64,
 }
 
 impl fmt::Debug for Client {
@@ -192,8 +205,11 @@ impl Client {
                 "RedRelay: provide a non-empty token",
             ));
         }
+        let base = DEFAULT_HUB_URL.to_string();
         Ok(Client {
-            base_url: DEFAULT_HUB_URL.to_string(),
+            bootstrap_hub_urls: vec![base.clone()],
+            hub_index: Mutex::new(0),
+            base_url: base,
             token: token.to_string(),
             db: 0,
             node_id: None,
@@ -201,6 +217,10 @@ impl Client {
             consistency: "strong".to_string(),
             timeout: DEFAULT_TIMEOUT,
             agent: build_agent(DEFAULT_TIMEOUT),
+            retry_on_rate_limit: true,
+            max_rate_limit_retries: 3,
+            rate_limit_base_ms: 75,
+            rate_limit_max_ms: 2000,
         })
     }
 
@@ -214,8 +234,11 @@ impl Client {
                 ))
             }
         };
+        let base = parsed.base_url.trim_end_matches('/').to_string();
         Ok(Client {
-            base_url: parsed.base_url,
+            bootstrap_hub_urls: vec![base.clone()],
+            hub_index: Mutex::new(0),
+            base_url: base,
             token,
             db: parsed.db,
             node_id: parsed.node_id,
@@ -224,7 +247,43 @@ impl Client {
             consistency: parsed.consistency,
             timeout: DEFAULT_TIMEOUT,
             agent: build_agent(DEFAULT_TIMEOUT),
+            retry_on_rate_limit: true,
+            max_rate_limit_retries: 3,
+            rate_limit_base_ms: 75,
+            rate_limit_max_ms: 2000,
         })
+    }
+
+    /// Configure backup Main Hub URLs rotated on connection failure.
+    pub fn bootstrap_hub_urls(mut self, urls: &[&str]) -> Self {
+        let mut out = vec![self.base_url.clone()];
+        for u in urls {
+            let clean = u.trim().trim_end_matches('/').to_string();
+            if !clean.is_empty() && !out.contains(&clean) {
+                out.push(clean);
+            }
+        }
+        self.bootstrap_hub_urls = out;
+        self
+    }
+
+    /// Control jittered exponential backoff on HTTP 429 Token rate limit responses.
+    pub fn retry_on_rate_limit(mut self, enabled: bool, max_retries: usize) -> Self {
+        self.retry_on_rate_limit = enabled;
+        self.max_rate_limit_retries = max_retries.min(10);
+        self
+    }
+
+    /// Customize 429 jittered backoff base/max milliseconds (minimum 50ms base).
+    pub fn rate_limit_backoff(mut self, base_ms: u64, max_ms: u64) -> Self {
+        self.rate_limit_base_ms = base_ms.max(50);
+        self.rate_limit_max_ms = max_ms.max(200);
+        self
+    }
+
+    /// Active transport tier reported by the sync client ("TIER4_HUB_HTTPS").
+    pub fn active_transport_tier(&self) -> &'static str {
+        "TIER4_HUB_HTTPS"
     }
 
     /// Set the request timeout (clamped to 0.5s..=30s, like the
@@ -270,25 +329,66 @@ impl Client {
         self.timeout
     }
 
+    fn current_base_url(&self) -> String {
+        let idx = *self.hub_index.lock().unwrap();
+        self.bootstrap_hub_urls
+            .get(idx % self.bootstrap_hub_urls.len())
+            .cloned()
+            .unwrap_or_else(|| self.base_url.clone())
+    }
+
+    fn rotate_hub_url(&self) {
+        if self.bootstrap_hub_urls.len() > 1 {
+            let mut idx = self.hub_index.lock().unwrap();
+            *idx = (*idx + 1) % self.bootstrap_hub_urls.len();
+        }
+    }
+
     fn endpoint(&self, suffix: &str) -> String {
+        let base = self.current_base_url();
         match &self.node_id {
             Some(node) => format!(
                 "{}/v1/{}/db/{}{}",
-                self.base_url,
+                base,
                 percent_encode_segment(node),
                 self.db,
                 suffix
             ),
-            None => format!("{}/db/{}{}", self.base_url, self.db, suffix),
+            None => format!("{}/db/{}{}", base, self.db, suffix),
         }
     }
 
-    /// POST one JSON payload and return the decoded response object.
-    ///
-    /// No blind retry: if the connection fails, the command may
-    /// already have been executed by the hub, so the error is
-    /// surfaced instead of replaying the request.
+    /// POST one JSON payload with optional 429 Token rate-limit jittered backoff
+    /// (never retrying backpressure 429s or transport failures after send).
     fn post(
+        &self,
+        suffix: &str,
+        payload: Value,
+        options: &CmdOptions,
+        atomic: Option<bool>,
+    ) -> Result<Value> {
+        let mut attempt = 0usize;
+        loop {
+            match self.post_once(suffix, payload.clone(), options, atomic) {
+                Ok(v) => return Ok(v),
+                Err(e)
+                    if self.retry_on_rate_limit
+                        && attempt < self.max_rate_limit_retries
+                        && e.status == 429
+                        && e.message.to_ascii_lowercase().contains("rate limit") =>
+                {
+                    let spread = 300u64.saturating_sub(self.rate_limit_base_ms).max(1);
+                    let jitter = self.rate_limit_base_ms + (rand::random::<u64>() % (spread + 1));
+                    let delay_ms = (jitter << attempt).min(self.rate_limit_max_ms);
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn post_once(
         &self,
         suffix: &str,
         payload: Value,
@@ -341,11 +441,14 @@ impl Client {
                     )),
                 }
             }
-            Err(ureq::Error::Transport(transport)) => Err(Error::new(
-                503,
-                "NETWORK_ERROR",
-                format!("Connection failed: {}", transport),
-            )),
+            Err(ureq::Error::Transport(transport)) => {
+                self.rotate_hub_url();
+                Err(Error::new(
+                    503,
+                    "NETWORK_ERROR",
+                    format!("Connection failed: {}", transport),
+                ))
+            }
         }
     }
 
@@ -680,5 +783,79 @@ impl Client {
     /// `PUBLISH channel message`
     pub fn publish(&self, channel: &str, message: &str) -> Result<i64> {
         self.int_result(&Self::str_args("PUBLISH", &[channel, message]))
+    }
+
+    /// `HDEL key field [field ...]`
+    pub fn hdel(&self, key: &str, fields: &[&str]) -> Result<i64> {
+        Self::require_non_empty(fields, "hdel() requires at least one field")?;
+        let mut rest = vec![key];
+        rest.extend_from_slice(fields);
+        self.int_result(&Self::str_args("HDEL", &rest))
+    }
+
+    /// `LPOP key`
+    pub fn lpop(&self, key: &str) -> Result<Value> {
+        self.cmd(&Self::str_args("LPOP", &[key]))
+    }
+
+    /// `RPOP key`
+    pub fn rpop(&self, key: &str) -> Result<Value> {
+        self.cmd(&Self::str_args("RPOP", &[key]))
+    }
+
+    /// `SREM key member [member ...]`
+    pub fn srem(&self, key: &str, members: &[&str]) -> Result<i64> {
+        Self::require_non_empty(members, "srem() requires at least one member")?;
+        let mut rest = vec![key];
+        rest.extend_from_slice(members);
+        self.int_result(&Self::str_args("SREM", &rest))
+    }
+
+    /// `KEYS pattern`
+    pub fn keys(&self, pattern: &str) -> Result<Value> {
+        let pat = if pattern.is_empty() { "*" } else { pattern };
+        self.cmd(&[json!("KEYS"), json!(pat)])
+    }
+
+    /// `SCAN cursor [MATCH pattern] [COUNT count]`
+    pub fn scan(&self, cursor: u64, match_pat: Option<&str>, count: Option<u64>) -> Result<Value> {
+        let mut args = vec![json!("SCAN"), json!(cursor)];
+        if let Some(m) = match_pat {
+            if !m.is_empty() {
+                args.push(json!("MATCH"));
+                args.push(json!(m));
+            }
+        }
+        if let Some(c) = count {
+            if c > 0 {
+                args.push(json!("COUNT"));
+                args.push(json!(c));
+            }
+        }
+        self.cmd(&args)
+    }
+
+    /// `SUBSCRIBE channel [channel ...]`
+    pub fn subscribe(&self, channels: &[&str]) -> Result<Value> {
+        Self::require_non_empty(channels, "subscribe() requires at least one channel")?;
+        self.cmd(&Self::str_args("SUBSCRIBE", channels))
+    }
+
+    /// `DBSIZE`
+    pub fn dbsize(&self) -> Result<i64> {
+        self.int_result(&[json!("DBSIZE")])
+    }
+
+    /// `FLUSHDB`
+    pub fn flushdb(&self) -> Result<Value> {
+        self.cmd(&[json!("FLUSHDB")])
+    }
+
+    /// `INFO [section]`
+    pub fn info(&self, section: Option<&str>) -> Result<Value> {
+        match section {
+            Some(s) if !s.trim().is_empty() => self.cmd(&[json!("INFO"), json!(s)]),
+            _ => self.cmd(&[json!("INFO")]),
+        }
     }
 }

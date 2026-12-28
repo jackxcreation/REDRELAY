@@ -14,6 +14,7 @@ const { detectTermuxSource, checkCompanionAppInstalled } = require("./termux-env
 const { detectPlatform, detectRedisBackend, getPcStartupPath, removePcAutostart } = require("./platform");
 const renderPlatform = require("./platforms/render");
 const githubPlatform = require("./platforms/github");
+const { EdgeRelay } = require("./edge-relay");
 
 const C = { g: "\x1b[32m", y: "\x1b[33m", r: "\x1b[31m", c: "\x1b[36m", m: "\x1b[35m", b: "\x1b[1m", n: "\x1b[0m" };
 const fmtBytes = (b) => { const n = Number(b || 0); return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : n < 1073741824 ? (n / 1048576).toFixed(2) + " MB" : (n / 1073741824).toFixed(2) + " GB"; };
@@ -265,6 +266,81 @@ function handleConfig(args) {
   }
 }
 
+async function handleFederationCli(args, hubArg) {
+  const cfg = loadConfig();
+  const getArg = (flag, def) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] !== undefined ? args[idx + 1] : def;
+  };
+  const hubUrl = (hubArg || getArg("--hub", cfg.hubUrl || "")).replace(/\/+$/, "");
+  if (!hubUrl) {
+    console.log(C.r + "Hub URL required. Pass --hub <url> or run: redrelay setup" + C.n);
+    process.exitCode = 1;
+    return;
+  }
+  const sub = args[0] || "status";
+  if (!["status", "join", "leave"].includes(sub)) {
+    console.log(C.r + "Usage: redrelay federation [status|join|leave] [--hub <url>] [--vault-token <token>] [--directory <url>] [--region <code>] [--endpoint <wss>]" + C.n);
+    process.exitCode = 1;
+    return;
+  }
+  if (sub === "status") {
+    const res = await fetch(hubUrl + "/api/federation/status", { signal: AbortSignal.timeout(8000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      console.log(C.r + "Failed to read federation status: " + (data.error || "HTTP " + res.status) + C.n);
+      process.exitCode = 1;
+      return;
+    }
+    console.log("\n" + C.c + "=== REDRELAY GLOBAL MESH FEDERATION ===" + C.n);
+    console.log("  Hub URL            : " + hubUrl);
+    console.log("  Mode               : " + (data.mode === "federated" ? C.g + "FEDERATED" + C.n : C.y + "STANDALONE" + C.n));
+    console.log("  Hub ID             : " + (data.hubId || "--"));
+    console.log("  Region / Continent : " + (data.regionCode || "global") + (data.continent ? " (" + data.continent + ")" : ""));
+    console.log("  Directory          : " + (data.directoryUrl || "--"));
+    console.log("  Contributed Tunnels: " + Number(data.contributedTunnels || 0) + " (" + Number(data.localActiveRelays || 0) + " active local relay)");
+    console.log("  Unlocked Regions   : " + Number(data.unlockedRegionsCount || 0) + (Array.isArray(data.unlockedRegions) && data.unlockedRegions.length ? " [" + data.unlockedRegions.join(", ") + "]" : ""));
+    if (data.mode !== "federated") {
+      console.log("  " + C.y + "Tip:" + C.n + " Contribute a regional relay -> unlock E2EE relays worldwide: redrelay federation join --vault-token <token>");
+    }
+    console.log("");
+    return;
+  }
+
+  let vaultToken = getArg("--vault-token", process.env.REDRELAY_VAULT_TOKEN || "");
+  if (!vaultToken) {
+    console.log(C.y + "Admin Vault token required. Pass --vault-token <x-admin-vault-token> (or unlock Admin Vault in /console-v2 -> Founder Vault) or set REDRELAY_VAULT_TOKEN." + C.n);
+    process.exitCode = 1;
+    return;
+  }
+
+  const endpoint = sub === "join" ? "/api/federation/join" : "/api/federation/leave";
+  const body = sub === "join" ? {
+    directoryUrl: getArg("--directory", undefined),
+    regionCode: getArg("--region", undefined),
+    continent: getArg("--continent", undefined),
+    relayEndpoint: getArg("--endpoint", undefined)
+  } : { directoryUrl: getArg("--directory", undefined) };
+
+  const res = await fetch(hubUrl + endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Admin-Vault-Token": vaultToken,
+      "X-Requested-With": "RedRelayCLI"
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) {
+    console.log(C.r + "Federation " + sub + " failed: " + (data.error || "HTTP " + res.status) + C.n);
+    process.exitCode = 1;
+    return;
+  }
+  console.log(C.g + "Federation " + sub + " succeeded -> mode=" + data.mode + " (hubId=" + (data.hubId || (data.status && data.status.hubId) || "") + ")" + C.n);
+}
+
 function printHelp() {
   console.log("\n" + C.g + C.b + "RedRelay CLI v" + AGENT_VERSION + C.n + " — Hardened Termux 24x7 Edge Redis Node\n");
   console.log("  redrelay setup [--hub <url>]        Guided setup, permissions, boot & Chrome Hub pairing");
@@ -275,6 +351,8 @@ function printHelp() {
   console.log("  redrelay logs [agent|redis|audit]   Stream live logs (Ctrl+C safe)");
   console.log("  redrelay bench [ops]                Local phone Redis baseline benchmark");
   console.log("  redrelay doctor [--net]             Diagnose Termux, Redis, Boot & Hub RTT/jitter/loss");
+  console.log("  redrelay relay start [opts]         Start stateless zero-trust blind regional relay");
+  console.log("  redrelay federation [status|join|leave]  Manage Global Mesh Federation peering");
   console.log("  redrelay config [show|set]          Validated config & privacy toggles\n");
 }
 
@@ -325,6 +403,49 @@ async function runCli(argv) {
       }
       const rm = new RedisManager(loadConfig()); try { await rm.attachToRunningServer(); const r = await rm.handleAdminOp("benchmark", { db: 0, opType: "SETGET", ops }); console.log(C.g + "Local Phone Redis (" + r.ops + " SET+GET): " + r.opsPerSec + " ops/s | p95 " + r.p95Ms + "ms" + C.n); } finally { rm.closeClients(); } return; }
     case "doctor": return runDoctor(rest);
+    case "relay": {
+      const sub = rest[0] || "start";
+      if (sub !== "start") {
+        console.log(C.r + "Usage: redrelay relay start [--port 6395] [--host ::] [--region in-odisha] [--hub <url>] [--relay-id <id>] [--relay-secret <s>] [--cap-mb 5000] [--max-tunnels 100]" + C.n);
+        process.exitCode = 1;
+        return;
+      }
+      const getArg = (flag, def) => {
+        const idx = rest.indexOf(flag);
+        return idx >= 0 && rest[idx + 1] !== undefined ? rest[idx + 1] : def;
+      };
+      const cfg = loadConfig();
+      const relay = new EdgeRelay({
+        host: getArg("--host", "::"),
+        port: Number(getArg("--port", "6395")),
+        region: getArg("--region", "global"),
+        hubUrl: hubArg || getArg("--hub", cfg.hubUrl || ""),
+        relayId: getArg("--relay-id", process.env.REDRELAY_RELAY_ID || ""),
+        relaySecret: getArg("--relay-secret", process.env.REDRELAY_RELAY_SECRET || ""),
+        dailyDataCapMb: Number(getArg("--cap-mb", "5000")),
+        maxTunnels: Number(getArg("--max-tunnels", "100")),
+        tlsCertPath: getArg("--tls-cert", null),
+        tlsKeyPath: getArg("--tls-key", null)
+      });
+      const stats = await relay.start();
+      console.log(C.g + "RedRelay Blind Edge Relay listening: " + stats.endpoint + " (region=" + stats.region + ", zero-logging=ON)" + C.n);
+      if (relay.hubUrl) {
+        try {
+          const fsRes = await fetch(relay.hubUrl + "/api/federation/status", { signal: AbortSignal.timeout(2500) });
+          const fsData = await fsRes.json().catch(() => null);
+          if (fsData && fsData.ok && fsData.mode === "standalone") {
+            console.log(C.y + "[Tip]" + C.n + " Hub is STANDALONE. Run `redrelay federation join` (or enable in Admin Vault -> Relays) to contribute this relay and unlock remote global regions.");
+          }
+        } catch {}
+      }
+      await new Promise((resolve) => {
+        const onSig = () => relay.stop().finally(resolve);
+        process.once("SIGINT", onSig);
+        process.once("SIGTERM", onSig);
+      });
+      return;
+    }
+    case "federation": return handleFederationCli(rest, hubArg);
     case "config": return handleConfig(rest);
     case "update": { const res = spawnSync("npm", ["install", "-g", "redrelay@latest"], { stdio: "inherit", env: { ...process.env, REDRELAY_SKIP_POSTINSTALL: "1" } }); if (res.status === 0 && isDaemonRunning()) { stopDaemon(); console.log(C.g + "Updated & restarted (PID: " + launchDetachedDaemon() + ")!" + C.n); } return; }
     default: return printHelp();

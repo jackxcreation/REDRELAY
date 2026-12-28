@@ -1,0 +1,35 @@
+# RedRelay
+
+> Zero-Trust self-hosted Edge Redis Cloud and multi-region encrypted relay mesh (`v3.4.0`). Turn any Android phone, Termux device, PC, VPS, or cloud container into an end-to-end encrypted Redis node with zero open ports, 4-tier automatic routing, 14-language UI, opt-in Hub federation, and 5 conformance-tested SDKs.
+
+- Version: `3.4.0` (`v3.4.0`)
+- License: Apache-2.0
+- Repository: https://github.com/jackxcreation/REDRELAY
+- Live Hub: https://redrelay.onrender.com
+
+## Core Architecture
+- **Control Plane (`central-hub/`):** Express + MongoDB + WSS hub. Issues 30 s `Ed25519`-signed `RelaySessionGrant` tokens, brokers WSS-only WebRTC signaling (`REDRELAY-WEBRTC-SIGNAL-V1\n`), tracks Regional Relays (`POST /api/mesh/route`), enforces token geo-fencing and `relayPolicy`, hosts opt-in Hub Federation, and serves 14-language Web Console (`/console`, `/console-v2`) and RAM-only Founder Admin Vault.
+- **Data Plane (`RRM1` E2EE):** Ephemeral `X25519` ECDH (rejects RFC 7748 all-zero shared secrets), directional `HKDF-SHA256` keys (`client->node`, `node->client`, `key-confirm`), `AES-256-GCM` with 12-byte deterministic nonce (`1B dir + 3B epoch + 8B seqNo`), `RRM1|<routeId>|<c2n|n2c>|<seqNo>[|<clientPubHex>]` AAD, fixed padding buckets (`256B / 1KB / 4KB / 16KB + 4KB`), strict monotonic `seqNo` anti-replay, and signed `relay_integrity_violation` auto-quarantine.
+- **4-Tier Automatic Connection Waterfall:**
+  1. `TIER1_LAN` (`250 ms` race, `1–5 ms` hotspot / Wi-Fi, `TCP_NODELAY`, no compression)
+  2. `TIER2_WEBRTC_P2P` (`1500 ms` timeout, ordered `"rrm1"` DataChannel, `14 KB` SCTP chunking, Hub-signed DTLS fingerprint lock)
+  3. `TIER3_REGIONAL_RELAY` (`300 ms` parallel Top-3 RTT race, blind stateless binary pipe, policies: `auto`, `official_only`, `strict_two_hop`)
+  4. `TIER4_HUB_WSS` (guaranteed Central Hub TLS WebSocket fallback)
+
+## Packages (`v3.4.0`)
+- [Root README](README.md): Overview, 4-tier table, 5-language quickstarts, language switcher
+- [Full AI Context](llms-full.txt): Wire protocol, API endpoints, security guarantees, CLI, and FAQ
+- [Golden Conformance Vectors](docs/conformance/rrm1-vectors.json): Byte-for-byte `RRM1` + WebRTC chunking vectors
+- [Central Hub](central-hub/README.md): `redrelay-central-hub` `3.4.0`
+- [Edge Agent & CLI](redrelay/README.md): `redrelay` `3.4.0` (`redrelay relay start`, `redrelay federation status/join/leave`)
+- [Node.js / Edge SDK](redrelay-sdk/README.md): `redrelay-sdk` `3.4.0` (`werift` WebRTC, `ioredis` adapter, `redrelay-sdk/edge`)
+- [Python SDK](redrelay-py/README.md): `redrelay-py` `3.4.0` (sync & `asyncio`, optional `aiortc`)
+- [Go SDK](redrelay-go/README.md): `redrelay-go` `v3.4.0` (pure Go, optional `-tags webrtc` `pion/webrtc/v4`)
+- [Rust SDK](redrelay-rust/README.md): `redrelay` `3.4.0` (sync & `tokio` async, optional `webrtc` feature)
+- [Java SDK](redrelay-java/README.md): `io.github.jackxcreation:redrelay:3.4.0` (Java 17+, zero required deps)
+- [Android App](android-app/README.md): Standalone APK `3.4.0` (`versionCode 40001`), `LITE`/`BALANCED`/`PRO` tiers, opt-in Regional Relay
+
+## Global & Federation Highlights
+- **14 Languages (including Arabic RTL):** `en`, `hi`, `es`, `fr`, `de`, `pt`, `ar`, `ja`, `ko`, `zh`, `ru`, `id`, `tr`, `sw`.
+- **Opt-In Federation:** `GET /api/federation/status`, `POST /api/federation/join`, `POST /api/federation/leave`, `GET /api/federation/peers`. Zero user databases, emails, tokens, or plaintext Redis keys are shared across federated hubs.
+- **CI Conformance:** [.github/workflows/sdk-conformance.yml](.github/workflows/sdk-conformance.yml) tests all 5 SDKs against `docs/conformance/rrm1-vectors.json`.

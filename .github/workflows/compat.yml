@@ -71,10 +71,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Validate corpus (no servers needed)
         run: node compat/runner/run.js --validate
@@ -195,3 +195,4 @@ jobs:
         run: |
           mvn -q test-compile
           java -cp target/classes:target/test-classes com.redrelay.UriTest
+          java -cp target/classes:target/test-classes com.redrelay.ConformanceTest

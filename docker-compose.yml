@@ -23,8 +23,21 @@ services:
       ADMIN_VAULT_SECRET: localdev-only-vault-secret
       COOKIE_SECURE: "false"
       ALLOWED_ORIGINS: http://localhost:3000
-      REDRELAY_AGENT_NPM_VERSION: 3.2.8
+      REDRELAY_AGENT_NPM_VERSION: "3.4.0"
+      FEDERATION_DIRECTORY_URL: https://redrelay.onrender.com
+      FEDERATION_BANNER: "false"
+      FEDERATION_REGION: local-dev
+      FEDERATION_CONTINENT: NA
+      FEDERATION_RELAY_WSS_URL: ""
+      SUPABASE_OAUTH_CLIENT_ID: ""
+      SUPABASE_OAUTH_CLIENT_SECRET: ""
+      SUPABASE_OAUTH_REDIRECT_URI: http://localhost:3000/api/backups/oauth/supabase/callback
       WEB_CONCURRENCY: "1"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       mongo:
         condition: service_healthy
@@ -56,6 +69,27 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    restart: unless-stopped
+
+  # Optional Blind Edge Regional Relay (node:22 + werift WebRTC P2P ready):
+  #   docker compose --profile relay up edge-relay
+  edge-relay:
+    build:
+      context: .
+      dockerfile: redrelay/Dockerfile
+    container_name: redrelay-local-edge-relay
+    profiles: ["relay"]
+    ports:
+      - "127.0.0.1:8443:8443"
+    environment:
+      REDRELAY_HUB_URL: http://hub:3000
+      REDRELAY_RELAY_REGION: local-dev
+      REDRELAY_RELAY_CONTINENT: NA
+      REDRELAY_RELAY_TYPE: community
+      REDRELAY_RELAY_PORT: "8443"
+    depends_on:
+      hub:
+        condition: service_healthy
     restart: unless-stopped
 
   # Optional Redis 8 for compatibility testing:

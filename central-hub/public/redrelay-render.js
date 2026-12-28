@@ -176,7 +176,7 @@
         '<div class="grid grid-2 mb-14">' +
           '<div class="card">' +
             '<div class="card-title"><span>Generate Service-Scoped Render Key</span><span class="badge b-green">ZERO-TOUCH BOOTSTRAP</span></div>' +
-            '<div class="field"><label>Service Name Label</label><input id="rrRenCredNameIn" placeholder="e.g. render-singapore-primary" /></div>' +
+            '<div class="field"><label>Service Name Label</label><input id="rrRenCredNameIn" placeholder="e.g. render-primary-node" /></div>' +
             '<div class="grid grid-2" style="gap:10px;">' +
               '<div class="field"><label>Lock to RENDER_SERVICE_ID (Optional)</label><input id="rrRenCredSvcIdIn" placeholder="srv-xxxxxxxx (optional)" /></div>' +
               '<div class="field"><label>Expiry TTL Days (0 = Never)</label><input id="rrRenCredTtlIn" type="number" min="0" max="365" value="0" /></div>' +
@@ -197,7 +197,7 @@
           '<div class="card-title"><span>Interactive Render Deployment Blueprint Generator</span><span class="badge b-cyan">READY IN 2 MIN</span></div>' +
           '<div class="grid grid-3" style="gap:10px;">' +
             '<div class="field"><label>Render Service Name</label><input id="rrRenBpNameIn" value="redrelay-render-redis" /></div>' +
-            '<div class="field"><label>Render Region</label><select id="rrRenBpRegionSel"><option value="singapore">Singapore (Closest to India)</option><option value="oregon">Oregon (US West)</option><option value="frankfurt">Frankfurt (EU)</option><option value="ohio">Ohio (US East)</option><option value="virginia">Virginia (US East)</option></select></div>' +
+            '<div class="field"><label>Render Region</label><select id="rrRenBpRegionSel"><option value="oregon">Oregon (US West)</option><option value="ohio">Ohio (US East)</option><option value="virginia">Virginia (US East)</option><option value="frankfurt">Frankfurt (EU Central)</option><option value="singapore">Singapore (Asia-Pacific)</option></select></div>' +
             '<div class="field"><label>Safe Redis Max Memory</label><select id="rrRenBpMemSel"><option value="180mb">180 MB (Extra Safe 512MB Free)</option><option value="220mb" selected>220 MB (Recommended Free)</option><option value="300mb">300 MB (Starter / High)</option><option value="1gb">1 GB (Standard 2GB+)</option></select></div>' +
           "</div>" +
           '<div class="flex justify-between items-center wrap gap-8 mt-8">' +

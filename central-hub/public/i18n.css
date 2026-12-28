@@ -1,0 +1,87 @@
+/* Global i18n, Language Selector, Region Badge & Arabic RTL Mirroring */
+.rr-lang-select,
+.rr-tz-select {
+  appearance: auto;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.04);
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  max-width: 150px;
+}
+
+[data-theme="dark"] .rr-lang-select,
+[data-theme="dark"] .rr-tz-select {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.rr-region-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .rr-region-badge {
+  color: #34d399;
+}
+
+/* Full RTL Layout Mirroring for Arabic (dir="rtl") */
+[dir="rtl"] body {
+  direction: rtl;
+  text-align: right;
+}
+
+[dir="rtl"] .shell {
+  direction: rtl;
+}
+
+[dir="rtl"] .sidebar {
+  border-right: none;
+  border-left: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+}
+
+[dir="rtl"] .topbar-left,
+[dir="rtl"] .topbar-right,
+[dir="rtl"] .ap-nav-left,
+[dir="rtl"] .ap-nav-right,
+[dir="rtl"] .breadcrumb,
+[dir="rtl"] .row {
+  flex-direction: row;
+}
+
+[dir="rtl"] .table th,
+[dir="rtl"] .table td {
+  text-align: right;
+}
+
+[dir="rtl"] .mono,
+[dir="rtl"] code,
+[dir="rtl"] pre,
+[dir="rtl"] .terminal {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
+
+[dir="rtl"] .toast-host {
+  right: auto;
+  left: 20px;
+}
+
+[dir="rtl"] .nav-item {
+  text-align: right;
+}

@@ -21,8 +21,11 @@ const DefaultHub = "https://redrelay.onrender.com"
 // DefaultAppName is sent as X-App-Name when the URI has no app parameter.
 const DefaultAppName = "redrelay-go"
 
+// Version is the Go SDK version matching the unified RedRelay monorepo release.
+const Version = "3.4.0"
+
 // UserAgent is sent on every request.
-const UserAgent = "redrelay-go/0.1.0-beta"
+const UserAgent = "redrelay-go/" + Version
 
 // DefaultTimeout bounds a single request when neither the URI nor an
 // option sets a timeout. A shorter caller context deadline still wins.

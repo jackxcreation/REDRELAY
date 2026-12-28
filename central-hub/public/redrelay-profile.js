@@ -152,10 +152,10 @@
               '<div class="field"><label>Display Name</label><input id="rrPfDispIn" placeholder="e.g. Chandan Tripathy" /></div>' +
               '<div class="field"><label>Email Address</label><input id="rrPfEmailIn" type="email" placeholder="you@domain.com" /></div>' +
               '<div class="field"><label>Organization / Brand</label><input id="rrPfOrgIn" placeholder="e.g. JACK ESSENTIALS" /></div>' +
-              '<div class="field"><label>Location / Region</label><input id="rrPfLocIn" placeholder="e.g. Odisha, India" /></div>' +
+              '<div class="field"><label>Location / Region</label><input id="rrPfLocIn" placeholder="e.g. Frankfurt, EU or Austin, US" /></div>' +
             "</div>" +
             '<div class="grid grid-2" style="gap:10px;">' +
-              '<div class="field"><label>Timezone</label><select id="rrPfTzSel"><option value="Asia/Kolkata">Asia/Kolkata (IST +05:30)</option><option value="UTC">UTC (+00:00)</option><option value="Asia/Tokyo">Asia/Tokyo (JST +09:00)</option><option value="Europe/Berlin">Europe/Berlin (CET)</option><option value="America/New_York">America/New_York (EST)</option><option value="America/Los_Angeles">America/Los_Angeles (PST)</option></select></div>' +
+              '<div class="field"><label>Timezone</label><select id="rrPfTzSel"></select></div>' +
               '<div class="field"><label>Website / Portfolio URL</label><input id="rrPfWebIn" placeholder="https://your-site.com" /></div>' +
             "</div>" +
             '<div class="field"><label>Operator Bio</label><textarea id="rrPfBioIn" rows="2" placeholder="Full-stack builder running edge Redis on RedRelay..."></textarea></div>' +
@@ -512,7 +512,23 @@
     setVal("rrPfEmailIn", u.email || "");
     setVal("rrPfOrgIn", m.organization || "");
     setVal("rrPfLocIn", m.location || "");
-    setVal("rrPfTzSel", m.timezone || "Asia/Kolkata");
+    const tzSel = document.getElementById("rrPfTzSel");
+    if (tzSel) {
+      const tzList = (window.RRI18n && typeof window.RRI18n.listTimezones === "function")
+        ? window.RRI18n.listTimezones()
+        : [
+            { value: "UTC", label: "UTC (UTC+0)" },
+            { value: "America/New_York", label: "America/New_York" },
+            { value: "Europe/Berlin", label: "Europe/Berlin" },
+            { value: "Asia/Tokyo", label: "Asia/Tokyo" },
+            { value: "Asia/Singapore", label: "Asia/Singapore" }
+          ];
+      tzSel.innerHTML = tzList.map((item) => '<option value="' + esc(item.value) + '">' + esc(item.label) + "</option>").join("");
+    }
+    const detectedTz = (window.RRI18n && typeof window.RRI18n.getBrowserTimeZone === "function")
+      ? window.RRI18n.getBrowserTimeZone()
+      : "UTC";
+    setVal("rrPfTzSel", m.timezone || detectedTz);
     setVal("rrPfWebIn", m.website || "");
     setVal("rrPfBioIn", m.bio || "");
 

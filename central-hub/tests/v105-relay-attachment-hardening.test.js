@@ -34,7 +34,7 @@ test("sendToNode timeout clamp never yields NaN/1ms for bad input", () => {
 });
 
 test("sendToNode uses the clamp, not Number(timeoutMs || 5000)", () => {
-  assert.match(relaySrc, /const effectiveTimeout = clampGatewayTimeoutMs\(timeoutMs, 5000, 200, 120000\);/);
+  assert.match(relaySrc, /const effectiveTimeout = clampGatewayTimeoutMs\(timeoutMs, (?:5000|defaultCmdTimeout), 200, 120000\);/);
   assert.doesNotMatch(relaySrc, /Number\(timeoutMs \|\| 5000\)/);
 });
 
@@ -69,8 +69,9 @@ test("every clientWss frame site goes through sendClientFrame", () => {
   const calls = (slice.match(/sendClientFrame\(ws, meta, \{/g) || []).length;
   // invalid JSON, pong, rate-limit 429, concurrency 429, pipeline success,
   // pub/sub success, cmd success, invalid-cmd 400, catch error (9) +
-  // direct_peer_register / direct_peer_unregister responses (6) = 15 sites.
-  assert.equal(calls, 15);
+  // direct_peer_register / direct_peer_unregister responses (6) +
+  // mesh_session_bound (1) = 16 sites.
+  assert.equal(calls, 16);
   assert.match(slice, /sendClientFrame\(ws, meta, \{ id: null, ok: false, error: "Invalid JSON" \}\)/);
   assert.match(slice, /code: 429, error: "Token rate limit exceeded"/);
   assert.match(slice, /code: 429, error: "Client WS concurrency limit reached"/);

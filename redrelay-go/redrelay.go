@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -50,12 +51,26 @@ func (e *Error) Error() string {
 // is a single HTTP POST and is never retried automatically, because a
 // sent command may already have been applied by the hub.
 type Client struct {
-	cfg            *Config
-	httpClient     *http.Client
-	timeout        time.Duration
-	app            string
-	consistency    string
-	idempotencyKey string
+	mu                  sync.Mutex
+	cfg                 *Config
+	httpClient          *http.Client
+	timeout             time.Duration
+	app                 string
+	consistency         string
+	idempotencyKey      string
+	bootstrapHubURLs    []string
+	hubIndex            int
+	retryOnRateLimit    bool
+	maxRateLimitRetries int
+	rateLimitBaseMs     int
+	rateLimitMaxMs      int
+	relayPolicy         string
+	region              string
+	country             string
+	continent           string
+	silent              bool
+	meshClient          *MeshClient
+	activeTransportTier string
 }
 
 // Option customises a Client at construction time.
@@ -106,6 +121,79 @@ func WithIdempotencyKey(key string) Option {
 	return func(c *Client) { c.idempotencyKey = key }
 }
 
+// WithBootstrapHubURLs adds backup Main Hub URLs rotated on network failure or mesh route fallback.
+func WithBootstrapHubURLs(urls ...string) Option {
+	return func(c *Client) {
+		seen := map[string]bool{}
+		out := make([]string, 0, 1+len(urls))
+		add := func(u string) {
+			clean := strings.TrimRight(strings.TrimSpace(u), "/")
+			if clean != "" && !seen[clean] {
+				seen[clean] = true
+				out = append(out, clean)
+			}
+		}
+		if c.cfg != nil {
+			add(c.cfg.BaseURL)
+		}
+		for _, u := range urls {
+			add(u)
+		}
+		if len(out) > 0 {
+			c.bootstrapHubURLs = out
+		}
+	}
+}
+
+// WithRetryOnRateLimit controls jittered backoff for pre-execution HTTP 429 rate-limit responses (default true).
+func WithRetryOnRateLimit(enabled bool) Option {
+	return func(c *Client) { c.retryOnRateLimit = enabled }
+}
+
+// WithMaxRateLimitRetries sets max retries for HTTP 429 rate-limit responses (default 3).
+func WithMaxRateLimitRetries(n int) Option {
+	return func(c *Client) {
+		if n >= 0 && n <= 10 {
+			c.maxRateLimitRetries = n
+		}
+	}
+}
+
+// WithRateLimitBackoff configures base and max jittered backoff bounds in milliseconds.
+func WithRateLimitBackoff(baseMs, maxMs int) Option {
+	return func(c *Client) {
+		if baseMs > 0 {
+			c.rateLimitBaseMs = baseMs
+		}
+		if maxMs > 0 {
+			c.rateLimitMaxMs = maxMs
+		}
+	}
+}
+
+// WithRelayPolicy sets the per-client mesh relay policy ("auto", "official_only", or "strict_two_hop").
+func WithRelayPolicy(policy string) Option {
+	return func(c *Client) {
+		if policy == "auto" || policy == "official_only" || policy == "strict_two_hop" {
+			c.relayPolicy = policy
+		}
+	}
+}
+
+// WithRegion configures geo-routing hints for ConnectMesh().
+func WithRegion(region, country, continent string) Option {
+	return func(c *Client) {
+		c.region = region
+		c.country = country
+		c.continent = continent
+	}
+}
+
+// WithSilent disables the one-line "[RedRelay] Transport: <TIER>" log on ConnectMesh().
+func WithSilent(silent bool) Option {
+	return func(c *Client) { c.silent = silent }
+}
+
 // New builds a Client from a redrelay:// URI. An empty URI falls back
 // to the REDRELAY_URI environment variable.
 func New(uri string, opts ...Option) (*Client, error) {
@@ -154,11 +242,18 @@ func NewWithConfig(cfg *Config, opts ...Option) (*Client, error) {
 	copied := *cfg
 	copied.BaseURL = base
 	c := &Client{
-		cfg:         &copied,
-		httpClient:  http.DefaultClient,
-		timeout:     timeout,
-		app:         app,
-		consistency: consistency,
+		cfg:                 &copied,
+		httpClient:          http.DefaultClient,
+		timeout:             timeout,
+		app:                 app,
+		consistency:         consistency,
+		bootstrapHubURLs:    []string{base},
+		retryOnRateLimit:    true,
+		maxRateLimitRetries: 3,
+		rateLimitBaseMs:     75,
+		rateLimitMaxMs:      2000,
+		relayPolicy:         "auto",
+		activeTransportTier: "TIER4_HUB_HTTPS",
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -168,6 +263,80 @@ func NewWithConfig(cfg *Config, opts ...Option) (*Client, error) {
 	return c, nil
 }
 
+// ActiveTransportTier returns the active transport tier string.
+func (c *Client) ActiveTransportTier() string {
+	c.mu.Lock()
+	mc := c.meshClient
+	tier := c.activeTransportTier
+	c.mu.Unlock()
+	if mc != nil {
+		return mc.ActiveTransportTier()
+	}
+	return tier
+}
+
+// Mesh returns the active MeshClient if ConnectMesh has been called.
+func (c *Client) Mesh() *MeshClient {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.meshClient
+}
+
+// ConnectMesh negotiates a 4-tier Zero-Trust RRM1 tunnel via /api/mesh/route.
+func (c *Client) ConnectMesh(ctx context.Context, rttProbes ...RTTProbe) (*MeshClient, error) {
+	c.mu.Lock()
+	old := c.meshClient
+	mc, err := NewMeshClient(MeshConfig{
+		BaseURL:          c.currentBaseURLLocked(),
+		BootstrapHubURLs: c.bootstrapHubURLs,
+		Token:            c.cfg.Token,
+		NodeID:           c.cfg.NodeID,
+		DB:               c.cfg.DB,
+		RelayPolicy:      c.relayPolicy,
+		Region:           c.region,
+		Country:          c.country,
+		Continent:        c.continent,
+		Silent:           c.silent,
+		HTTPClient:       c.httpClient,
+	})
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
+		_ = old.Close()
+	}
+	plan, err := mc.RequestRoutePlan(ctx, rttProbes)
+	if err != nil {
+		_ = mc.Close()
+		return nil, err
+	}
+	if _, err := mc.ConnectWithPlan(ctx, plan); err != nil {
+		_ = mc.Close()
+		return nil, err
+	}
+	c.mu.Lock()
+	c.meshClient = mc
+	c.activeTransportTier = mc.ActiveTransportTier()
+	c.mu.Unlock()
+	return mc, nil
+}
+
+func (c *Client) currentBaseURLLocked() string {
+	if len(c.bootstrapHubURLs) == 0 {
+		return c.cfg.BaseURL
+	}
+	return c.bootstrapHubURLs[c.hubIndex%len(c.bootstrapHubURLs)]
+}
+
+func (c *Client) rotateHubURL() {
+	c.mu.Lock()
+	if len(c.bootstrapHubURLs) > 1 {
+		c.hubIndex = (c.hubIndex + 1) % len(c.bootstrapHubURLs)
+	}
+	c.mu.Unlock()
+}
+
 // Config returns a copy of the client's parsed configuration. The copy
 // contains the token; do not log it. Use MaskURI for display.
 func (c *Client) Config() Config { return *c.cfg }
@@ -175,7 +344,16 @@ func (c *Client) Config() Config { return *c.cfg }
 // Close is a no-op: the client holds no connection of its own (the
 // underlying http.Client is shared and left alone). It exists so call
 // sites can defer Close like other Redis clients.
-func (c *Client) Close() error { return nil }
+func (c *Client) Close() error {
+	c.mu.Lock()
+	mc := c.meshClient
+	c.meshClient = nil
+	c.mu.Unlock()
+	if mc != nil {
+		return mc.Close()
+	}
+	return nil
+}
 
 // CloseContext is Close with a context check, for call sites that
 // propagate cancellation uniformly.
@@ -189,8 +367,11 @@ func (c *Client) CloseContext(ctx context.Context) error {
 // endpoint builds {base}/db/{db} or {base}/v1/{node}/db/{db},
 // optionally with the /pipeline suffix.
 func (c *Client) endpoint(pipeline bool) string {
+	c.mu.Lock()
+	base := c.currentBaseURLLocked()
+	c.mu.Unlock()
 	var b strings.Builder
-	b.WriteString(c.cfg.BaseURL)
+	b.WriteString(base)
 	if c.cfg.NodeID != "" {
 		b.WriteString("/v1/")
 		b.WriteString(url.PathEscape(c.cfg.NodeID))
@@ -224,11 +405,22 @@ func (c *Client) cmd(ctx context.Context, idempotencyKey string, args []any) (an
 	if err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	mc := c.meshClient
+	c.mu.Unlock()
+	if mc != nil && mc.IsActive() && idempotencyKey == "" {
+		if env, mErr := mc.SendCommand(ctx, cmd); mErr == nil {
+			if raw, ok := env["result"]; ok {
+				return convertValue(raw), nil
+			}
+			return nil, nil
+		}
+	}
 	body, err := json.Marshal(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("redrelay: encode command: %w", err)
 	}
-	env, err := c.post(ctx, c.endpoint(false), body, idempotencyKey, nil)
+	env, err := c.postWithRateLimitBackoff(ctx, false, body, idempotencyKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -270,12 +462,24 @@ func (c *Client) pipeline(ctx context.Context, cmds [][]any, atomic bool, idempo
 		}
 		normalized[i] = cmd
 	}
+	c.mu.Lock()
+	mc := c.meshClient
+	c.mu.Unlock()
+	if mc != nil && mc.IsActive() && idempotencyKey == "" && !atomic && len(normalized) <= MaxMeshPipelineCmds {
+		if env, mErr := mc.SendPipeline(ctx, normalized, false); mErr == nil {
+			if raw, ok := env["results"]; ok {
+				if list, ok := convertValue(raw).([]any); ok {
+					return list, nil
+				}
+			}
+		}
+	}
 	body, err := json.Marshal(normalized)
 	if err != nil {
 		return nil, fmt.Errorf("redrelay: encode pipeline: %w", err)
 	}
 	extra := map[string]string{"X-Redis-Atomic": strconv.FormatBool(atomic)}
-	env, err := c.post(ctx, c.endpoint(true), body, idempotencyKey, extra)
+	env, err := c.postWithRateLimitBackoff(ctx, true, body, idempotencyKey, extra)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +497,33 @@ func (c *Client) pipeline(ctx context.Context, cmds [][]any, atomic bool, idempo
 	return nil, fmt.Errorf("redrelay: hub response missing results")
 }
 
-// post performs exactly one HTTP request. No retries, ever.
+func (c *Client) postWithRateLimitBackoff(ctx context.Context, isPipeline bool, body []byte, idempotencyKey string, extra map[string]string) (map[string]any, error) {
+	maxRetries := 0
+	if c.retryOnRateLimit {
+		maxRetries = c.maxRateLimitRetries
+	}
+	attempt := 0
+	for {
+		env, err := c.post(ctx, c.endpoint(isPipeline), body, idempotencyKey, extra)
+		if err == nil {
+			return env, nil
+		}
+		if !isTokenRateLimit429(err) || attempt >= maxRetries {
+			return nil, err
+		}
+		delayMs := computeRateLimitJitterMs(attempt, c.rateLimitBaseMs, c.rateLimitMaxMs)
+		attempt++
+		timer := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// post performs exactly one HTTP request. Only pre-execution 429 rate-limit responses may be retried above.
 func (c *Client) post(ctx context.Context, endpoint string, body []byte, idempotencyKey string, extra map[string]string) (map[string]any, error) {
 	if ctx == nil {
 		return nil, errors.New("redrelay: nil context")
@@ -326,6 +556,7 @@ func (c *Client) post(ctx context.Context, endpoint string, body []byte, idempot
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.rotateHubURL()
 		// The command may already have reached the hub; report the
 		// unknown outcome instead of resending it.
 		return nil, fmt.Errorf("redrelay: request failed, outcome unknown, not retried: %w", err)

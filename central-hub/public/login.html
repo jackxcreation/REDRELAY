@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/redrelay-v5.css" />
 <link rel="stylesheet" href="/redrelay-glass.css" />
 <link rel="stylesheet" href="/redrelay-auth-pro.css" />
+<link rel="stylesheet" href="/i18n.css" />
 <!-- RR_FAVICON_START -->
 <meta name="robots" content="noindex, follow" />
 <meta name="theme-color" content="#ff405e" />
@@ -88,8 +89,8 @@
         <code id="apMiniCmdCode">npm install -g redrelay@latest &amp;&amp; redrelay setup</code>
         <button type="button" class="ap-mini-copy" id="apMiniCopyBtn" data-ap-copy="npm install -g redrelay@latest && redrelay setup">Copy</button>
       </div>
-      <div class="ap-mini-desc" id="apMiniDesc">
-        Runs on Android F-Droid Termux, Windows, macOS, or Linux behind Jio/Airtel 5G CGNAT with zero router port-forwarding.
+      <div class="ap-mini-desc" id="apMiniDesc" data-i18n="auth.globalCarrierDesc">
+        Runs on Android, Windows, macOS, or Linux behind mobile 4G/5G CGNAT worldwide with zero router port-forwarding.
       </div>
     </div>
 
@@ -195,6 +196,8 @@
 
 <div id="apToast" class="ap-toast" role="status" aria-live="polite"></div>
 
+<script src="/i18n.js" defer></script>
+<script src="/i18n-boot.js" defer></script>
 <script src="/redrelay-auth-v5.js" defer></script>
 <script src="/redrelay-glass.js" defer></script>
 <script src="/redrelay-auth-pro.js" defer></script>

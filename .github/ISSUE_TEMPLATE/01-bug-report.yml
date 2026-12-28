@@ -23,14 +23,21 @@ body:
   - type: dropdown
     id: package
     attributes:
-      label: Affected package
+      label: Affected package or component
       options:
-        - redrelay (Edge Agent and CLI)
-        - redrelay-sdk (Node.js and Edge SDK)
+        - redrelay (Edge Agent, CLI & Blind Regional Relay)
+        - redrelay-sdk (Node.js / Edge SDK)
         - redrelay-py (Python SDK)
-        - central-hub (Hub Gateway and Console)
+        - redrelay-go (Go SDK)
+        - redrelay-rust (Rust SDK)
+        - redrelay-java (Java SDK)
+        - central-hub (Hub Gateway, Console & Federation Control Plane)
         - android-app (Android Native App)
-        - Documentation / CI / Repository
+        - WebRTC P2P / LAN Direct Transport
+        - Zero-Trust RRM1 Mesh / Anti-MITM Crypto
+        - Regional Relay / Global Federation
+        - 14-Language i18n / RTL / Timezone Localization
+        - Documentation / CI / Docker
         - Multiple packages
     validations:
       required: true
@@ -56,7 +63,7 @@ body:
     attributes:
       label: RedRelay version or commit
       description: Identify the package version or commit where the problem occurs.
-      placeholder: "Example: redrelay@3.2.8, redrelay-sdk@3.1.1, redrelay-py@1.0.3, or commit SHA"
+      placeholder: "Example: v3.4.0 (central-hub / redrelay / SDK / Android APK) or commit SHA"
     validations:
       required: true
 

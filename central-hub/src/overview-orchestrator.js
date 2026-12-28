@@ -252,7 +252,7 @@ function attachOverviewRoutes(app, deps) {
         syncMs: Number((performance.now() - t0).toFixed(1)),
         user: { username: req.user.username },
         hub: {
-          version: "3.0.0",
+          version: "3.4.0",
           dbConnected,
           primaryActive: primaryHubLease.isValid(),
           uptimeSec: Math.floor(process.uptime()),

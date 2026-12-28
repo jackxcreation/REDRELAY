@@ -1323,6 +1323,12 @@
   // Boot
   refreshStatus();
   startStream();
+  if (!document.querySelector('script[src="/lab-live.js"]')) {
+    const liveScript = document.createElement("script");
+    liveScript.src = "/lab-live.js";
+    liveScript.defer = true;
+    document.head.appendChild(liveScript);
+  }
   state.pollTimer = setInterval(refreshStatus, 15000);
   state.tickTimer = setInterval(updateLastUpdated, 10000);
   window.addEventListener("beforeunload", () => {

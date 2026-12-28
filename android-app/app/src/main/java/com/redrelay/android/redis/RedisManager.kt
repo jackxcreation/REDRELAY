@@ -708,7 +708,7 @@ class RedisManager(
         val writeOps = setOf(
             "key_set", "key_delete", "key_rename", "key_ttl", "db_flush",
             "bgsave", "config_set", "slowlog_reset", "db_import", "bridge_replay_op",
-            "backup_create", "backup_restore"
+            "backup_create", "backup_restore", "snapshot_restore"
         )
         val isWriteOp = op in writeOps
         if (isWriteOp) {
@@ -720,10 +720,10 @@ class RedisManager(
 
         val privilegedOps = setOf(
             "overview", "db_flush", "db_import", "bridge_replay_op",
-            "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"
+            "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore", "snapshot_restore"
         )
         val readRetryOps = setOf(
-            "overview", "keys_scan", "key_get", "db_export", "db_analyze", "db_insights"
+            "overview", "keys_scan", "key_get", "db_export", "db_analyze", "db_insights", "snapshot_export"
         )
         val isPrivileged = op in privilegedOps
         val canAutoRetry = op in readRetryOps
@@ -1140,6 +1140,142 @@ class RedisManager(
                         "operationId" to operationId, "total" to recs.size, "imported" to imported,
                         "failedCount" to failed.size, "partial" to (failed.isNotEmpty() && imported > 0),
                         "allSucceeded" to failed.isEmpty(), "failed" to failed.take(100)
+                    )
+                }
+                "snapshot_export" -> {
+                    val dbCap = ((payload["configuredDbCount"] as? Number)?.toInt() ?: 16).coerceIn(1, 32)
+                    val maxTotalBytes = ((payload["maxTotalBytes"] as? Number)?.toInt() ?: (2 * 1024 * 1024)).coerceIn(4096, 3 * 1024 * 1024)
+                    val maxKeys = ((payload["maxKeys"] as? Number)?.toInt() ?: 1000).coerceIn(1, 2000)
+                    val allRecords = mutableListOf<Map<String, Any?>>()
+                    var totalBytes = 0
+                    var truncated = false
+                    for (d in 0 until dbCap) {
+                        if (allRecords.size >= maxKeys || totalBytes >= maxTotalBytes) {
+                            truncated = true
+                            break
+                        }
+                        val sz = (getClient(d).call("DBSIZE") as? Number)?.toLong() ?: 0L
+                        if (sz <= 0L) continue
+                        @Suppress("UNCHECKED_CAST")
+                        val exp = handleAdminOp(
+                            "db_export",
+                            mapOf(
+                                "db" to d,
+                                "maxKeys" to (maxKeys - allRecords.size),
+                                "maxTotalBytes" to maxOf(4096, maxTotalBytes - totalBytes)
+                            ),
+                            reqEpoch, requireEpoch, allowWhenFenced
+                        ) as? Map<String, Any?> ?: emptyMap()
+                        @Suppress("UNCHECKED_CAST")
+                        val recs = (exp["records"] as? List<Map<String, Any?>>).orEmpty()
+                        for (rec in recs) {
+                            val rawVal = if (rec["type"] == "zset" && rec["value"] is List<*>) {
+                                (rec["value"] as List<*>).map { item ->
+                                    val m = item as? Map<*, *>
+                                    val sc = (m?.get("score") as? Number)?.toDouble() ?: 0.0
+                                    val normScore: Number = if (sc % 1.0 == 0.0) sc.toLong() else sc
+                                    linkedMapOf<String, Any?>("member" to m?.get("member"), "score" to normScore)
+                                }
+                            } else {
+                                rec["value"]
+                            }
+                            allRecords.add(
+                                linkedMapOf(
+                                    "db" to d,
+                                    "key" to rec["key"],
+                                    "type" to rec["type"],
+                                    "ttl" to rec["ttl"],
+                                    "pttl" to rec["pttl"],
+                                    "value" to rawVal
+                                )
+                            )
+                        }
+                        totalBytes += (exp["totalBytes"] as? Number)?.toInt() ?: 0
+                        if (exp["hasMore"] == true) truncated = true
+                    }
+                    val canonicalJson = gson.toJson(allRecords)
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(canonicalJson.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                    auditLogger.write("[SNAPSHOT_EXPORT] keys=${allRecords.size} bytes=$totalBytes truncated=$truncated")
+                    mapOf(
+                        "format" to "rr-snap-v1",
+                        "nodeId" to configSnapshot().nodeId,
+                        "createdAt" to Instant.now().toString(),
+                        "count" to allRecords.size,
+                        "totalBytes" to totalBytes,
+                        "truncated" to truncated,
+                        "sha256" to digest,
+                        "records" to allRecords
+                    )
+                }
+                "snapshot_restore" -> {
+                    if (payload["confirm"]?.toString() != "RESTORE") {
+                        throw GuardException("Confirmation \"RESTORE\" required", 400)
+                    }
+                    @Suppress("UNCHECKED_CAST")
+                    val recs = (payload["records"] as? List<Map<String, Any?>>)?.take(5000).orEmpty()
+                    val expectedSha = payload["sha256"]?.toString()?.trim()?.lowercase()
+                    if (!expectedSha.isNullOrBlank()) {
+                        val normRecs = recs.map { rec ->
+                            val d = (rec["db"] as? Number)?.toInt()?.coerceIn(0, 31) ?: 0
+                            val ttl = (rec["ttl"] as? Number)?.toLong() ?: -1L
+                            val pttl = (rec["pttl"] as? Number)?.toLong() ?: -1L
+                            val rawVal = if (rec["type"] == "zset" && rec["value"] is List<*>) {
+                                (rec["value"] as List<*>).map { item ->
+                                    val m = item as? Map<*, *>
+                                    val sc = (m?.get("score") as? Number)?.toDouble() ?: 0.0
+                                    val normScore: Number = if (sc % 1.0 == 0.0) sc.toLong() else sc
+                                    linkedMapOf<String, Any?>("member" to m?.get("member"), "score" to normScore)
+                                }
+                            } else {
+                                rec["value"]
+                            }
+                            linkedMapOf<String, Any?>(
+                                "db" to d,
+                                "key" to rec["key"],
+                                "type" to rec["type"],
+                                "ttl" to ttl,
+                                "pttl" to pttl,
+                                "value" to rawVal
+                            )
+                        }
+                        val actual = java.security.MessageDigest.getInstance("SHA-256")
+                            .digest(gson.toJson(normRecs).toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                        if (actual != expectedSha) {
+                            throw GuardException("Snapshot SHA-256 verification failed", 400, "SNAPSHOT_SHA_MISMATCH")
+                        }
+                    }
+                    if (payload["flushBeforeImport"] == true) {
+                        getAdminClient(0).call("FLUSHALL")
+                    }
+                    val byDb = linkedMapOf<Int, MutableList<Map<String, Any?>>>()
+                    for (rec in recs) {
+                        val d = (rec["db"] as? Number)?.toInt()?.coerceIn(0, 31) ?: 0
+                        byDb.getOrPut(d) { mutableListOf() }.add(rec)
+                    }
+                    var imported = 0
+                    val failed = mutableListOf<Map<String, Any?>>()
+                    for ((d, dbRecs) in byDb) {
+                        @Suppress("UNCHECKED_CAST")
+                        val res = handleAdminOp(
+                            "db_import",
+                            mapOf("db" to d, "records" to dbRecs, "flushBeforeImport" to false),
+                            reqEpoch, requireEpoch, allowWhenFenced
+                        ) as? Map<String, Any?> ?: emptyMap()
+                        imported += (res["imported"] as? Number)?.toInt() ?: 0
+                        @Suppress("UNCHECKED_CAST")
+                        val fList = (res["failed"] as? List<Map<String, Any?>>).orEmpty()
+                        fList.forEach { f -> failed.add(f + ("db" to d)) }
+                    }
+                    auditLogger.write("[SNAPSHOT_RESTORE] ok=$imported failed=${failed.size}")
+                    mapOf(
+                        "restored" to true,
+                        "total" to recs.size,
+                        "imported" to imported,
+                        "failedCount" to failed.size,
+                        "failed" to failed.take(100)
                     )
                 }
                 "bridge_replay_op" -> {

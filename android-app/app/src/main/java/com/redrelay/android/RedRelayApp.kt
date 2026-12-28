@@ -2,6 +2,7 @@ package com.redrelay.android
 
 import android.app.Application
 import com.redrelay.android.core.AdaptiveNodeProfile
+import com.redrelay.android.core.AdminVaultSessionManager
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.BackupManager
 import com.redrelay.android.core.ConfigManager
@@ -33,6 +34,7 @@ class RedRelayApp : Application() {
         private set
     lateinit var deviceProfile: AdaptiveNodeProfile
         private set
+    val adminVaultSession = AdminVaultSessionManager()
 
     override fun onCreate() {
         super.onCreate()
@@ -50,7 +52,7 @@ class RedRelayApp : Application() {
         backupManager = BackupManager(configManager, auditLogger)
         redisManager = RedisManager(this, configManager, auditLogger, backupManager, deviceProfile)
         telemetryCollector = TelemetryCollector(this, configManager)
-        hubUplink = HubUplinkClient(appScope, configManager, redisManager, telemetryCollector, auditLogger, deviceProfile)
+        hubUplink = HubUplinkClient(appScope, configManager, redisManager, telemetryCollector, auditLogger, deviceProfile, this)
         hubApi = CentralHubApiClient(configManager)
     }
 }

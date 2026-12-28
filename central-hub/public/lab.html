@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RedRelay Reliability Lab — Engineering Command Center</title>
-  <meta name="description" content="Public read-only engineering command center for RedRelay: Redis compatibility, WebSocket reliability, chaos simulation, failover, integrity, SDK parity, and measured benchmarks." />
+  <title>RedRelay Reliability Lab &amp; Mission Control v3.4.0</title>
+  <meta name="description" content="Public zero-leak real-time telemetry mission control & engineering command center for RedRelay v3.4.0: live ops/sec, 4-tier RRM1 mesh, API health matrix, benchmarks, and verification." />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/redrelay-lab.css" />
+  <link rel="stylesheet" href="/lab-live.css" />
 </head>
 <body>
   <header class="lab-topbar" id="topbar">
@@ -15,7 +16,7 @@
         <a class="lab-brand" href="/">
           <img class="lab-logo" src="/favicon.svg" alt="" width="24" height="24" />
           <span class="lab-brand-name">RedRelay</span>
-          <span class="lab-brand-badge">Reliability Lab</span>
+          <span class="lab-brand-badge">Lab v3.4.0</span>
         </a>
         <button id="mobileMenuBtn" class="lab-menu-btn" type="button" aria-expanded="false" aria-controls="primaryNavWrap" aria-label="Toggle navigation">
           <span class="lab-menu-icon" aria-hidden="true"></span>
@@ -24,7 +25,8 @@
 
       <div id="primaryNavWrap" class="lab-nav-wrap">
         <nav class="lab-primary-nav" aria-label="Primary sections">
-          <a class="nav-link active" href="#overview" data-section="overview">Overview</a>
+          <a class="nav-link active" href="#mission" data-section="mission">Mission Control</a>
+          <a class="nav-link" href="#overview" data-section="overview">Lab Runs</a>
           <a class="nav-link" href="#suites" data-section="suites">Test Suites</a>
           <a class="nav-link" href="#benchmarks" data-section="benchmarks">Benchmarks</a>
           <a class="nav-link" href="#chaos" data-section="chaos">Chaos &amp; Recovery</a>
@@ -40,6 +42,10 @@
       </div>
 
       <div class="lab-status-group">
+        <span id="mcLivePill" class="mc-live-pill connecting" title="Real-time public Mission Control SSE stream">
+          <span class="mc-live-dot" aria-hidden="true"></span>
+          <span id="mcLiveText">CONNECTING</span>
+        </span>
         <span id="streamPill" class="status-pill neutral" title="Live event transport from Central Hub to Lab backend">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="streamPillText">OFFLINE</span>
@@ -85,6 +91,192 @@
         <button id="runBtn" class="lab-btn primary" type="button">Trigger Run</button>
         <button id="wakeBtn" class="lab-btn" type="button">Wake Lab Service</button>
         <button id="cancelBtn" class="lab-btn danger hidden" type="button">Cancel Run</button>
+      </div>
+    </section>
+
+    <!-- 0. REAL-TIME TELEMETRY & INFRASTRUCTURE MISSION CONTROL -->
+    <section id="mission" class="mc-section" aria-label="Public Mission Control">
+      <div class="mc-hero-bar">
+        <div class="mc-hero-left">
+          <div class="mc-title-row">
+            <span class="mc-ver-badge">v3.4.0</span>
+            <span class="mc-zero-leak-pill" title="Strict privacy allowlist: aggregates only, zero PII or secrets">ZERO-LEAK PUBLIC TELEMETRY</span>
+            <span id="mcRegionPill" class="mc-meta-pill mono">Region: global</span>
+            <span id="mcTimezonePill" class="mc-meta-pill mono">UTC</span>
+          </div>
+          <h1 class="mc-title">Infrastructure &amp; Reliability Mission Control</h1>
+          <p class="mc-subtitle">Real-time anonymized operational telemetry across RedRelay Central Hub, 4-Tier RRM1 Zero-Trust Mesh, Global Relay Federation, and SDK verification suites.</p>
+        </div>
+        <div class="mc-hero-right">
+          <div class="mc-clock-box">
+            <span class="mc-clock-label">HUB UPTIME</span>
+            <span id="mcUptimeClock" class="mc-clock-val mono">00:00:00</span>
+          </div>
+          <div class="mc-clock-box">
+            <span class="mc-clock-label">STREAM TICK</span>
+            <span id="mcTickLatency" class="mc-clock-val mono">— ms</span>
+          </div>
+          <button id="mcRecheckBtn" class="lab-btn compact" type="button" title="Refresh public telemetry snapshot immediately">Sync Snapshot</button>
+        </div>
+      </div>
+
+      <!-- Hero KPI Strip + SVG Health Ring -->
+      <div class="mc-kpi-layout">
+        <article class="mc-ring-card" aria-label="Overall system health score">
+          <div class="mc-ring-wrap">
+            <svg class="mc-ring-svg" viewBox="0 0 120 120" width="120" height="120" aria-hidden="true">
+              <circle class="mc-ring-track" cx="60" cy="60" r="50" />
+              <circle id="mcHealthArc" class="mc-ring-progress emerald" cx="60" cy="60" r="50" />
+            </svg>
+            <div class="mc-ring-center">
+              <span id="mcHealthScore" class="mc-ring-num mono">100</span>
+              <span class="mc-ring-max">/100</span>
+            </div>
+          </div>
+          <div class="mc-ring-info">
+            <span class="mc-kpi-label">System Health</span>
+            <span id="mcHealthStatus" class="mc-health-status emerald">Operational</span>
+            <span id="mcHealthSub" class="mc-kpi-sub mono">DB Standby · Probes OK</span>
+          </div>
+        </article>
+
+        <div class="mc-tickers-grid">
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Live Ops / sec</span><span class="mc-kpi-dot cyan"></span></div>
+            <div id="mcOpsPerSec" class="mc-kpi-val mono">0.0</div>
+            <div id="mcOpsSub" class="mc-kpi-sub mono">Peak: 0.0 · Total: 0</div>
+          </article>
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Active Connections</span><span class="mc-kpi-dot emerald"></span></div>
+            <div id="mcActiveConns" class="mc-kpi-val mono">0</div>
+            <div id="mcActiveConnsSub" class="mc-kpi-sub mono">Clients: 0 · Nodes: 0</div>
+          </article>
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Active Users</span><span class="mc-kpi-dot info"></span></div>
+            <div id="mcActiveUsers" class="mc-kpi-val mono">0</div>
+            <div id="mcActiveUsersSub" class="mc-kpi-sub mono">Registered: 0</div>
+          </article>
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Traffic Throughput</span><span class="mc-kpi-dot violet"></span></div>
+            <div id="mcTrafficKBps" class="mc-kpi-val mono">0.0 KB/s</div>
+            <div id="mcTrafficSub" class="mc-kpi-sub mono">In: 0 · Out: 0 KB/s</div>
+          </article>
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Avg Payload</span><span class="mc-kpi-dot amber"></span></div>
+            <div id="mcAvgPayload" class="mc-kpi-val mono">0 B</div>
+            <div id="mcAvgPayloadSub" class="mc-kpi-sub mono">P50: 0 ms · RRM1: 100%</div>
+          </article>
+          <article class="mc-kpi-card">
+            <div class="mc-kpi-head"><span class="mc-kpi-label">Servers &amp; Relays</span><span class="mc-kpi-dot emerald"></span></div>
+            <div id="mcRelaysCount" class="mc-kpi-val mono">0 / 0</div>
+            <div id="mcRelaysSub" class="mc-kpi-sub mono">Fed Regions: 0</div>
+          </article>
+        </div>
+      </div>
+
+      <!-- Real-Time Charts: Live Waveform + 4-Tier Mesh Flow -->
+      <div class="mc-viz-grid">
+        <article class="mc-panel mc-wave-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">Live Ops &amp; Traffic Waveform (60s Rolling)</h2>
+              <span class="mc-panel-sub">Real-time dual-series throughput canvas · Hover for sample inspector</span>
+            </div>
+            <div class="mc-legend">
+              <span class="mc-leg"><span class="mc-swatch cyan"></span>Ops/sec</span>
+              <span class="mc-leg"><span class="mc-swatch rose"></span>Traffic KB/s</span>
+            </div>
+          </div>
+          <div class="mc-canvas-wrap">
+            <canvas id="mcWaveCanvas" width="760" height="210" aria-label="Live Ops and Traffic waveform chart"></canvas>
+            <div id="mcWaveTooltip" class="mc-canvas-tip hidden"></div>
+          </div>
+        </article>
+
+        <article class="mc-panel mc-mesh-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">4-Tier Zero-Trust Mesh Flow</h2>
+              <span class="mc-panel-sub">E2EE X25519 + AES-256-GCM active transport split</span>
+            </div>
+            <span class="mc-e2ee-badge">RRM1 ACTIVE</span>
+          </div>
+          <div id="mcMeshTiers" class="mc-mesh-tiers"></div>
+        </article>
+      </div>
+
+      <!-- Payload/Latency + Fleet/Servers -->
+      <div class="mc-viz-grid mc-viz-grid-2">
+        <article class="mc-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">Payload &amp; Latency Distribution</h2>
+              <span class="mc-panel-sub">Command percentile bars, frame padding buckets &amp; health ratios</span>
+            </div>
+            <span id="mcErr429Badge" class="mc-meta-pill mono">Err 0% · 429 0%</span>
+          </div>
+          <div class="mc-lat-grid">
+            <div class="mc-lat-box"><span class="mc-lat-k">P50</span><span id="mcLatP50" class="mc-lat-v mono">0.0 ms</span><div class="mc-bar"><div id="mcLatP50Bar" class="mc-bar-fill cyan"></div></div></div>
+            <div class="mc-lat-box"><span class="mc-lat-k">P95</span><span id="mcLatP95" class="mc-lat-v mono">0.0 ms</span><div class="mc-bar"><div id="mcLatP95Bar" class="mc-bar-fill amber"></div></div></div>
+            <div class="mc-lat-box"><span class="mc-lat-k">P99</span><span id="mcLatP99" class="mc-lat-v mono">0.0 ms</span><div class="mc-bar"><div id="mcLatP99Bar" class="mc-bar-fill rose"></div></div></div>
+          </div>
+          <div class="mc-split-meter-wrap">
+            <div class="mc-split-head"><span>Ingress vs Egress Share</span><span id="mcInOutLabel" class="mono">0 B in · 0 B out</span></div>
+            <div class="mc-split-track">
+              <div id="mcIngressBar" class="mc-split-in"></div>
+              <div id="mcEgressBar" class="mc-split-out"></div>
+            </div>
+          </div>
+          <div class="mc-buckets-wrap">
+            <div class="mc-split-head"><span>Traffic-Analysis Frame Buckets</span><span id="mcRrm1RatioLabel" class="mono">RRM1 100%</span></div>
+            <div id="mcPayloadBuckets" class="mc-buckets-grid"></div>
+          </div>
+        </article>
+
+        <article class="mc-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">Servers, Relay Clusters &amp; Edge Platforms</h2>
+              <span class="mc-panel-sub">Anonymized infrastructure fleet &amp; regional cluster health</span>
+            </div>
+          </div>
+          <div id="mcServersStrip" class="mc-servers-strip"></div>
+          <div class="mc-subgrid">
+            <div>
+              <h3 class="mc-mini-head">Edge Node Platforms</h3>
+              <div id="mcPlatformBars" class="mc-platform-bars"></div>
+            </div>
+            <div>
+              <h3 class="mc-mini-head">Regional &amp; Federated Relay Clusters</h3>
+              <div id="mcRelayClusters" class="mc-relay-clusters"></div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- API Health Matrix + All Tests / Probes / Conformance -->
+      <div class="mc-viz-grid mc-viz-grid-2">
+        <article class="mc-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">API &amp; Control-Plane Health Matrix</h2>
+              <span class="mc-panel-sub">Live subsystem latency, success rate &amp; 30-bucket heartbeat history</span>
+            </div>
+          </div>
+          <div id="mcApiMatrix" class="mc-api-matrix"></div>
+        </article>
+
+        <article class="mc-panel">
+          <div class="mc-panel-head">
+            <div>
+              <h2 class="mc-panel-title">Live Synthetic Probes &amp; v3.4.0 Conformance</h2>
+              <span class="mc-panel-sub">Real-time Hub self-checks + full-stack &amp; 5-SDK verification matrix</span>
+            </div>
+          </div>
+          <div id="mcProbesRow" class="mc-probes-grid"></div>
+          <h3 class="mc-mini-head mc-mt-sm">Test Suites &amp; Multi-SDK Conformance</h3>
+          <div id="mcConformanceGrid" class="mc-conformance-grid"></div>
+        </article>
       </div>
     </section>
 

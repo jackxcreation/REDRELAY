@@ -1,153 +1,202 @@
 <div align="center">
 
-# ⚡ RedRelay — Self-Hosted Edge Redis Cloud & Free Upstash Alternative
+**🌐 Language:** **English** · [हिन्दी](docs/i18n/README.hi.md) · [Español](docs/i18n/README.es.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [Português](docs/i18n/README.pt.md) · [العربية](docs/i18n/README.ar.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [中文](docs/i18n/README.zh.md) · [Русский](docs/i18n/README.ru.md) · [Bahasa Indonesia](docs/i18n/README.id.md) · [Türkçe](docs/i18n/README.tr.md) · [Kiswahili](docs/i18n/README.sw.md)
 
-### Turn Any Android Phone, Termux Device, PC, or Cloud Container Into Your Private Redis Cloud — With Zero Open Ports & Zero-Hop Direct WebSockets
+# ⚡ RedRelay — Zero-Trust Self-Hosted Edge Redis Cloud & Distributed Mesh
 
-**`redrelay@3.3.0` · `redrelay-sdk@3.2.0` · Android APK (`v3.3.0`) · BYO MongoDB & Turso Cloud Backup · Auto-Hardware Detection (`LITE`/`BALANCED`/`PRO`) · 6 Client SDKs**
+### Turn Any Android Phone, Termux Device, PC, VPS, or Cloud Container Into an End-to-End Encrypted Redis Cloud — Zero Open Ports, 4-Tier Automatic Routing, 5-Language SDKs
 
-[![GitHub Release](https://img.shields.io/github/v/release/jackxcreation/REDRELAY?style=for-the-badge&color=ff4b4b&label=Release)](https://github.com/jackxcreation/REDRELAY/releases)
-[![redrelay npm](https://img.shields.io/badge/redrelay-v3.3.0-00e599?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/redrelay)
-[![redrelay-sdk npm](https://img.shields.io/badge/redrelay--sdk-v3.2.0-38bdf8?style=for-the-badge&logo=npm)](https://www.npmjs.com/package/redrelay-sdk)
-[![Hub](https://img.shields.io/badge/Central%20Hub-v3.0.0-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
-[![SDKs](https://img.shields.io/badge/SDKs-Node%20%7C%20Edge%20%7C%20Python%20%7C%20Go%20%7C%20Rust%20%7C%20Java-a78bfa?style=for-the-badge)](#-multi-language-redis-sdks)
-[![License](https://img.shields.io/badge/License-Apache%202.0-10b981?style=for-the-badge)](#-license)
+**`v3.4.0` · Zero-Trust `RRM1` E2EE Mesh · WebRTC CGNAT Bypass · 1–5 ms LAN Direct · 14-Language Global UI · Hub Federation · 5 Conformance-Tested SDKs**
 
-[**🚀 Live Console**](https://redrelay.onrender.com/console) · [**📱 Android APK**](https://github.com/jackxcreation/REDRELAY/releases) · [**⚡ Quick Start**](#-quick-start) · [**🏗️ Architecture**](#-architecture--feature-comparison) · [**🔌 SDKs**](#-multi-language-redis-sdks) · [**🏠 Self-Host Hub**](#-self-hosting-central-hub)
+[![Release](https://img.shields.io/badge/Release-v3.4.0-ff4b4b?style=for-the-badge&logo=github)](https://github.com/jackxcreation/REDRELAY/releases)
+[![License](https://img.shields.io/badge/License-Apache%202.0-10b981?style=for-the-badge)](./LICENSE)
+[![SDK Conformance](https://img.shields.io/badge/RRM1%20Conformance-5%20SDKs%20%7C%20CI-00e599?style=for-the-badge&logo=githubactions)](./.github/workflows/sdk-conformance.yml)
+[![SDKs](https://img.shields.io/badge/SDKs-Node%20%7C%20Python%20%7C%20Go%20%7C%20Rust%20%7C%20Java-38bdf8?style=for-the-badge)](#-5-language-sdk-quickstart)
+[![Android APK](https://img.shields.io/badge/Android%20APK-v3.4.0-3ddc84?style=for-the-badge&logo=android)](./android-app/README.md)
+[![Hub](https://img.shields.io/badge/Central%20Hub-v3.4.0-8b5cf6?style=for-the-badge)](https://redrelay.onrender.com)
+
+[**🚀 Live Console**](https://redrelay.onrender.com/console) · [**⚡ Quick Start**](#-5-language-sdk-quickstart) · [**🏗️ 4-Tier Waterfall**](#-4-tier-automatic-connection-waterfall) · [**🔐 Zero-Trust RRM1**](#-zero-trust-rrm1-e2ee-protocol) · [**🌍 Federation**](#-global-hub-federation--reciprocal-peering) · [**🤖 llms.txt**](./llms.txt)
 
 </div>
 
 ---
 
-## Why RedRelay? (Free Upstash Alternative & Self-Hosted Redis Cloud)
+## Why RedRelay? (Self-Hosted Edge Redis Mesh & Free Upstash Alternative)
 
-Most **self-hosted Redis cloud** setups hit four walls: paid managed RAM limits, ISP CGNAT blocking inbound port `6379`, brittle tunnels (`ngrok`/`cloudflared`) that break on reboot, and complex backup/failover wiring.
+RedRelay is an open-source, **zero-trust self-hosted Edge Redis Cloud** designed to run anywhere — spare **Android phones** (standalone APK or Termux), laptops, PCs, VPS instances, or cloud containers — behind home routers, carrier CGNAT, and mobile hotspots with **zero inbound ports required**.
 
-**RedRelay** lets you **turn an old Android phone into a Redis server**, run a **Termux Redis server** behind Jio/Airtel/home CGNAT, or connect any Windows/macOS/Linux PC or Render container — dialing outbound over TLS 1.3 WebSockets (`port 443`) with **zero open ports**. With **Smart Hybrid Direct Routing**, your edge node opens an **edge Redis zero-hop Direct WebSocket** straight to your backend (`RedRelayPeerServer`) with automatic 3-second Hub fallback, paired with **BYO MongoDB & Turso Redis backup** and automatic failover.
-
-> **Important:** Do **not** host a 24×7 Redis node on GitHub Actions runners — keep GitHub Actions strictly for CI/tests/builds. Supported node hosts are Android (APK or F-Droid Termux), PC/VPS, and Render Cloud.
+Every client SDK executes the exact same **`RRM1` end-to-end encryption** and **4-Tier Automatic Connection Waterfall**, treating every intermediate regional relay (VPS, PC, or opt-in Android phone) as **100% untrusted**.
 
 ---
 
-## 🏗️ Architecture & Feature Comparison
+## 🏗️ 4-Tier Automatic Connection Waterfall
 
 ```text
-Your Backend (Node.js / Edge / Python / Go / Rust / Java)
+Application SDK (Node.js / Python / Go / Rust / Java)
    │
-   ├──► [Zero-Hop Direct WSS (/redrelay-peer, Ed25519 JWT)] ─────────┐
-   │                                                                   ▼
-   └──► [Fallback: TLS Hub Relay + Pub/Sub + Hot-Cache] ──► Edge Redis Node
-                                                            (Android APK · Termux · PC · Render)
-                                                                       │
-                                                       Async Dirty-Key Backup (3s/5s)
-                                                                       ▼
-                                                            BYO Turso / MongoDB Atlas
+   ├──► Tier 1: TIER1_LAN            (250 ms race, TCP_NODELAY, 1–5 ms hotspot / Wi-Fi)
+   ├──► Tier 2: TIER2_WEBRTC_P2P     (1500 ms ICE/DTLS/SCTP UDP hole punch, CGNAT bypass)
+   ├──► Tier 3: TIER3_REGIONAL_RELAY (300 ms parallel RTT race across Top-3 ACTIVE relays)
+   └──► Tier 4: TIER4_HUB_WSS        (Guaranteed Main Central Hub TLS WebSocket fallback)
 ```
 
-| Capability | RedRelay (`v3.3.0`) | Typical Tunnel (`ngrok`) | Managed Free Tier |
-| :--- | :--- | :--- | :--- |
-| **Inbound Ports Required** | **0** (outbound TLS 443) | 0 (unstable URLs) | N/A |
-| **Zero-Hop Direct WebSocket** | **Yes** (`RedRelayPeerServer` + Ed25519 JWT + 3s fallback) | No | N/A |
-| **Turn Old Android Phone Into Redis** | **Yes** (Standalone APK w/ `LITE`/`BALANCED`/`PRO` auto-tuning + Termux) | Manual | No |
-| **Logical Databases per Node** | Up to **32** (`DB 0–31`, tier-capped on low-RAM phones) | 16 (unscoped) | Often 1 |
-| **BYO MongoDB & Turso Backup** | **Yes** (encrypted URI/token, async dirty-key batch, auto-restore) | No | Paid / vendor-locked |
-| **Reinstall Auto-Reclaim** | **Yes** (64-char SHA-256 fingerprint, owner-scoped, 0 duplicates) | No | N/A |
-| **Client SDKs** | **Node.js, Edge, Python, Go, Rust, Java (beta)** | Bring your own | Vendor-specific |
-| **Data Ownership** | **100% yours** (self-hostable Hub + BYO DB) | Local only | Cloud-hosted |
+| Tier | Mode | Target Latency | Timeout / Race | Transport & Security |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tier 1** | `TIER1_LAN` | **1–5 ms** | `250 ms` parallel race | Same Wi-Fi / hotspot private IPv4, `perMessageDeflate: false`, `TCP_NODELAY`, full `RRM1` E2EE |
+| **Tier 2** | `TIER2_WEBRTC_P2P` | **10–40 ms** | `1500 ms` fallback guard | Ordered UDP/DTLS/SCTP DataChannel (`"rrm1"`), 14 KB chunking, Hub-signed DTLS fingerprint lock |
+| **Tier 3** | `TIER3_REGIONAL_RELAY` | **15–80 ms** | `300 ms` Top-3 RTT race | Stateless blind binary pipe; zero plaintext keys/metadata; honors `auto`, `official_only`, `strict_two_hop` |
+| **Tier 4** | `TIER4_HUB_WSS` | Guaranteed | Zero-downtime fallback | Central Hub TLS WebSocket relay over port 443 with Pub/Sub & hot-cache |
 
 ---
 
-## ⚡ Quick Start
+## 🔐 Zero-Trust `RRM1` E2EE Protocol
 
-### 1. Android APK (Turn Any Old Phone Into a Redis Server)
+Every Regional Relay is treated as potentially malicious:
 
-Download the standalone APK from [**GitHub Releases (`v3.3.0`)**](https://github.com/jackxcreation/REDRELAY/releases), install, and sign in. `DeviceTierProfiler` automatically detects RAM & free storage (`LITE` for 2–3 GB spare phones, `BALANCED` for 4–6 GB, `PRO` for 8–12 GB flagships) and configures safe Redis memory, DB count, direct peer caps, and UI animation/chart budgets with zero manual tuning. See [`android-app/README.md`](./android-app/README.md).
+- **Ephemeral `X25519` ECDH + RFC 7748 Validation:** Direct client↔node key exchange with all-zero low-order shared secret rejection.
+- **Anti-MITM `Ed25519` Grants:** Short-lived (30 s) Hub-signed `RelaySessionGrant` (`REDRELAY-MESH-GRANT-V1\n`) binds `(sessionId, routeId, clientEphemeralPubKey, targetNodePubKey, db, permissions, keyPrefix, exp)`. WebRTC SDP signaling uses `REDRELAY-WEBRTC-SIGNAL-V1\n` DTLS fingerprint locking.
+- **Directional `HKDF-SHA256` + `AES-256-GCM`:** Separate `client->node`, `node->client`, and `key-confirm` keys, 12-byte deterministic nonce (`1B dir + 3B epoch + 8B seqNo`), and `RRM1|<routeId>|<c2n|n2c>|<seqNo>[|<clientPubHex>]` AAD.
+- **Traffic-Analysis Padding & Metadata Blindness:** Fixed buckets (`256B / 1KB / 4KB / 16KB + 4KB` step) over opaque 16-byte hex `routeId`. Relays never see `userId`, `email`, `appName`, `tokenId`, `nodeId`, or Redis DB index.
+- **Anti-Replay & Auto-Quarantine:** Strict monotonic `seqNo > lastAcceptedSeqNo`. Any GCM auth failure or forged frame triggers immediate drop + signed `relay_integrity_violation`, quarantining the relay and migrating active clients in `< 500 ms`.
+- **Golden Vectors:** Byte-for-byte cross-SDK fixture at [`docs/conformance/rrm1-vectors.json`](./docs/conformance/rrm1-vectors.json).
 
-### 2. PC / Termux Edge Agent CLI (`redrelay@3.3.0`)
+---
+
+## 🌍 Global-First Platform & Key Capabilities
+
+- **14-Language UI (Zero Mixed-Language Leakage):** `en`, `hi`, `es`, `fr`, `de`, `pt`, `ar` (full RTL), `ja`, `ko`, `zh`, `ru`, `id`, `tr`, `sw` across Web Console (`/console`, `/console-v2`, Admin Vault) and Android app (`values-*/strings.xml`), verified by automated parity tests.
+- **Local Timezone & Locale Formatting:** Automatic `Intl.DateTimeFormat` / `ZoneId.systemDefault()` formatting with manual selector in Settings.
+- **Global Geo-Routing & Dynamic Baseline RTT:** Rolling median RTT baseline triggers `DRAINING` on relative spikes (`> max(baseline * 2.5, baseline + 90ms)`) with 30 s anti-flapping `COOLDOWN -> READY` hysteresis. Includes Happy Eyeballs (RFC 8305 `150 ms` IPv6→IPv4 stagger), multi-vendor STUN, `bootstrapHubUrls` rotation, metered-data guard on Android, and token `allowedContinents` / `allowedCountries` geo-fencing.
+- **Founder Admin Vault & Live Runtime Config:** RAM-only vault auth, zero hardcoded secrets, hot-reloading MongoDB `runtimeConfig` (`webrtcP2pEnabled`, `webrtcStunUrls`, `communityRelaysEnabled`, `federationEnabled`, rollout versions).
+
+---
+
+## 🌐 Global Hub Federation & Reciprocal Peering
+
+Self-hosted RedRelay hubs stay standalone by default (`federationEnabled: false`), and can opt in with **1 click** to contribute their regional blind relay capacity in exchange for reciprocal routing access to peer relays in other regions — **zero user databases, emails, tokens, or plaintext Redis keys are ever shared**.
 
 ```bash
-# Termux (install Termux, Termux:API & Termux:Boot from F-Droid first):
-pkg update -y && pkg upgrade -y && pkg install -y nodejs-lts
+# Check federation status or join/leave from the CLI
+redrelay federation status
+redrelay federation join
+redrelay federation leave
 
-# Install globally on Android Termux, Windows, macOS, or Linux:
-npm install -g redrelay@3.3.0
-redrelay setup
-redrelay status && redrelay doctor --net
+# Run a stateless blind regional relay (zero disk logging, zero DB)
+redrelay relay start
 ```
 
-Includes `DirectPeerManager` (SSRF-pinned outbound WSS), `BackupWorker` (BYO MongoDB & Turso async backup), and stable device fingerprinting (`getDeviceFingerprint`). See [`redrelay/README.md`](./redrelay/README.md).
+---
 
-### 3. Node.js / Edge SDK (`redrelay-sdk@3.2.0`)
+## ⚡ 5-Language SDK Quickstart
+
+All five SDKs share `v3.4.0` parity: `RRM1` E2EE, 4-Tier Waterfall, single-frame encrypted `pipeline()` (up to 500 cmds), `< 500 ms` `migrate_relay`, `429` token rate-limit jittered backoff (never retrying backpressure 429s), `bootstrapHubUrls`, and full Redis command coverage.
+
+### Node.js / TypeScript (`redrelay-sdk@3.4.0`)
 
 ```bash
-npm install redrelay-sdk@3.2.0
+npm install redrelay-sdk@3.4.0
 ```
 
 ```js
-const http = require("http");
-const { RedRelayClient, RedRelayIORedis, RedRelayPeerServer } = require("redrelay-sdk");
-
-// Drop-in ioredis-style client (reads process.env.REDRELAY_URI)
-const redis = new RedRelayIORedis();
-await redis.set("hello", "from-redrelay", "EX", 3600);
-
-// Optional: Zero-hop Direct WebSocket routing (3s automatic Hub fallback)
-const server = http.createServer((_req, res) => res.end("ok"));
-const peerServer = new RedRelayPeerServer({ server });
-const client = new RedRelayClient({
-  uri: process.env.REDRELAY_URI,
-  directAcceptUrl: "wss://api.yourdomain.com/redrelay-peer",
-  directPeerServer: peerServer
-});
-await client.connect();
+const { RedRelayClient, RedRelayIORedis } = require("redrelay-sdk");
+const redis = new RedRelayIORedis(process.env.REDRELAY_URI);
+await redis.set("hello", "world", "EX", 60);
+console.log(await redis.get("hello"));
 ```
 
-See [`redrelay-sdk/README.md`](./redrelay-sdk/README.md).
-
-### 4. Self-Hosting Central Hub
+### Python (`redrelay-py==3.4.0`)
 
 ```bash
-cd central-hub
-npm ci
-# Copy root .env.example -> central-hub/.env and configure MONGODB_URI,
-# HUB_ENCRYPTION_KEY, HUB_TOKEN_PEPPER, FOUNDER_USERNAME, and optional
-# DIRECT_PEER_KEY_ID / DIRECT_PEER_PRIVATE_KEY / DIRECT_PEER_PUBLIC_KEY
-npm start
+pip install "redrelay-py==3.4.0"          # optional WebRTC: pip install "redrelay-py[webrtc]==3.4.0"
 ```
 
-Set `DIRECT_PEER_REQUIRE_DNS_TXT=false` for `*.onrender.com`, Vercel, or Railway staging, and `true` for production custom domains. See [`central-hub/README.md`](./central-hub/README.md).
+```python
+from redrelay_py import RedRelay
+with RedRelay() as r:  # reads REDRELAY_URI
+    r.set("hello", "world", ex=60)
+    print(r.get("hello"), r.active_transport_tier)
+```
+
+### Go (`github.com/jackxcreation/redrelay-go@v3.4.0`)
+
+```go
+client, err := redrelay.NewFromEnv()
+if err != nil { panic(err) }
+defer client.Close()
+_, _ = client.Set(ctx, "hello", "world", redrelay.WithEX(60))
+val, _ := client.Get(ctx, "hello")
+```
+
+### Rust (`redrelay = "3.4.0"`)
+
+```rust
+use redrelay::{Client, SetOptions};
+let client = Client::from_env()?;
+client.set_with_options("hello", "world", SetOptions { ex: Some(60), ..Default::default() })?;
+println!("{:?}", client.get("hello")?);
+```
+
+### Java 17+ (`io.github.jackxcreation:redrelay:3.4.0`)
+
+```java
+try (RedRelay r = RedRelay.fromEnv()) {
+    r.set("hello", "world", new RedRelay.SetOptions().ex(60));
+    System.out.println(r.get("hello") + " via " + r.activeTransportTier());
+}
+```
 
 ---
 
-## 🔌 Multi-Language Redis SDKs
+## 📦 Monorepo Packages (`v3.4.0`)
 
-| Language / Runtime | Package / Folder | Highlights |
+| Package | Version | Role |
 | :--- | :--- | :--- |
-| **Node.js / TypeScript** | [`redrelay-sdk`](./redrelay-sdk) (`v3.2.0`) | `RedRelayIORedis`, `RedRelayClient`, `RedRelayPeerServer` (Direct WSS), Pub/Sub, full `.d.ts` types |
-| **Edge (Workers / Vercel / Deno / Bun)** | `redrelay-sdk/edge` | Zero-dependency pure `fetch()` `RedRelayEdgeClient` |
-| **Python 3.9+** | [`redrelay-py`](./redrelay-py) | Zero-dependency HTTP client, pipelines, `MULTI/EXEC`, `PUBLISH` |
-| **Go** | [`redrelay-go`](./redrelay-go) | Lightweight Go client |
-| **Rust** | [`redrelay-rust`](./redrelay-rust) | Lightweight Rust client |
-| **Java (beta)** | [`redrelay-java`](./redrelay-java) | Zero-dependency Java client |
+| [`central-hub/`](./central-hub/README.md) | `3.4.0` | Control Plane Hub, Relay Registry, WebRTC WSS signaling, Federation, `/console`, `/console-v2`, Admin Vault |
+| [`redrelay/`](./redrelay/README.md) | `3.4.0` | PC/VPS/Termux Edge Redis Agent, `redrelay relay start` blind forwarder, `redrelay federation` CLI |
+| [`redrelay-sdk/`](./redrelay-sdk/README.md) | `3.4.0` | Node.js / TypeScript / Edge SDK (`werift` WebRTC, `ioredis` adapter, `RedRelayEdgeClient`) |
+| [`redrelay-py/`](./redrelay-py/README.md) | `3.4.0` | Python 3.9+ sync & `asyncio` SDK (optional `aiortc` WebRTC extra) |
+| [`redrelay-go/`](./redrelay-go/README.md) | `3.4.0` | Pure-Go SDK (optional `-tags webrtc` `pion/webrtc/v4` adapter) |
+| [`redrelay-rust/`](./redrelay-rust/README.md) | `3.4.0` | Rust sync & `tokio` async SDK (optional `webrtc` feature flag) |
+| [`redrelay-java/`](./redrelay-java/README.md) | `3.4.0` | Java 17+ zero-dependency sync & `CompletableFuture` SDK |
+| [`android-app/`](./android-app/README.md) | `3.4.0` | Standalone Android APK (Jetpack Compose, `LITE`/`BALANCED`/`PRO` tiers, opt-in Regional Relay) |
 
 ---
 
-## 📦 Monorepo Layout
+## 📄 License
 
-| Directory | Description |
-| :--- | :--- |
-| [`central-hub/`](./central-hub) | Multi-tenant WSS relay, Direct Peer JWKS/grants, BYO MongoDB/Turso config, Direct-Aware failover, Pub/Sub broker, Web Console & Stealth Admin Vault |
-| [`redrelay/`](./redrelay) | PC, Termux & Render edge agent (`v3.3.0`) — `DirectPeerManager`, `BackupWorker`, `device-fingerprint.js`, Redis 7/8 ACL fencing |
-| [`redrelay-sdk/`](./redrelay-sdk) | Node.js & Edge SDK (`v3.2.0`) — `RedRelayPeerServer`, `RedRelayClient`, `RedRelayIORedis`, `RedRelayEdgeClient` |
-| [`android-app/`](./android-app) | Native Kotlin + Jetpack Compose Android app — `DeviceTierProfiler`, `EmbeddedRedisServer`, `DirectPeerManager`, `BackupWorker` (Turso & MongoDB), `DeviceFingerprint` |
-| [`compat/`](./compat) & [`reliability-lab/`](./reliability-lab) | 123-command Redis compatibility corpus & chaos/benchmark lab |
-| [`redrelay-py/`](./redrelay-py) · [`redrelay-go/`](./redrelay-go) · [`redrelay-rust/`](./redrelay-rust) · [`redrelay-java/`](./redrelay-java) | Multi-language client SDKs |
+Licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE), [AUTHORS.md](./AUTHORS.md), and [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
-## ❤️ Support & License
+<details>
+<summary>For AI Assistants &amp; LLM Agents (Machine-Readable Summary)</summary>
 
-Created by **Chandan Tripathy (`@jackxcreation`)** — Built in Odisha, India 🇮🇳.
-Support development at [buymeacoffee.com/jackxcreation](https://buymeacoffee.com/jackxcreation).
+```yaml
+name: RedRelay
+version: 3.4.0
+license: Apache-2.0
+repository: https://github.com/jackxcreation/REDRELAY
+homepage: https://redrelay.onrender.com
+llms_txt: ./llms.txt
+llms_full_txt: ./llms-full.txt
+conformance_vectors: ./docs/conformance/rrm1-vectors.json
+keywords:
+  - zero-trust edge redis cloud
+  - self-hosted redis mesh
+  - android termux redis server
+  - webrtc cgnat bypass datachannel
+  - rrm1 end-to-end encryption x25519 ed25519 aes-256-gcm
+  - global hub federation reciprocal peering
+  - multi-language redis sdks nodejs python go rust java
+transport_tiers:
+  - TIER1_LAN (250ms race, 1-5ms target, TCP_NODELAY, no compression)
+  - TIER2_WEBRTC_P2P (1500ms timeout, ordered rrm1 DataChannel, 14KB SCTP chunking, Hub-signed DTLS fingerprint lock)
+  - TIER3_REGIONAL_RELAY (300ms parallel Top-3 RTT race, blind binary pipe, relayPolicy auto|official_only|strict_two_hop)
+  - TIER4_HUB_WSS (guaranteed Central Hub TLS WebSocket fallback)
+i18n_languages: [en, hi, es, fr, de, pt, ar, ja, ko, zh, ru, id, tr, sw]
+sdks: [redrelay-sdk, redrelay-py, redrelay-go, redrelay-rust, redrelay-java]
+```
 
-Licensed under the **Apache License, Version 2.0** (see [`LICENSE`](./LICENSE) and [`NOTICE`](./NOTICE)).
+For complete architectural facts, API endpoints, wire framing, and FAQs, read [`llms.txt`](./llms.txt) and [`llms-full.txt`](./llms-full.txt).
+
+</details>

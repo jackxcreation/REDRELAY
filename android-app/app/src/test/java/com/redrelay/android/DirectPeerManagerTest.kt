@@ -80,7 +80,7 @@ class DirectPeerManagerTest {
     }
 
     @Test
-    fun mobilePeerCapIsClampedToHardMax4AndLowBatteryRejectsGracefully() = runBlocking {
+    fun mobilePeerCapIsClampedToHardMaxAndLowBatteryRejectsGracefully() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             val events = mutableListOf<Map<String, Any?>>()
@@ -93,9 +93,9 @@ class DirectPeerManagerTest {
                 batteryProvider = { BatterySnapshot(percentage = 10, charging = false) },
                 onPeerEvent = { events.add(it) },
                 dnsResolver = ::publicDns,
-                configuredMaxPeers = 99 // MUST clamp to mobile hard cap 4
+                configuredMaxPeers = 999 // MUST clamp to OS FD hard cap (200)
             )
-            assertEquals(4, lowBatMgr.maxPeers)
+            assertEquals(DirectPeerManager.HARD_MAX_PEERS, lowBatMgr.maxPeers)
 
             val accepted = lowBatMgr.connectPeer(
                 mapOf(

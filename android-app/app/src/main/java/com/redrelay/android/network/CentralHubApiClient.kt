@@ -372,14 +372,18 @@ class CentralHubApiClient internal constructor(
         body: Any? = null,
         includeNulls: Boolean = false,
         allowOkFalse: Boolean = false,
-        longTimeout: Boolean = false
+        longTimeout: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap()
     ): Map<String, Any?> = withContext(Dispatchers.IO) {
         val url = "${baseUrl()}$path"
         val builder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("X-Requested-With", "RedRelayUI")
-        if (path.startsWith("/api/auth/")) builder.header("Cache-Control", "no-store")
+        for ((hk, hv) in extraHeaders) {
+            if (hv.isNotBlank()) builder.header(hk, hv)
+        }
+        if (path.startsWith("/api/auth/") || path.startsWith("/api/admin/")) builder.header("Cache-Control", "no-store")
 
         val jsonBody = if (body != null) (if (includeNulls) gsonWithNulls else gson).toJson(body) else if (method != "GET" && method != "HEAD") "{}" else null
         val reqBody = jsonBody?.let { it.toRequestBody("application/json".toMediaType()) }
@@ -500,6 +504,110 @@ class CentralHubApiClient internal constructor(
         val res = request("POST", "/api/auth/delete-account", mapOf("confirmUsername" to confirmUsername, "password" to password))
         clearLocalSession()
         return res
+    }
+
+    // --- Founder Admin Vault (Zero secrets in APK; strictly RAM-only X-Vault-Token) ---
+    suspend fun unlockAdminVault(vaultSecret: String, totpCode: String? = null, deviceLabel: String = "Android App"): Map<String, Any?> {
+        val body = mutableMapOf<String, Any?>("vaultSecret" to vaultSecret, "deviceLabel" to deviceLabel)
+        if (!totpCode.isNullOrBlank()) body["totpCode"] = totpCode.trim()
+        return request("POST", "/api/admin/vault/unlock", body)
+    }
+
+    suspend fun lockAdminVault(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/vault/lock", emptyMap<String, Any?>(), extraHeaders = vaultHeaders)
+
+    suspend fun getAdminOverview(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/overview", extraHeaders = vaultHeaders)
+
+    suspend fun adminPanicLock(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/panic", emptyMap<String, Any?>(), extraHeaders = vaultHeaders)
+
+    suspend fun getAdminRuntimeConfig(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/runtime-config", extraHeaders = vaultHeaders)
+
+    suspend fun updateAdminRuntimeConfig(key: String, value: Any?, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("PATCH", "/api/admin/runtime-config/$key", mapOf("value" to value), extraHeaders = vaultHeaders)
+
+    suspend fun resetAdminRuntimeConfig(key: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/runtime-config/$key/reset", emptyMap<String, Any?>(), extraHeaders = vaultHeaders)
+
+    suspend fun getAdminUsers(query: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/users?q=${enc(query)}", extraHeaders = vaultHeaders)
+
+    suspend fun updateAdminUserQuotas(userId: String, patch: Map<String, Any?>, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("PATCH", "/api/admin/users/$userId/quotas", patch, extraHeaders = vaultHeaders)
+
+    suspend fun suspendAdminUser(userId: String, suspended: Boolean, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/users/$userId/suspend", mapOf("suspended" to suspended), extraHeaders = vaultHeaders)
+
+    suspend fun revokeAdminUserTokens(userId: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/users/$userId/revoke-all", emptyMap<String, Any?>(), extraHeaders = vaultHeaders)
+
+    suspend fun getAdminFleet(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/fleet", extraHeaders = vaultHeaders)
+
+    suspend fun adminKickSession(connId: String, ownerId: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/fleet/kick-session", mapOf("connId" to connId, "ownerId" to ownerId), extraHeaders = vaultHeaders)
+
+    suspend fun adminDisconnectNode(nodeId: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/fleet/disconnect-node", mapOf("nodeId" to nodeId), extraHeaders = vaultHeaders)
+
+    suspend fun updateAdminBroadcasts(body: Map<String, Any?>, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/broadcasts", body, extraHeaders = vaultHeaders)
+
+    suspend fun getAdminAudit(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/audit", extraHeaders = vaultHeaders)
+
+    // --- Zero-Trust Mesh Regional Relays (Admin Vault) ---
+    suspend fun getAdminMeshRelays(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/mesh/relays", extraHeaders = vaultHeaders)
+
+    suspend fun approveAdminMeshRelay(relayId: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/mesh/relays/${enc(relayId)}/approve", emptyMap<String, Any?>(), extraHeaders = vaultHeaders)
+
+    suspend fun drainAdminMeshRelay(relayId: String, vaultHeaders: Map<String, String>, reason: String = "admin_force_drain"): Map<String, Any?> =
+        request("POST", "/api/admin/mesh/relays/${enc(relayId)}/drain", mapOf("reason" to reason), extraHeaders = vaultHeaders)
+
+    suspend fun quarantineAdminMeshRelay(relayId: String, vaultHeaders: Map<String, String>, reason: String = "admin_quarantine"): Map<String, Any?> =
+        request("POST", "/api/admin/mesh/relays/${enc(relayId)}/quarantine", mapOf("reason" to reason), extraHeaders = vaultHeaders)
+
+    suspend fun toggleAdminCommunityRelays(enabled: Boolean, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/mesh/community-toggle", mapOf("enabled" to enabled), extraHeaders = vaultHeaders)
+
+    // --- Founder App Control (Runtime Mobile App Management) ---
+    suspend fun getAdminAppControl(vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("GET", "/api/admin/app-control", extraHeaders = vaultHeaders)
+    suspend fun updateAdminAppControlConfig(patch: Map<String, Any?>, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("PATCH", "/api/admin/app-control/config", patch, extraHeaders = vaultHeaders)
+    suspend fun sendAdminAppDeviceAction(nodeId: String, action: String, deviceId: String? = null, enabled: Boolean? = null, vaultHeaders: Map<String, String>): Map<String, Any?> {
+        val b = mutableMapOf<String, Any?>("action" to action)
+        if (!deviceId.isNullOrBlank()) b["deviceId"] = deviceId
+        if (enabled != null) b["enabled"] = enabled
+        return request("POST", "/api/admin/app-control/devices/${enc(nodeId)}/action", b, extraHeaders = vaultHeaders)
+    }
+    suspend fun broadcastAdminAppNotice(message: String, vaultHeaders: Map<String, String>): Map<String, Any?> =
+        request("POST", "/api/admin/app-control/broadcast", mapOf("message" to message), extraHeaders = vaultHeaders)
+
+    // --- Global Mesh Federation ---
+    suspend fun getFederationStatus(): Map<String, Any?> =
+        request("GET", "/api/federation/status")
+
+    suspend fun joinFederation(
+        vaultHeaders: Map<String, String>,
+        directoryUrl: String? = null,
+        regionCode: String? = null,
+        relayEndpoint: String? = null
+    ): Map<String, Any?> {
+        val body = mutableMapOf<String, Any?>()
+        if (!directoryUrl.isNullOrBlank()) body["directoryUrl"] = directoryUrl.trim()
+        if (!regionCode.isNullOrBlank()) body["regionCode"] = regionCode.trim()
+        if (!relayEndpoint.isNullOrBlank()) body["relayEndpoint"] = relayEndpoint.trim()
+        return request("POST", "/api/federation/join", body, extraHeaders = vaultHeaders)
+    }
+
+    suspend fun leaveFederation(vaultHeaders: Map<String, String>, directoryUrl: String? = null): Map<String, Any?> {
+        val body = if (!directoryUrl.isNullOrBlank()) mapOf("directoryUrl" to directoryUrl.trim()) else emptyMap()
+        return request("POST", "/api/federation/leave", body, extraHeaders = vaultHeaders)
     }
 
     // --- Pairing ---
@@ -773,14 +881,20 @@ class CentralHubApiClient internal constructor(
         allowedIps: String = "",
         description: String = "",
         tags: String = "",
-        customToken: String = ""
+        customToken: String = "",
+        relayPolicy: String = "auto",
+        allowedContinents: String = "",
+        allowedCountries: String = ""
     ): Map<String, Any?> {
         val body = mutableMapOf<String, Any?>(
             "name" to name, "dbs" to dbs, "allowedDbs" to dbs, "role" to role,
             "keyPrefix" to keyPrefix, "rateLimitPerMin" to rateLimitPerMin,
             "expiresInDays" to expiresInDays, "allowedIps" to allowedIps,
-            "description" to description, "tags" to tags
+            "description" to description, "tags" to tags,
+            "relayPolicy" to relayPolicy.ifBlank { "auto" }
         )
+        if (allowedContinents.isNotBlank()) body["allowedContinents"] = allowedContinents
+        if (allowedCountries.isNotBlank()) body["allowedCountries"] = allowedCountries
         if (customToken.isNotBlank()) body["customToken"] = customToken
         return request("POST", "/api/nodes/${enc(nodeId)}/tokens/create-advanced", body)
     }
@@ -869,6 +983,35 @@ class CentralHubApiClient internal constructor(
             "/api/nodes/${enc(nodeId)}/backups/policy",
             mapOf("backupIntervalMin" to intervalMin, "backupRetentionCount" to retentionCount, "backupEncrypt" to encrypt)
         )
+
+    // --- Multi-Provider External Backups (Supabase / Turso / MongoDB) ---
+    suspend fun getExternalBackupTargets(): Map<String, Any?> =
+        request("GET", "/api/backups/targets")
+    suspend fun createExternalBackupTarget(body: Map<String, Any?>): Map<String, Any?> =
+        request("POST", "/api/backups/targets", body)
+    suspend fun updateExternalBackupTarget(targetId: String, patch: Map<String, Any?>): Map<String, Any?> =
+        request("PATCH", "/api/backups/targets/${enc(targetId)}", patch)
+    suspend fun setDefaultExternalBackupTarget(targetId: String): Map<String, Any?> =
+        request("POST", "/api/backups/targets/${enc(targetId)}/set-default")
+    suspend fun deleteExternalBackupTarget(targetId: String): Map<String, Any?> =
+        request("DELETE", "/api/backups/targets/${enc(targetId)}")
+    suspend fun testExternalBackupTarget(targetId: String): Map<String, Any?> =
+        request("POST", "/api/backups/targets/${enc(targetId)}/test", longTimeout = true)
+    suspend fun runExternalBackup(nodeId: String): Map<String, Any?> =
+        request("POST", "/api/backups/run", mapOf("nodeId" to nodeId), longTimeout = true)
+    suspend fun getExternalBackupSnapshots(limit: Int = 20): Map<String, Any?> =
+        request("GET", "/api/backups/snapshots?limit=$limit")
+    suspend fun restoreExternalSnapshot(snapshotId: String, targetId: String?, nodeId: String): Map<String, Any?> {
+        val body = mutableMapOf<String, Any?>("snapshotId" to snapshotId, "nodeId" to nodeId, "confirm" to "RESTORE")
+        if (!targetId.isNullOrBlank()) body["targetId"] = targetId
+        return request("POST", "/api/backups/restore", body, longTimeout = true)
+    }
+    suspend fun getSupabaseOAuthStartUrl(platform: String = "android"): Map<String, Any?> =
+        request("GET", "/api/backups/oauth/supabase/start?platform=${enc(platform)}&json=1")
+    suspend fun getSupabaseOAuthPending(session: String): Map<String, Any?> =
+        request("GET", "/api/backups/oauth/supabase/pending?session=${enc(session)}")
+    suspend fun selectSupabaseOAuthProject(body: Map<String, Any?>): Map<String, Any?> =
+        request("POST", "/api/backups/oauth/supabase/select-project", body)
     suspend fun saveBackupPolicyFull(nodeId: String, body: Map<String, Any?>): Map<String, Any?> =
         request("POST", "/api/nodes/${enc(nodeId)}/backups/policy", body)
     suspend fun createCloudSnapshot(nodeId: String): Map<String, Any?> =

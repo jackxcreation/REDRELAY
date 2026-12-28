@@ -1,6 +1,6 @@
 # RedRelay Central Hub — LOCAL DEV ONLY image.
 # Build context is the repo root; only central-hub/ is copied in.
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 ENV NODE_ENV=development

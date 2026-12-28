@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { WebSocketServer } = require("ws");
 const { MobileAppDevice, Node, User, Session, Alert, PlatformSetting } = require("./models");
+const runtimeConfig = require("./runtime-config");
 const { randomHex, extractClientIp } = require("./utils/crypto");
 const { checkWsUpgradeShield, recordStrikeAndCheckBan } = require("./ddos-shield");
 const {
@@ -87,8 +88,42 @@ function detectNodeClientOrigin(nodeDoc) {
   return "unknown";
 }
 
+function getBlockedVersionsList() {
+  return String(runtimeConfig.get("blockedAppVersions") || "")
+    .split(/[,\s]+/)
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .slice(0, 64);
+}
+
+function isAppVersionBlocked(appVersion) {
+  const clean = String(appVersion || "").trim();
+  if (!clean) return false;
+  return getBlockedVersionsList().includes(clean);
+}
+
+function getLiveAppLimits() {
+  return {
+    maxPerUser: Math.max(1, Number(runtimeConfig.get("maxAppWsPerUser") || 5)),
+    maxPerIp: Math.max(2, Number(runtimeConfig.get("maxAppWsPerIp") || 20)),
+    maxGlobal: Math.max(50, Number(runtimeConfig.get("maxAppWsGlobal") || 5000))
+  };
+}
+
 function getMobileGlobalPolicy() {
-  return cachedMobileGlobalPolicy;
+  return Object.assign({}, cachedMobileGlobalPolicy, {
+    apkUrl: String(runtimeConfig.get("androidApkUrl") || cachedMobileGlobalPolicy.apkUrl || "").trim(),
+    latestVersion: String(runtimeConfig.get("androidLatestVersion") || cachedMobileGlobalPolicy.latestVersion || "3.4.0").trim(),
+    minVersion: String(runtimeConfig.get("androidMinVersion") || cachedMobileGlobalPolicy.minVersion || "1.0.0").trim(),
+    forceUpdate: Boolean(runtimeConfig.get("androidForceUpdate")),
+    releaseNotes: String(runtimeConfig.get("androidReleaseNotes") || cachedMobileGlobalPolicy.releaseNotes || ""),
+    autoTuneEnabled: runtimeConfig.get("androidAutoTuneEnabled") !== false,
+    blockedVersions: getBlockedVersionsList(),
+    maintenance: Object.assign({}, cachedMobileGlobalPolicy.maintenance, {
+      enabled: Boolean(runtimeConfig.get("androidMaintenanceMode")) || Boolean(cachedMobileGlobalPolicy.maintenance && cachedMobileGlobalPolicy.maintenance.enabled),
+      message: String(runtimeConfig.get("androidMaintenanceMessage") || (cachedMobileGlobalPolicy.maintenance && cachedMobileGlobalPolicy.maintenance.message) || "Maintenance in progress.")
+    })
+  });
 }
 
 async function loadMobileGlobalPolicyOnStartup() {
@@ -120,7 +155,7 @@ async function saveMobileGlobalPolicy(nextVal, actor) {
 }
 
 function buildEffectivePolicyForDevice(devDoc) {
-  const gp = cachedMobileGlobalPolicy;
+  const gp = getMobileGlobalPolicy();
   const d = devDoc || {};
   const devMaint = (d.maintenance && typeof d.maintenance === "object") ? d.maintenance : {};
   const devFeat = (d.features && typeof d.features === "object") ? d.features : {};
@@ -144,11 +179,18 @@ function buildEffectivePolicyForDevice(devDoc) {
       endsAt: maintSrc.endsAt || null
     },
     update: {
-      latestVersion: gp.latestVersion || "3.2.7",
+      latestVersion: gp.latestVersion || "3.4.0",
       minVersion: gp.minVersion || "1.0.0",
       forceUpdate: Boolean(gp.forceUpdate),
       apkUrl: gp.apkUrl || "https://github.com/jackxcreation/REDRELAY/releases/latest",
       releaseNotes: gp.releaseNotes || ""
+    },
+    autoTune: {
+      enabled: gp.autoTuneEnabled !== false,
+      maxLanOverride: Number(runtimeConfig.get("androidMaxLanOverride") || 0),
+      maxWebRtcOverride: Number(runtimeConfig.get("androidMaxWebRtcOverride") || 0),
+      maxRelayOverride: Number(runtimeConfig.get("androidMaxRelayOverride") || 0),
+      maxInFlightOverride: Number(runtimeConfig.get("androidMaxInFlightOverride") || 0)
     },
     features: {
       disableLocalEdge: Boolean(gp.features.disableLocalEdge || devFeat.disableLocalEdge),
@@ -338,13 +380,14 @@ function initMobileAppWs({ resolveSessionUser }) {
       try { socket.write("HTTP/1.1 " + statusLine + "\r\n\r\n"); socket.destroy(); } catch {}
     };
 
+    const limits = getLiveAppLimits();
     const shield = checkWsUpgradeShield(req);
     if (!shield.ok) return fail(shield.statusLine);
-    if (totalAppSockets >= MAX_APP_WS_GLOBAL) return fail("503 Service Unavailable");
+    if (totalAppSockets >= limits.maxGlobal) return fail("503 Service Unavailable");
 
     const ip = shield.ip;
     const ipSet = appSocketsByIp.get(ip);
-    if (ipSet && ipSet.size >= MAX_APP_WS_PER_IP) return fail("429 Too Many Requests");
+    if (ipSet && ipSet.size >= limits.maxPerIp) return fail("429 Too Many Requests");
 
     try {
       const resolved = await resolveSessionUser(req);
@@ -359,13 +402,17 @@ function initMobileAppWs({ resolveSessionUser }) {
       const deviceId = cleanStr(req.headers["x-app-device-id"] || urlObj.searchParams.get("deviceId") || ("app_" + String(resolved.sessionId).slice(-10)), 80);
       const deviceModel = cleanStr(req.headers["x-app-model"] || urlObj.searchParams.get("model") || "Android Device", 80);
       const osVersion = cleanStr(req.headers["x-app-os"] || urlObj.searchParams.get("os") || "Android", 40);
-      const appVersion = cleanStr(req.headers["x-app-version"] || urlObj.searchParams.get("appVersion") || "3.2.7", 32);
+      const appVersion = cleanStr(req.headers["x-app-version"] || urlObj.searchParams.get("appVersion") || "3.4.0", 32);
       const operatingMode = cleanStr(req.headers["x-app-mode"] || urlObj.searchParams.get("mode") || "edge_and_controller", 32);
       const platform = cleanStr(req.headers["x-app-platform"] || "android_app", 24);
 
+      if (isAppVersionBlocked(appVersion)) {
+        return fail("403 Forbidden");
+      }
+
       const ownerSet = appSocketsByOwnerId.get(ownerId);
       const dKey = ownerId + ":" + deviceId;
-      if (ownerSet && ownerSet.size >= MAX_APP_WS_PER_USER && !appSocketsByDeviceKey.has(dKey)) {
+      if (ownerSet && ownerSet.size >= limits.maxPerUser && !appSocketsByDeviceKey.has(dKey)) {
         return fail("429 Too Many Requests");
       }
 
@@ -539,8 +586,8 @@ function initMobileAppWs({ resolveSessionUser }) {
 function attachMobileAppRoutes(app, deps) {
   const { requireAuth, getBaseUrl, safeError } = deps;
 
-  // Public APK download metadata
-  app.get("/api/public/app-release", (req, res) => {
+  // Public APK download & live runtime version metadata (zero restart needed)
+  const handleAppVersionMeta = (req, res) => {
     const gp = getMobileGlobalPolicy();
     const localApk = path.join(__dirname, "..", "public", "downloads", "redrelay-latest.apk");
     const hasLocalApk = fs.existsSync(localApk);
@@ -551,12 +598,18 @@ function attachMobileAppRoutes(app, deps) {
       minVersion: gp.minVersion,
       forceUpdate: Boolean(gp.forceUpdate),
       releaseNotes: gp.releaseNotes,
+      maintenanceMode: Boolean(gp.maintenance && gp.maintenance.enabled),
+      maintenanceMessage: (gp.maintenance && gp.maintenance.message) || "",
+      autoTuneEnabled: gp.autoTuneEnabled !== false,
+      blockedVersions: getBlockedVersionsList(),
       downloadUrl: base + "/download/android",
       directApkUrl: hasLocalApk ? (base + "/download/android") : gp.apkUrl,
       hostedLocally: hasLocalApk,
       downloadsCount: Number(gp.apkDownloadsCount || 0)
     });
-  });
+  };
+  app.get("/api/public/app-release", handleAppVersionMeta);
+  app.get("/api/app/version", handleAppVersionMeta);
 
   // Direct APK Download endpoint (serves local APK or redirects to sanitized GitHub Release APK URL)
   app.get("/download/android", (req, res) => {
@@ -601,6 +654,9 @@ function attachMobileAppRoutes(app, deps) {
 module.exports = {
   detectNodeClientOrigin,
   getMobileGlobalPolicy,
+  getBlockedVersionsList,
+  isAppVersionBlocked,
+  getLiveAppLimits,
   loadMobileGlobalPolicyOnStartup,
   saveMobileGlobalPolicy,
   buildEffectivePolicyForDevice,

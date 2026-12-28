@@ -1047,7 +1047,7 @@ class RedisManager {
     const p = payload || {};
     const o = opts || {};
     const db = this.validateDb(p.db || 0);
-    const writeOps = new Set(["key_set", "key_delete", "key_rename", "key_ttl", "db_flush", "bgsave", "config_set", "slowlog_reset", "db_import", "bridge_replay_op", "backup_create", "backup_restore"]);
+    const writeOps = new Set(["key_set", "key_delete", "key_rename", "key_ttl", "db_flush", "bgsave", "config_set", "slowlog_reset", "db_import", "bridge_replay_op", "backup_create", "backup_restore", "snapshot_restore"]);
     if (writeOps.has(op)) this.assertWriteEpochAllowed(o, "admin:" + op);
 
     return runWithGuard(async () => {
@@ -1059,7 +1059,7 @@ class RedisManager {
       }
       // v3.7 P0: Internal privileged ops (`db_import`, `bridge_replay_op`, `config_set`, `bgsave`, `slowlog_reset`, `overview`)
       // execute via the dedicated `rr_admin` ACL connection — ZERO global temporary unfencing!
-      const privilegedOps = new Set(["overview", "db_flush", "db_import", "bridge_replay_op", "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore"]);
+      const privilegedOps = new Set(["overview", "db_flush", "db_import", "bridge_replay_op", "bgsave", "config_set", "slowlog_reset", "backup_create", "backup_restore", "snapshot_restore"]);
       const r = privilegedOps.has(op) ? this.getAdminClient(db) : this.getClient(db);
       if (op === "overview") return this.getRedisSummary();
       if (op === "backup_list") return this.backupMgr.getStatus();
@@ -1298,6 +1298,70 @@ class RedisManager {
         }
         writeAudit("[ADMIN_IMPORT] op=" + operationId + " | DB:" + db + " | ok=" + imported + " | failed=" + failed.length);
         return { operationId, total: recs.length, imported, failedCount: failed.length, partial: failed.length > 0 && imported > 0, allSucceeded: failed.length === 0, failed: failed.slice(0, 100) };
+      }
+      if (op === "snapshot_export") {
+        const dbCap = Math.max(1, Math.min(32, Number(this.cfg.configuredDbCount || 16)));
+        const maxTotalBytes = Math.max(4096, Math.min(3 * 1024 * 1024, Number(p.maxTotalBytes || DEFAULT_EXPORT_MAX_TOTAL_BYTES)));
+        const maxKeys = Math.max(1, Math.min(2000, Number(p.maxKeys || 1000)));
+        const allRecords = [];
+        let totalBytes = 0;
+        let truncated = false;
+        for (let d = 0; d < dbCap; d++) {
+          if (allRecords.length >= maxKeys || totalBytes >= maxTotalBytes) { truncated = true; break; }
+          const dbClient = this.getClient(d);
+          const sz = await dbClient.dbsize().catch(() => 0);
+          if (!sz) continue;
+          const exp = await this.handleAdminOp("db_export", {
+            db: d,
+            maxKeys: maxKeys - allRecords.length,
+            maxTotalBytes: Math.max(4096, maxTotalBytes - totalBytes)
+          }, opts);
+          for (const rec of (exp.records || [])) {
+            allRecords.push({ db: d, key: rec.key, type: rec.type, ttl: rec.ttl, pttl: rec.pttl, value: rec.value });
+          }
+          totalBytes += Number(exp.totalBytes || 0);
+          if (exp.hasMore) truncated = true;
+        }
+        const sha256 = crypto.createHash("sha256").update(JSON.stringify(allRecords), "utf8").digest("hex");
+        writeAudit("[SNAPSHOT_EXPORT] keys=" + allRecords.length + " bytes=" + totalBytes + " truncated=" + truncated);
+        return {
+          format: "rr-snap-v1",
+          nodeId: this.cfg.nodeId || "",
+          createdAt: new Date().toISOString(),
+          count: allRecords.length,
+          totalBytes,
+          truncated,
+          sha256,
+          records: allRecords
+        };
+      }
+      if (op === "snapshot_restore") {
+        if (p.confirm !== "RESTORE") throw Object.assign(new Error('Confirmation "RESTORE" required'), { statusCode: 400 });
+        const recs = Array.isArray(p.records) ? p.records.slice(0, 5000) : [];
+        if (p.sha256) {
+          const actual = crypto.createHash("sha256").update(JSON.stringify(recs), "utf8").digest("hex");
+          if (actual !== String(p.sha256).trim().toLowerCase()) {
+            throw Object.assign(new Error("Snapshot SHA-256 verification failed"), { statusCode: 400, code: "SNAPSHOT_SHA_MISMATCH" });
+          }
+        }
+        const byDb = new Map();
+        for (const rec of recs) {
+          const d = this.validateDb(rec && rec.db !== undefined ? rec.db : 0);
+          if (!byDb.has(d)) byDb.set(d, []);
+          byDb.get(d).push(rec);
+        }
+        if (p.flushBeforeImport === true) {
+          await this.getAdminClient(0).flushall();
+        }
+        let imported = 0;
+        const failed = [];
+        for (const [d, dbRecs] of byDb.entries()) {
+          const res = await this.handleAdminOp("db_import", { db: d, records: dbRecs, flushBeforeImport: false }, opts);
+          imported += Number(res.imported || 0);
+          for (const f of (res.failed || [])) failed.push({ db: d, ...f });
+        }
+        writeAudit("[SNAPSHOT_RESTORE] ok=" + imported + " failed=" + failed.length);
+        return { restored: true, total: recs.length, imported, failedCount: failed.length, failed: failed.slice(0, 100) };
       }
       if (op === "benchmark") {
         const ops = Math.max(20, Math.min(500, Number(p.ops || 100))), opType = String(p.opType || "PING").toUpperCase();

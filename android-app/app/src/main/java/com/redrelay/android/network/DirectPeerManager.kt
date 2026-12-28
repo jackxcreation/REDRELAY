@@ -3,9 +3,13 @@ package com.redrelay.android.network
 import com.google.gson.Gson
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.CommandSecurityGuard
+import com.redrelay.android.core.DeviceCapabilityTuner
 import com.redrelay.android.core.GuardException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -45,7 +49,22 @@ data class PeerSecurityContext(
     val role: String,
     val keyPrefix: String,
     val rateLimitPerMin: Int,
-    val fencingEpoch: Int
+    val fencingEpoch: Int,
+    val appName: String = ""
+)
+
+data class DirectPeerSession(
+    val sessionId: String,
+    val appName: String,
+    val tokenId: String,
+    val remoteHost: String,
+    val connectedAt: Long,
+    val lastActivityAt: Long,
+    val commandsCount: Long,
+    val allowedDbs: List<Int> = emptyList(),
+    val role: String = "readwrite",
+    val bytesIn: Long = 0L,
+    val bytesOut: Long = 0L
 )
 
 class PeerRateLimiter(val rateLimitPerMin: Int) {
@@ -366,8 +385,8 @@ class DirectPeerManager(
     configuredMaxPeers: Int = DEFAULT_MAX_PEERS
 ) {
     companion object {
-        const val DEFAULT_MAX_PEERS = 2
-        const val HARD_MAX_PEERS = 4
+        const val DEFAULT_MAX_PEERS = 48
+        const val HARD_MAX_PEERS = DeviceCapabilityTuner.OS_FD_SAFE_LAN_CAP
         const val LOW_BATTERY_CUTOFF_PCT = 15
     }
 
@@ -383,12 +402,20 @@ class DirectPeerManager(
     private class PeerEntry(
         val ctx: PeerSecurityContext,
         val limiter: PeerRateLimiter,
+        val remoteHost: String,
+        val connectedAtMs: Long = System.currentTimeMillis(),
+        @Volatile var lastActivityAtMs: Long = System.currentTimeMillis(),
+        val commandsCount: AtomicLong = AtomicLong(0),
+        val entryBytesIn: AtomicLong = AtomicLong(0),
+        val entryBytesOut: AtomicLong = AtomicLong(0),
         @Volatile var ws: WebSocket? = null,
         @Volatile var connected: Boolean = false,
         @Volatile var closed: Boolean = false
     )
 
     private val peers = ConcurrentHashMap<String, PeerEntry>()
+    private val _sessions = MutableStateFlow<List<DirectPeerSession>>(emptyList())
+    val sessions: StateFlow<List<DirectPeerSession>> = _sessions.asStateFlow()
     private val directOps = AtomicLong(0)
     private val directReadOps = AtomicLong(0)
     private val directWriteOps = AtomicLong(0)
@@ -424,6 +451,7 @@ class DirectPeerManager(
         val keyPrefix = grant["keyPrefix"]?.toString() ?: ""
         val rateLimitPerMin = ((grant["rateLimitPerMin"] as? Number)?.toInt() ?: 3000).coerceAtLeast(60)
         val fencingEpoch = ((grant["fencingEpoch"] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
+        val appName = (grant["appName"] ?: frame["appName"] ?: grant["tokenName"] ?: frame["tokenName"])?.toString().orEmpty().trim()
 
         return PeerSecurityContext(
             peerSessionId = sid,
@@ -437,7 +465,8 @@ class DirectPeerManager(
             role = role,
             keyPrefix = keyPrefix,
             rateLimitPerMin = rateLimitPerMin,
-            fencingEpoch = fencingEpoch
+            fencingEpoch = fencingEpoch,
+            appName = appName
         )
     }
 
@@ -463,8 +492,8 @@ class DirectPeerManager(
             revokePeer(ctx.peerSessionId, "Replaced by newer direct grant")
         }
         if (peers.size >= maxPeers) {
-            emitPeerStatus(ctx.peerSessionId, "closed", "Mobile direct peer cap reached ($maxPeers)")
-            auditLogger?.write("[DIRECT_PEER] Cap reached ($maxPeers), rejecting session=${ctx.peerSessionId}")
+            emitPeerStatus(ctx.peerSessionId, "closed", "node_direct_capacity_full", code = "node_direct_capacity_full")
+            auditLogger?.write("[DIRECT_PEER] Cap reached ($maxPeers), rejecting session=${ctx.peerSessionId} (node_direct_capacity_full)")
             return false
         }
 
@@ -496,9 +525,14 @@ class DirectPeerManager(
             .followSslRedirects(false)
             .build()
 
-        val entry = PeerEntry(ctx = ctx, limiter = PeerRateLimiter(ctx.rateLimitPerMin))
+        val entry = PeerEntry(
+            ctx = ctx,
+            limiter = PeerRateLimiter(ctx.rateLimitPerMin),
+            remoteHost = target.hostname
+        )
         peers[ctx.peerSessionId] = entry
         activeConnections.set(peers.size)
+        publishSessionsSnapshot(emitEvent = false)
 
         // JWT strictly in Authorization header — NEVER in URL query parameters!
         val req = Request.Builder()
@@ -528,11 +562,15 @@ class DirectPeerManager(
                     )
                 )
                 emitPeerStatus(ctx.peerSessionId, "active", "")
+                publishSessionsSnapshot(emitEvent = true)
                 auditLogger?.write("[DIRECT_PEER] Connected session=${ctx.peerSessionId} dbs=${ctx.allowedDbs.joinToString(",")}")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                bytesIn.addAndGet(text.toByteArray(Charsets.UTF_8).size.toLong())
+                val nBytes = text.toByteArray(Charsets.UTF_8).size.toLong()
+                bytesIn.addAndGet(nBytes)
+                entry.entryBytesIn.addAndGet(nBytes)
+                entry.lastActivityAtMs = System.currentTimeMillis()
                 val msg = try {
                     HubFrameContract.parseJsonObject(gson, text) ?: return
                 } catch (_: Exception) {
@@ -568,6 +606,7 @@ class DirectPeerManager(
         entry.connected = false
         peers.remove(entry.ctx.peerSessionId, entry)
         activeConnections.set(peers.size)
+        publishSessionsSnapshot(emitEvent = true)
         emitPeerStatus(entry.ctx.peerSessionId, "closed", reason)
         auditLogger?.write("[DIRECT_PEER] Closed session=${entry.ctx.peerSessionId} ($reason)")
     }
@@ -575,21 +614,101 @@ class DirectPeerManager(
     private fun sendPeerFrame(entry: PeerEntry, payload: Map<String, Any?>): Boolean {
         val socket = entry.ws ?: return false
         val encoded = gson.toJson(payload)
-        bytesOut.addAndGet(encoded.toByteArray(Charsets.UTF_8).size.toLong())
+        val nBytes = encoded.toByteArray(Charsets.UTF_8).size.toLong()
+        bytesOut.addAndGet(nBytes)
+        entry.entryBytesOut.addAndGet(nBytes)
         return runCatching { socket.send(encoded) }.getOrDefault(false)
     }
 
-    private fun emitPeerStatus(peerSessionId: String, status: String, reason: String) {
-        onPeerEvent(
-            mapOf(
-                "type" to "direct_peer_status",
-                "nodeId" to nodeIdProvider(),
-                "peerSessionId" to peerSessionId,
-                "status" to status,
-                "reason" to reason,
-                "ts" to System.currentTimeMillis()
+    private fun buildSessionSnapshotList(): List<DirectPeerSession> {
+        return peers.values.filter { !it.closed }.map { entry ->
+            DirectPeerSession(
+                sessionId = entry.ctx.peerSessionId,
+                appName = entry.ctx.appName.ifBlank { entry.remoteHost.ifBlank { entry.ctx.peerSessionId } },
+                tokenId = entry.ctx.tokenId,
+                remoteHost = entry.remoteHost,
+                connectedAt = entry.connectedAtMs,
+                lastActivityAt = entry.lastActivityAtMs,
+                commandsCount = entry.commandsCount.get(),
+                allowedDbs = entry.ctx.allowedDbs,
+                role = entry.ctx.role,
+                bytesIn = entry.entryBytesIn.get(),
+                bytesOut = entry.entryBytesOut.get()
             )
+        }.sortedByDescending { it.connectedAt }
+    }
+
+    private fun publishSessionsSnapshot(emitEvent: Boolean = false) {
+        val snapshot = buildSessionSnapshotList()
+        _sessions.value = snapshot
+        if (emitEvent) {
+            onPeerEvent(buildDirectPeerSessionsFrame(snapshot))
+        }
+    }
+
+    fun buildDirectPeerSessionsFrame(snapshot: List<DirectPeerSession> = buildSessionSnapshotList()): Map<String, Any?> {
+        return mapOf(
+            "type" to "direct_peer_sessions",
+            "nodeId" to nodeIdProvider(),
+            "ts" to System.currentTimeMillis(),
+            "sessions" to snapshot.map { s ->
+                mapOf(
+                    "sessionId" to s.sessionId,
+                    "appName" to s.appName,
+                    "tokenId" to s.tokenId,
+                    "remoteHost" to s.remoteHost,
+                    "connectedAt" to s.connectedAt,
+                    "lastActivityAt" to s.lastActivityAt,
+                    "commandsCount" to s.commandsCount,
+                    "allowedDbs" to s.allowedDbs,
+                    "role" to s.role,
+                    "bytesIn" to s.bytesIn,
+                    "bytesOut" to s.bytesOut
+                )
+            }
         )
+    }
+
+    internal fun registerTestSession(
+        sessionId: String,
+        appName: String,
+        tokenId: String,
+        remoteHost: String,
+        allowedDbs: List<Int> = listOf(0),
+        role: String = "readwrite"
+    ) {
+        val ctx = PeerSecurityContext(
+            peerSessionId = sessionId,
+            jwt = "test-jwt",
+            ownerId = "test-owner",
+            tokenId = tokenId,
+            logicalNodeId = nodeIdProvider(),
+            activeNodeId = nodeIdProvider(),
+            endpointId = "ep_test",
+            allowedDbs = allowedDbs,
+            role = role,
+            keyPrefix = "",
+            rateLimitPerMin = 600,
+            fencingEpoch = 1,
+            appName = appName
+        )
+        val entry = PeerEntry(ctx = ctx, limiter = PeerRateLimiter(600), remoteHost = remoteHost, connected = true)
+        peers[sessionId] = entry
+        activeConnections.set(peers.size)
+        publishSessionsSnapshot(emitEvent = true)
+    }
+
+    private fun emitPeerStatus(peerSessionId: String, status: String, reason: String, code: String? = null) {
+        val payload = linkedMapOf<String, Any?>(
+            "type" to "direct_peer_status",
+            "nodeId" to nodeIdProvider(),
+            "peerSessionId" to peerSessionId,
+            "status" to status,
+            "reason" to reason,
+            "ts" to System.currentTimeMillis()
+        )
+        if (!code.isNullOrBlank()) payload["code"] = code
+        onPeerEvent(payload)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -636,6 +755,9 @@ class DirectPeerManager(
                         val atomic = msg["atomic"] == true
                         val out = execPipelineFn(check.db, cmds, ctx.role, sourceTag, atomic, ctx.fencingEpoch)
                         directOps.addAndGet(cmds.size.toLong())
+                        entry.commandsCount.addAndGet(cmds.size.toLong())
+                        entry.lastActivityAtMs = System.currentTimeMillis()
+                        publishSessionsSnapshot(emitEvent = false)
                         cmds.forEach { c ->
                             if (CommandSecurityGuard.isWriteOrDelete(c[0].uppercase())) directWriteOps.incrementAndGet()
                             else directReadOps.incrementAndGet()
@@ -666,6 +788,9 @@ class DirectPeerManager(
                     is PeerValidationResult.Ok -> {
                         val out = execCommandFn(check.db, cmd, ctx.role, sourceTag, ctx.fencingEpoch)
                         directOps.incrementAndGet()
+                        entry.commandsCount.incrementAndGet()
+                        entry.lastActivityAtMs = System.currentTimeMillis()
+                        publishSessionsSnapshot(emitEvent = false)
                         if (CommandSecurityGuard.isWriteOrDelete(check.cmdUpper)) directWriteOps.incrementAndGet()
                         else directReadOps.incrementAndGet()
                         sendPeerFrame(
@@ -703,9 +828,25 @@ class DirectPeerManager(
         entry.connected = false
         activeConnections.set(peers.size)
         runCatching { entry.ws?.close(4401, reason) }
+        publishSessionsSnapshot(emitEvent = true)
         emitPeerStatus(peerSessionId, "revoked", reason)
         auditLogger?.write("[DIRECT_PEER] Revoked session=$peerSessionId ($reason)")
         return true
+    }
+
+    fun revokeByTokenId(tokenId: String, reason: String = "Token revoked"): Int {
+        if (tokenId.isBlank()) return 0
+        var count = 0
+        for ((sid, entry) in peers.entries.toList()) {
+            if (entry.ctx.tokenId == tokenId) {
+                if (revokePeer(sid, reason)) count++
+            }
+        }
+        return count
+    }
+
+    fun kickSession(sessionId: String, reason: String = "Kicked by device owner"): Boolean {
+        return revokePeer(sessionId, reason)
     }
 
     fun revokeAll(reason: String = "Agent shutdown"): Int {

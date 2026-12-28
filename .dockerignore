@@ -8,6 +8,8 @@
 txt
 project_full.txt
 android-app
+central-hub/public-v2
+console-v2
 compat/results
 *.apk
 *.log

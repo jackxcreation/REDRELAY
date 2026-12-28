@@ -181,7 +181,7 @@
   const LOGIN_MODES = {
     wss: {
       cmd: "npm install -g redrelay@latest && redrelay setup",
-      desc: "Runs on Android F-Droid Termux, Windows, macOS, or Linux behind Jio/Airtel 5G CGNAT with zero router port-forwarding."
+      desc: "Runs on Android, Windows, macOS, or Linux behind mobile 4G/5G CGNAT worldwide with zero router port-forwarding."
     },
     failover: {
       cmd: "REDRELAY_URI=redrelay://jrt_xxx@redrelay.onrender.com/0?node=nd_xxx",

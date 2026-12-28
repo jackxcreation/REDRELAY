@@ -1759,17 +1759,29 @@ fun ReliabilityScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 private enum class BackupTab(val label: String) {
     LOCAL("On-Device Vault"),
     CLOUD("Hub & Remote"),
+    EXTERNAL("External DBs"),
     S3("Offsite S3 / R2")
 }
 
 @Composable
-fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
+fun BackupsScreen(
+    uiState: RedRelayUiState,
+    initialOauthSession: String? = null,
+    initialOauthError: String? = null,
+    onConsumeOauth: () -> Unit = {},
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val app = context.applicationContext as RedRelayApp
     val scope = rememberCoroutineScope()
     val node = uiState.nodes.firstOrNull { it.nodeId == uiState.selectedNodeId } ?: uiState.nodes.firstOrNull()
 
-    var tab by remember { mutableStateOf(BackupTab.LOCAL) }
+    var tab by remember { mutableStateOf(if (initialOauthSession != null || initialOauthError != null) BackupTab.EXTERNAL else BackupTab.LOCAL) }
+    LaunchedEffect(initialOauthSession, initialOauthError) {
+        if (initialOauthSession != null || initialOauthError != null) {
+            tab = BackupTab.EXTERNAL
+        }
+    }
     var cfg by remember(uiState.config) { mutableStateOf(uiState.config) }
     var localBackups by remember { mutableStateOf<List<com.redrelay.android.core.BackupEntry>>(emptyList()) }
     LaunchedEffect(Unit) {
@@ -2094,6 +2106,19 @@ fun BackupsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                 }, modifier = Modifier.fillMaxWidth())
                             }
                         }
+                    }
+                }
+
+                BackupTab.EXTERNAL -> {
+                    item {
+                        ExternalBackupTargetsSection(
+                            uiState = uiState,
+                            initialOauthSession = initialOauthSession,
+                            initialOauthError = initialOauthError,
+                            onConsumeOauth = onConsumeOauth,
+                            onMessage = { m -> err = null; msg = m },
+                            onError = { e -> msg = null; err = e }
+                        )
                     }
                 }
 

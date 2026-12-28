@@ -4,14 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "redrelay-py"
-version = "1.0.3"
-description = "Zero-dependency Python SDK for RedRelay Edge Redis Cloud (reads REDRELAY_URI)"
+version = "3.4.0"
+description = "Official Python SDK for RedRelay Edge Redis Cloud with Zero-Trust RRM1 E2EE Mesh & 4-Tier Transport"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Chandan Tripathy" }]
-keywords = ["redis", "redrelay", "termux", "edge", "cache", "pubsub"]
+keywords = ["redis", "redrelay", "termux", "edge", "cache", "pubsub", "e2ee", "mesh"]
+dependencies = [
+    "websockets>=12.0",
+    "cryptography>=42.0",
+]
+
+[project.optional-dependencies]
+webrtc = ["aiortc>=1.9.0"]
+dev = ["pytest>=8.0.0"]
 
 [project.urls]
 Homepage = "https://redrelay.onrender.com"

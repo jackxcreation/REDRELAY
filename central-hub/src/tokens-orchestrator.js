@@ -82,6 +82,18 @@ function sanitizeTags(raw) {
   return Array.from(new Set(arr.map((t) => String(t || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 20)).filter(Boolean))).slice(0, 6);
 }
 
+const VALID_GEO_CONTINENTS = new Set(["AF", "AS", "EU", "NA", "SA", "OC"]);
+function sanitizeAllowedContinents(raw) {
+  if (raw === undefined || raw === null) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+  return Array.from(new Set(arr.map((c) => String(c || "").trim().toUpperCase()).filter((c) => VALID_GEO_CONTINENTS.has(c))));
+}
+function sanitizeAllowedCountries(raw) {
+  if (raw === undefined || raw === null) return [];
+  const arr = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+  return Array.from(new Set(arr.map((c) => String(c || "").trim().toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)))).slice(0, 64);
+}
+
 function computeTokenSecurityScore(tokens) {
   if (!Array.isArray(tokens) || !tokens.length) {
     return { score: 100, grade: "A+", checks: [{ ok: true, label: "Zero exposed tokens", detail: "Create least-privilege jrt_ tokens when ready" }] };
@@ -164,6 +176,9 @@ function formatTokenDoc(t, baseUrl, activeConns) {
     role: t.role || "readwrite",
     keyPrefix: t.keyPrefix || "",
     rateLimitPerMin: t.rateLimitPerMin || 3000,
+    relayPolicy: ["auto", "official_only", "strict_two_hop"].includes(t.relayPolicy) ? t.relayPolicy : "auto",
+    allowedContinents: Array.isArray(t.allowedContinents) ? t.allowedContinents : [],
+    allowedCountries: Array.isArray(t.allowedCountries) ? t.allowedCountries : [],
     usageCount: t.usageCount || 0,
     paused: Boolean(t.paused),
     expiresAt: t.expiresAt || null,
@@ -267,6 +282,9 @@ function attachTokensRoutes(app, deps) {
       const defaultDb = finalDbs.includes(Number(b.defaultDb)) ? Number(b.defaultDb) : finalDbs[0];
       const role = b.role === "readonly" ? "readonly" : "readwrite";
       const keyPrefix = String(b.keyPrefix || "").trim().slice(0, 40);
+      const relayPolicy = ["auto", "official_only", "strict_two_hop"].includes(b.relayPolicy) ? b.relayPolicy : "auto";
+      const allowedContinents = sanitizeAllowedContinents(b.allowedContinents);
+      const allowedCountries = sanitizeAllowedCountries(b.allowedCountries);
       const rateLimitPerMin = Math.max(10, Math.min(60000, Math.round(Number(b.rateLimitPerMin || 3000))));
       const expiresInDays = Math.max(0, Math.min(3650, Number(b.expiresInDays || 0)));
       const expiresAt = expiresInDays > 0 ? new Date(Date.now() + expiresInDays * 86400000) : null;
@@ -299,6 +317,9 @@ function attachTokensRoutes(app, deps) {
         allowedDbs: finalDbs,
         role,
         keyPrefix,
+        relayPolicy,
+        allowedContinents,
+        allowedCountries,
         rateLimitPerMin,
         expiresAt,
         allowedIps,
@@ -343,6 +364,9 @@ function attachTokensRoutes(app, deps) {
       if (b.defaultDb !== undefined && tok.allowedDbs.includes(Number(b.defaultDb))) tok.defaultDb = Number(b.defaultDb);
       if (b.role === "readonly" || b.role === "readwrite") tok.role = b.role;
       if (typeof b.keyPrefix === "string") tok.keyPrefix = b.keyPrefix.trim().slice(0, 40);
+      if (["auto", "official_only", "strict_two_hop"].includes(b.relayPolicy)) tok.relayPolicy = b.relayPolicy;
+      if (b.allowedContinents !== undefined) tok.allowedContinents = sanitizeAllowedContinents(b.allowedContinents);
+      if (b.allowedCountries !== undefined) tok.allowedCountries = sanitizeAllowedCountries(b.allowedCountries);
       if (b.rateLimitPerMin !== undefined) tok.rateLimitPerMin = Math.max(10, Math.min(60000, Math.round(Number(b.rateLimitPerMin || 3000))));
       if (b.allowedIps !== undefined) tok.allowedIps = sanitizeAllowedIps(b.allowedIps);
       if (typeof b.description === "string") tok.description = b.description.trim().slice(0, 140);

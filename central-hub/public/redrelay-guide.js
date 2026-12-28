@@ -77,7 +77,7 @@
         '<div class="rr-mockup-card">' +
           '<div class="rr-mockup-bar"><span class="rr-mockup-dots"><span></span><span></span><span></span></span><span>RENDER DASHBOARD SETTINGS MAP</span><span class="badge b-cyan">EXACT FIELDS</span></div>' +
           '<div class="rr-mockup-body">' +
-            '<div class="rr-app-row"><div><strong>Service Type &amp; Runtime</strong><span>Web Service · Node 20 (Singapore / Nearest Region)</span></div><span class="badge b-cyan">NODE 20</span></div>' +
+            '<div class="rr-app-row"><div><strong>Service Type &amp; Runtime</strong><span>Web Service · Node 20+ (Nearest Global Region)</span></div><span class="badge b-cyan">NODE 20+</span></div>' +
             '<div class="rr-app-row"><div><strong>Build Command</strong><span class="mono">npm install redrelay@latest</span></div><span class="badge b-green">BUILD</span></div>' +
             '<div class="rr-app-row"><div><strong>Start Command</strong><span class="mono">npx redrelay start</span></div><span class="badge b-green">START</span></div>' +
             '<div class="rr-app-row"><div><strong>Environment Variable</strong><span class="mono">REDRELAY_CLOUD_KEY=rrck_...</span></div><span class="badge b-purple">SECRET</span></div>' +
@@ -170,7 +170,7 @@
         badge: "BEGINNER FRIENDLY · FREE 24x7 HOSTING",
         time: "~3 min setup",
         title: "Android Termux — Turn Any Phone into a 24x7 Cloud Redis Server",
-        summary: "Follow these 6 simple steps. Zero router port-forwarding needed — works on Jio/Airtel 5G & Wi-Fi behind CGNAT with automatic OpenSSL/Redis self-healing, F-Droid check, and battery-safe thermal guard.",
+        summary: "Follow these 6 simple steps. Zero router port-forwarding needed — works globally on 4G/5G & Wi-Fi behind CGNAT with automatic OpenSSL/Redis self-healing, F-Droid check, and battery-safe thermal guard.",
         flow: [
           { badge: "1 · PHONE", title: "F-Droid Termux", sub1: "Local Redis 7/8 + AOF", sub2: "rr_admin / rr_runtime ACL", bg: "rgba(16,185,129,0.16)", fg: "#10b981", bd: "rgba(16,185,129,0.35)" },
           { badge: "2 · TUNNEL", title: "Outbound TLS WSS", sub1: "Zero Open Ports", sub2: "Bypasses 4G/5G CGNAT", bg: "rgba(56,189,248,0.16)", fg: "#38bdf8", bd: "rgba(56,189,248,0.35)" },
@@ -260,7 +260,7 @@
             desc: "Create a small private GitHub repo (or use an existing Node repo) containing this package.json so Render deploys cleanly.",
             cmd: '{\n  "name": "redrelay-render-node",\n  "private": true,\n  "dependencies": {\n    "redrelay": "^3.2.7"\n  }\n}',
             expected: "GitHub repo contains package.json on the main branch.",
-            verify: "Select Node 20 runtime and Singapore (or nearest) region in Render."
+            verify: "Select Node 20+ runtime and the closest region in Render."
           },
           {
             title: "Set Render Build & Start Commands",

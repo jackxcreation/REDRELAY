@@ -1,15 +1,24 @@
 package com.redrelay.android.network
 
+import android.content.Context
 import com.google.gson.Gson
+import com.redrelay.android.BuildConfig
 import com.redrelay.android.core.AdaptiveNodeProfile
+import com.redrelay.android.core.AdminLimitOverrides
 import com.redrelay.android.core.AuditLogger
 import com.redrelay.android.core.BackupWorker
 import com.redrelay.android.core.CommandSecurityGuard
 import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.DeviceCapabilityTuner
 import com.redrelay.android.core.DeviceTier
 import com.redrelay.android.core.GuardException
 import com.redrelay.android.core.RedRelayConfig
+import com.redrelay.android.core.TunedDeviceLimits
+import com.redrelay.android.mesh.LanEndpointDetector
+import com.redrelay.android.mesh.RegionalRelayService
+import com.redrelay.android.mesh.WebRtcPeerTransport
 import com.redrelay.android.redis.RedisManager
+import com.redrelay.android.security.MeshCrypto
 import com.redrelay.android.telemetry.TelemetryCollector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -139,9 +148,24 @@ class HubUplinkClient(
     private val redisManager: RedisManager,
     private val telemetryCollector: TelemetryCollector,
     private val auditLogger: AuditLogger,
-    private val deviceProfile: AdaptiveNodeProfile? = null
+    private val deviceProfile: AdaptiveNodeProfile? = null,
+    private val appContext: Context? = null
 ) {
     private val gson = Gson()
+    private val meshKeyPair = MeshCrypto.generateX25519KeyPair()
+    private val webrtcTransport = WebRtcPeerTransport(
+        context = appContext,
+        scope = scope,
+        meshKeyPair = meshKeyPair,
+        auditLogger = auditLogger,
+        onSignal = { sig -> if (_status.value.connected) sendJson(sig) },
+        execCommandFn = { db, cmd, role, sourceTag ->
+            redisManager.execCommand(db, cmd, role, sourceTag, isConsoleCli = false)
+        },
+        execPipelineFn = { db, cmds, role, sourceTag, atomic ->
+            redisManager.execPipeline(db, cmds, role, sourceTag, isConsoleCli = false, atomic = atomic)
+        }
+    )
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -159,6 +183,59 @@ class HubUplinkClient(
 
     private val _status = MutableStateFlow(UplinkUiStatus())
     val status: StateFlow<UplinkUiStatus> = _status.asStateFlow()
+
+    private val _adminNotice = MutableStateFlow<String?>(null)
+    val adminNotice: StateFlow<String?> = _adminNotice.asStateFlow()
+
+    private val _updatePrompt = MutableStateFlow<Map<String, Any?>?>(null)
+    val updatePrompt: StateFlow<Map<String, Any?>?> = _updatePrompt.asStateFlow()
+
+    @Volatile private var cachedMaxInFlight = 512
+
+    fun refreshCapabilityTuning(): TunedDeviceLimits {
+        val limits = if (appContext != null) {
+            DeviceCapabilityTuner.profile(appContext)
+        } else {
+            DeviceCapabilityTuner.computeTunedLimits(
+                totalRamMb = deviceProfile?.totalRamMb ?: 4096L,
+                cpuCores = deviceProfile?.cpuCores ?: Runtime.getRuntime().availableProcessors(),
+                isLowRamDevice = deviceProfile?.isLowRamDevice ?: false
+            )
+        }
+        directPeerManager.updateMaxPeers(limits.maxLanPeers)
+        webrtcTransport.updateMaxSessions(limits.maxWebRtcPeers)
+        cachedMaxInFlight = limits.maxInFlightCommands
+        DeviceCapabilityTuner.recordActiveUsage(
+            limits = limits,
+            activeLanPeers = directPeerManager.getActivePeerCount(),
+            activeWebRtcPeers = webrtcTransport.activeSessionCount(),
+            activeRelayTunnels = RegionalRelayService.currentActiveTunnels(),
+            activeInFlight = activeRequests.size
+        )
+        return limits
+    }
+
+    private fun buildNodeCapabilityMetadata(): Map<String, Any?> {
+        val lim = refreshCapabilityTuning()
+        return mapOf(
+            "runtimeType" to "android_app",
+            "clientOrigin" to "android_app",
+            "appVersion" to BuildConfig.VERSION_NAME,
+            "appVersionCode" to BuildConfig.VERSION_CODE,
+            "deviceModel" to lim.deviceModel,
+            "androidApi" to lim.androidApi,
+            "ramGb" to lim.ramGb,
+            "cpuCores" to lim.cpuCores,
+            "capabilityTier" to lim.tier.wireName,
+            "computedLimits" to lim.toComputedLimitsMap(),
+            "activeLanPeers" to directPeerManager.getActivePeerCount(),
+            "activeWebRtcPeers" to webrtcTransport.activeSessionCount(),
+            "activeRelayTunnels" to RegionalRelayService.currentActiveTunnels(),
+            "batteryPct" to lim.batteryPct,
+            "isCharging" to lim.isCharging,
+            "thermalState" to lim.thermalState
+        )
+    }
 
     @Volatile private var ws: WebSocket? = null
     @Volatile private var stopping = false
@@ -382,6 +459,19 @@ class HubUplinkClient(
         }
     }
 
+    fun refreshLanEndpoints() {
+        if (_status.value.connected) {
+            sendJson(
+                mapOf(
+                    "type" to "mesh_endpoints_update",
+                    "meshPubKey" to meshKeyPair.publicKeyHex,
+                    "lanEndpoints" to LanEndpointDetector.detectLanEndpoints().map { it.toMap() },
+                    "webrtc" to true
+                )
+            )
+        }
+    }
+
     fun stop() {
         stopping = true
         connecting.set(false)
@@ -392,6 +482,7 @@ class HubUplinkClient(
         activeRequests.values.forEach { it.cancel() }
         activeRequests.clear()
         runCatching { directPeerManager.stop() }
+        runCatching { webrtcTransport.closeAll("Agent shutting down") }
         runCatching { backupWorker.stop() }
         runCatching { telemetryCollector.persistUsage(force = true) }
         val toClose: WebSocket?
@@ -486,19 +577,20 @@ class HubUplinkClient(
                 sendJson(
                     mapOf(
                         "type" to "agent_hello",
-                        "clientOrigin" to "android_app",
                         "nodeId" to curCfg.nodeId,
                         "deviceId" to curCfg.deviceId,
                         "deviceFingerprint" to telemetryCollector.getDeviceFingerprint(),
                         "deviceName" to curCfg.deviceName,
                         "deviceTier" to (deviceProfile?.tier?.name ?: DeviceTier.BALANCED.name),
                         "deviceProfile" to deviceProfile?.toMetadataMap(),
-                        "agentVersion" to ConfigManager.AGENT_VERSION,
-                        "runtimeType" to "android",
+                        "agentVersion" to BuildConfig.VERSION_NAME,
                         "profile" to profile,
                         "fencingEpoch" to curCfg.fencingEpoch,
-                        "writeFenced" to curCfg.writeFenced
-                    )
+                        "writeFenced" to curCfg.writeFenced,
+                        "meshPubKey" to meshKeyPair.publicKeyHex,
+                        "lanEndpoints" to LanEndpointDetector.detectLanEndpoints().map { it.toMap() },
+                        "webrtc" to true
+                    ) + buildNodeCapabilityMetadata()
                 )
                 updateStatus(connected = true, lastError = null, lastMsgAt = java.time.Instant.now().toString())
                 auditLogger.write("[UPLINK_OPEN] Connected to $url")
@@ -538,11 +630,11 @@ class HubUplinkClient(
                     auditLogger.write("[CANCEL_OK] reqId=$reqId")
                     return
                 }
-                if (!reqId.isNullOrBlank() && activeRequests.size >= 128) {
+                if (!reqId.isNullOrBlank() && activeRequests.size >= cachedMaxInFlight) {
                     sendJson(
                         HubFrameContract.errorFrame(
                             reqId, HubFrameContract.correlationIdOf(msg), 429, null,
-                            "Agent busy: too many concurrent hub requests. Retry shortly."
+                            "Agent busy: too many concurrent hub requests ($cachedMaxInFlight). Retry shortly."
                         )
                     )
                     return
@@ -655,7 +747,7 @@ class HubUplinkClient(
             while (isActive && !stopping) {
                 delay(UplinkHealthContract.HEARTBEAT_INTERVAL_MS)
                 if (_status.value.connected) {
-                    sendJson(mapOf("type" to "agent_heartbeat", "ts" to System.currentTimeMillis()))
+                    sendJson(mapOf("type" to "agent_heartbeat", "ts" to System.currentTimeMillis()) + buildNodeCapabilityMetadata())
                 }
             }
         }
@@ -682,6 +774,8 @@ class HubUplinkClient(
                 if (_status.value.connected) {
                     val frame = runCatching { directPeerManager.buildDirectPeerStats() }.getOrNull()
                     if (frame != null) sendJson(frame)
+                    val sessFrame = runCatching { directPeerManager.buildDirectPeerSessionsFrame() }.getOrNull()
+                    if (sessFrame != null) sendJson(sessFrame)
                 }
             }
         }
@@ -705,7 +799,7 @@ class HubUplinkClient(
                 "hardware" to hw,
                 "redis" to redis,
                 "redisHealthy" to redisHealthy
-            )
+            ) + buildNodeCapabilityMetadata()
         )
         return mapOf("hardware" to hw, "redis" to redis, "redisHealthy" to redisHealthy)
     }
@@ -736,9 +830,59 @@ class HubUplinkClient(
             directPeerManager.connectPeer(msg)
             return
         }
-        if (type == "direct_peer_revoke") {
-            val sid = msg["peerSessionId"]?.toString().orEmpty()
-            if (sid.isNotBlank()) directPeerManager.revokePeer(sid, msg["reason"]?.toString() ?: "Revoked by Hub")
+        if (type == "direct_peer_revoke" || type == "relay_revoke_route") {
+            val sid = (msg["peerSessionId"] ?: msg["sessionId"])?.toString().orEmpty()
+            val rid = msg["routeId"]?.toString().orEmpty()
+            val tid = msg["tokenId"]?.toString().orEmpty()
+            val reason = msg["reason"]?.toString() ?: "Revoked by Hub"
+            if (sid.isNotBlank()) {
+                directPeerManager.revokePeer(sid, reason)
+                webrtcTransport.revokeSession(sid, reason)
+            } else if (tid.isNotBlank()) {
+                directPeerManager.revokeByTokenId(tid, reason)
+            }
+            if (rid.isNotBlank()) webrtcTransport.revokeSession(rid, reason)
+            return
+        }
+        if (type == "webrtc_offer" || type == "webrtc_ice") {
+            webrtcTransport.handleSignal(msg)
+            return
+        }
+        if (type == "app_config_update") {
+            val ov = AdminLimitOverrides(
+                autoTuneEnabled = msg["androidAutoTuneEnabled"] != false,
+                maxLanOverride = (msg["androidMaxLanOverride"] as? Number)?.toInt() ?: 0,
+                maxWebRtcOverride = (msg["androidMaxWebRtcOverride"] as? Number)?.toInt() ?: 0,
+                maxRelayOverride = (msg["androidMaxRelayOverride"] as? Number)?.toInt() ?: 0,
+                maxInFlightOverride = (msg["androidMaxInFlightOverride"] as? Number)?.toInt() ?: 0
+            )
+            DeviceCapabilityTuner.updateAdminOverrides(ov)
+            refreshCapabilityTuning()
+            if (_status.value.connected) {
+                sendJson(mapOf("type" to "agent_heartbeat", "ts" to System.currentTimeMillis()) + buildNodeCapabilityMetadata())
+            }
+            auditLogger.write("[APP_CFG_SYNC] Updated dynamic capability limits from Hub Admin")
+            return
+        }
+        if (type == "push_update_prompt") {
+            _updatePrompt.value = msg
+            auditLogger.write("[APP_UPDATE_PROMPT] version=${msg["latestVersion"] ?: "--"}")
+            return
+        }
+        if (type == "toggle_relay_mode") {
+            val en = msg["enabled"] == true
+            if (appContext != null) {
+                if (en) RegionalRelayService.start(appContext) else RegionalRelayService.stop(appContext)
+            }
+            auditLogger.write("[RELAY_MODE_TOGGLE] enabled=$en")
+            return
+        }
+        if (type == "admin_notice") {
+            val txt = msg["message"]?.toString()?.takeIf { it.isNotBlank() }
+            if (txt != null) {
+                _adminNotice.value = txt
+                auditLogger.write("[ADMIN_NOTICE] $txt")
+            }
             return
         }
         if (type == "backup_config_sync") {

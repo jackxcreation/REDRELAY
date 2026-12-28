@@ -1,6 +1,6 @@
 {
   "name": "redrelay",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Autonomous 24x7 self-hosted Edge Redis daemon & CLI for Android Termux, PC/VPS, Render & GitHub Runners via outbound TLS WebSocket.",
   "main": "src/index.js",
   "bin": {
@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "ioredis": "^5.4.1",
+    "werift": "^0.29.4",
     "ws": "^8.18.0"
   },
   "files": [

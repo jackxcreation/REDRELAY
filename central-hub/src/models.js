@@ -141,6 +141,9 @@ const NodeSchema = new Schema({
   tags: { type: [String], default: [] },
   maintenance: { type: Boolean, default: false },
   agentVersion: { type: String, default: "unknown" },
+  appVersion: { type: String, default: "" },
+  appVersionCode: { type: Number, default: 0 },
+  deviceMeta: { type: Schema.Types.Mixed, default: null },
   runtimeType: { type: String, enum: ["termux", "android_app", "pc", "render", "github", "cloud"], default: "termux" },
   clientOrigin: { type: String, enum: ["android_app", "termux_cli", "pc_cli", "render_cloud", "github_runner", "unknown"], default: "unknown" },
   isEphemeralSlot: { type: Boolean, default: false, index: true },
@@ -178,6 +181,7 @@ const NodeSchema = new Schema({
     })
   },
   revoked: { type: Boolean, default: false },
+  meshPubKey: { type: String, default: "" },
   status: { type: String, enum: ["online", "offline"], default: "offline" },
   profile: { type: Schema.Types.Mixed, default: {} },
   lastTelemetry: { type: Schema.Types.Mixed, default: null },
@@ -219,6 +223,9 @@ const ApiTokenSchema = new Schema({
   role: { type: String, enum: ["readwrite", "readonly"], default: "readwrite" },
   keyPrefix: { type: String, default: "" },
   rateLimitPerMin: { type: Number, default: 3000 },
+  relayPolicy: { type: String, enum: ["auto", "official_only", "strict_two_hop"], default: "auto" },
+  allowedContinents: { type: [String], default: [] },
+  allowedCountries: { type: [String], default: [] },
   usageCount: { type: Number, default: 0 },
   paused: { type: Boolean, default: false },
   expiresAt: { type: Date, default: null },
@@ -236,7 +243,7 @@ const ApiTokenSchema = new Schema({
 const SystemConfigSchema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   nodeId: { type: String, default: null, index: true },
-  scope: { type: String, enum: ["node_redis", "node_power", "node_privacy", "node_alerts", "node_fleet", "node_settings", "backup_policy", "cli_snippets", "browser_bookmarks", "token_presets", "node_ip_firewall", "overview_prefs", "profile_hub", "hub_account"], required: true },
+  scope: { type: String, enum: ["node_redis", "node_power", "node_privacy", "node_alerts", "node_fleet", "node_settings", "backup_policy", "cli_snippets", "browser_bookmarks", "token_presets", "node_ip_firewall", "overview_prefs", "profile_hub", "hub_account", "runtime_config", "federation_identity"], required: true },
   config: { type: Schema.Types.Mixed, default: {} },
   updatedBy: { type: String, default: "system" }
 }, { timestamps: true });
@@ -675,6 +682,68 @@ DirectPeerSessionSchema.index({ activeNodeId: 1, status: 1 });
 DirectPeerSessionSchema.index({ logicalNodeId: 1, status: 1 });
 DirectPeerSessionSchema.index({ tokenId: 1, status: 1 });
 
+const RegionalRelaySchema = new Schema({
+  relayId: { type: String, required: true, unique: true, index: true },
+  name: { type: String, default: "" },
+  type: { type: String, enum: ["official", "community"], default: "community", index: true },
+  ownerId: { type: Schema.Types.ObjectId, ref: "User", default: null, index: true },
+  deviceId: { type: String, default: "" },
+  region: { type: String, default: "global", lowercase: true, trim: true, index: true },
+  regionCode: { type: String, default: "", lowercase: true, trim: true, index: true },
+  continent: { type: String, default: "", uppercase: true, trim: true, index: true },
+  country: { type: String, default: "", lowercase: true, trim: true, index: true },
+  geoState: { type: String, default: "", lowercase: true, trim: true },
+  lat: { type: Number, default: null },
+  lon: { type: Number, default: null },
+  baselineRttMs: { type: Number, default: null },
+  jitterMs: { type: Number, default: 0 },
+  endpoints: {
+    type: Schema.Types.Mixed,
+    default: () => ({ wss: "", ipv6: "", webrtc: false, lan: "" })
+  },
+  state: { type: String, enum: ["ACTIVE", "DRAINING", "COOLDOWN", "QUARANTINED"], default: "COOLDOWN", index: true },
+  approved: { type: Boolean, default: false, index: true },
+  revoked: { type: Boolean, default: false, index: true },
+  revokedAt: { type: Date, default: null },
+  capacity: { type: Number, default: 50, min: 1, max: 5000 },
+  activeTunnels: { type: Number, default: 0, min: 0 },
+  trustScore: { type: Number, default: 100, min: 0, max: 100 },
+  violationCount: { type: Number, default: 0, min: 0 },
+  dropRatePct: { type: Number, default: 0, min: 0, max: 100 },
+  rttAvgMs: { type: Number, default: null },
+  natType: { type: String, default: "UNKNOWN" },
+  platform: { type: String, enum: ["vps", "pc", "android", "cloud", "unknown"], default: "unknown" },
+  authSecretHash: { type: String, default: "" },
+  publicKey: { type: String, default: "" },
+  lastHeartbeatAt: { type: Date, default: null },
+  quarantinedAt: { type: Date, default: null },
+  quarantineReason: { type: String, default: "" },
+  dailyBytesRelayed: { type: Number, default: 0 },
+  dailyDataCapMb: { type: Number, default: 500 }
+}, { timestamps: true });
+RegionalRelaySchema.index({ state: 1, type: 1, region: 1 });
+
+const ExternalBackupTargetSchema = new Schema({
+  id: { type: String, required: true, unique: true, index: true },
+  userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  nodeId: { type: String, default: null, index: true },
+  name: { type: String, required: true, trim: true, maxlength: 80 },
+  provider: { type: String, enum: ["supabase", "turso", "mongodb"], required: true, index: true },
+  authMode: { type: String, enum: ["oauth", "token", "uri"], required: true },
+  isDefault: { type: Boolean, default: false, index: true },
+  priority: { type: Number, default: 100, min: 1, max: 10000 },
+  enabled: { type: Boolean, default: true, index: true },
+  mirrorAllBackups: { type: Boolean, default: false },
+  scheduleIntervalMinutes: { type: Number, enum: [0, 60, 360, 1440], default: 0 },
+  displaySummary: { type: String, default: "", maxlength: 180 },
+  encryptedCredentials: { type: String, required: true },
+  lastBackupAt: { type: Date, default: null },
+  lastStatus: { type: String, enum: ["ok", "failover_ok", "failed", "never"], default: "never" },
+  lastError: { type: String, default: "", maxlength: 400 },
+  lastSnapshotBytes: { type: Number, default: 0, min: 0 }
+}, { timestamps: true });
+ExternalBackupTargetSchema.index({ userId: 1, isDefault: 1, priority: 1 });
+
 module.exports = {
   SponsorTip: mongoose.model("SponsorTip", SponsorTipSchema),
   User: mongoose.model("User", UserSchema),
@@ -706,6 +775,8 @@ module.exports = {
   DbSwitchSchedule: mongoose.model("DbSwitchSchedule", DbSwitchScheduleSchema),
   DirectPeerEndpoint: mongoose.model("DirectPeerEndpoint", DirectPeerEndpointSchema),
   DirectPeerSession: mongoose.model("DirectPeerSession", DirectPeerSessionSchema),
+  RegionalRelay: mongoose.model("RegionalRelay", RegionalRelaySchema),
+  ExternalBackupTarget: mongoose.model("ExternalBackupTarget", ExternalBackupTargetSchema),
   MobileAppDevice: mongoose.model("MobileAppDevice", new Schema({
     ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     username: { type: String, default: "", index: true },

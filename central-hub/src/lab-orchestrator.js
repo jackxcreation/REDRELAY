@@ -103,7 +103,7 @@ function connectLabWs() {
 
   let socket;
   try {
-    socket = new WebSocket(cfg.wsUrl, { headers, handshakeTimeout: 10000 });
+    socket = new WebSocket(cfg.wsUrl, { headers, handshakeTimeout: 10000, perMessageDeflate: false });
   } catch (err) {
     bridgeState.transport = "http_fallback";
     bridgeState.lastError = err.message;
@@ -114,6 +114,7 @@ function connectLabWs() {
   bridgeState.ws = socket;
 
   socket.on("open", () => {
+    try { if (socket._socket && typeof socket._socket.setNoDelay === "function") socket._socket.setNoDelay(true); } catch {}
     if (bridgeState.ws !== socket) return;
     bridgeState.wsConnected = true;
     bridgeState.transport = "wss";

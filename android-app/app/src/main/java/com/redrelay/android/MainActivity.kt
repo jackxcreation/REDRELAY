@@ -103,6 +103,10 @@ import com.redrelay.android.ui.state.RedRelayViewModel
 
 class MainActivity : ComponentActivity() {
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(com.redrelay.android.core.LocaleAndTimeHelper.wrapContext(newBase))
+    }
+
     private var permState by mutableStateOf<PermissionStatusSnapshot?>(null)
     private var pendingDeepLink by mutableStateOf<DeepLinkTarget?>(null)
     private lateinit var viewModel: RedRelayViewModel
@@ -185,6 +189,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        (application as? RedRelayApp)?.adminVaultSession?.onAppBackgrounded()
         if (::viewModel.isInitialized) {
             viewModel.setForegroundActive(false)
         }
@@ -274,6 +279,8 @@ private fun RedRelayRootApp(
     }
 
     var pendingPairCode by remember { mutableStateOf<String?>(null) }
+    var pendingOauthSession by remember { mutableStateOf<String?>(null) }
+    var pendingOauthError by remember { mutableStateOf<String?>(null) }
     var activeTabName by rememberSaveable { mutableStateOf(PrimaryTab.OVERVIEW.name) }
     val activeTab = PrimaryTab.entries.firstOrNull { it.name == activeTabName } ?: PrimaryTab.OVERVIEW
     var moreRoute by remember { mutableStateOf<MoreRoute>(MoreRoute.HubMenu) }
@@ -328,6 +335,10 @@ private fun RedRelayRootApp(
             }
             if (!deepLink.pairCode.isNullOrBlank() && uiState.authenticated) {
                 pendingPairCode = deepLink.pairCode
+            }
+            if (!deepLink.oauthSession.isNullOrBlank() || !deepLink.oauthError.isNullOrBlank()) {
+                pendingOauthSession = deepLink.oauthSession
+                pendingOauthError = deepLink.oauthError
             }
             onConsumeDeepLink()
         }
@@ -504,7 +515,13 @@ private fun RedRelayRootApp(
                                     MoreRoute.ActivityLogs -> ActivityLogsScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
                                     MoreRoute.Performance -> PerformanceScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
                                     MoreRoute.Reliability -> ReliabilityScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
-                                    MoreRoute.Backups -> BackupsScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
+                                    MoreRoute.Backups -> BackupsScreen(
+                                        uiState = uiState,
+                                        initialOauthSession = pendingOauthSession,
+                                        initialOauthError = pendingOauthError,
+                                        onConsumeOauth = { pendingOauthSession = null; pendingOauthError = null },
+                                        onBack = { moreRoute = MoreRoute.HubMenu }
+                                    )
                                     MoreRoute.TokensAndApps -> TokensAndAppsScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
                                     MoreRoute.DbLiveSwitch -> DbRegistryScreen(uiState = uiState, onBack = { moreRoute = MoreRoute.HubMenu })
                                     is MoreRoute.Integrations -> IntegrationsScreen(uiState = uiState, initialTab = mr.initialTab, onBack = { moreRoute = MoreRoute.HubMenu })

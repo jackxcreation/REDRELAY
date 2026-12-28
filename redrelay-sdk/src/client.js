@@ -5,6 +5,7 @@ const { performance } = require("perf_hooks");
 const WebSocket = require("ws");
 
 const { DEFAULT_CENTRAL_HUB_URL, parseRedRelayUri } = require("./uri");
+const { MeshClient } = require("./mesh-client");
 const SDK_VERSION = require("../package.json").version;
 const SAFE_RETRY_READ_CMDS = new Set([
   "GET", "MGET", "PING", "TTL", "PTTL", "EXISTS", "TYPE", "STRLEN",
@@ -51,6 +52,12 @@ class RedRelayClient {
     // v5.6: Enforce TLS/localhost policy for all URL inputs (not only redrelay:// URIs)
     parseRedRelayUri(resolvedUrl, { allowInsecure: Boolean(o.allowInsecure) });
     this.baseUrl = String(resolvedUrl).replace(/\/+$/, "");
+    this.bootstrapHubUrls = Array.from(new Set(
+      [this.baseUrl, ...(Array.isArray(o.bootstrapHubUrls) ? o.bootstrapHubUrls : [])]
+        .map((u) => String(u || "").trim().replace(/\/+$/, ""))
+        .filter(Boolean)
+    ));
+    this._hubUrlIndex = 0;
     this.token = o.token ? String(o.token).trim() : null;
     this.nodeId = o.nodeId ? String(o.nodeId).trim() : null;
     this.useTicketAuth = Boolean(o.useTicketAuth);
@@ -67,6 +74,8 @@ class RedRelayClient {
     this.maxBufferedBytes = Number(o.maxBufferedBytes || 2 * 1024 * 1024);
     this.consistency = o.consistency === "fast" ? "fast" : "strong";
     this.retryReads = o.retryReads !== false; // Safe 1-time retry ONLY for read-only commands
+    this.retryOnRateLimit = o.retryOnRateLimit !== undefined ? Boolean(o.retryOnRateLimit) : true;
+    this.maxRateLimitRetries = Math.max(0, Math.min(10, Number(o.maxRateLimitRetries !== undefined ? o.maxRateLimitRetries : 3)));
     this.autoPipeline = o.autoPipeline !== undefined ? Boolean(o.autoPipeline) : true; // v9.4: ON by default; opt out with autoPipeline:false (or autoPipeline=false in URI)
     this.pingIntervalMs = Number(o.pingIntervalMs || 10000);
 
@@ -85,6 +94,32 @@ class RedRelayClient {
     this._directFallbackReason = null;
     this._directHandshakePromise = null;
     this._directStats = { attempts: 0, connected: 0, fallbacks: 0, directOps: 0, hubOps: 0, lastFallbackReason: null };
+    this.meshEnabled = Boolean(o.mesh);
+    this.relayPolicy = ["auto", "official_only", "strict_two_hop"].includes(o.relayPolicy) ? o.relayPolicy : "auto";
+    this.meshClient = this.meshEnabled
+      ? new MeshClient({
+          baseUrl: this.baseUrl,
+          bootstrapHubUrls: this.bootstrapHubUrls,
+          token: this.token,
+          nodeId: this.nodeId,
+          db: this.db,
+          relayPolicy: this.relayPolicy,
+          region: o.region || "",
+          country: o.country || "",
+          state: o.state || "",
+          continent: o.continent || "",
+          lanIp: o.lanIp || "",
+          ipv6: o.ipv6 || "",
+          onFallback: (reason) => this._emit("mesh_fallback", { reason }),
+          onMigrated: (info) => this._emit("mesh_migrated", info),
+          sendSignal: (sig) => {
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+              try { this.ws.send(JSON.stringify(sig)); } catch {}
+            }
+          },
+          silent: Boolean(o.silentMeshLog)
+        })
+      : null;
 
     this.ws = null;
     this.connected = false;
@@ -167,7 +202,18 @@ class RedRelayClient {
         this.pingTimer.unref();
 
         this._resubscribeAll();
-        if (this.directAcceptUrl) {
+        if (this.meshClient) {
+          this.meshClient.requestRoutePlan()
+            .then((plan) => this.meshClient.connectWithPlan(plan).then(() => {
+              if (this.ws && this.ws.readyState === WebSocket.OPEN && this.meshClient.sessionId) {
+                try { this.ws.send(JSON.stringify({ id: "mbind_" + crypto.randomUUID(), type: "mesh_session_bind", sessionId: this.meshClient.sessionId })); } catch {}
+              }
+            }))
+            .catch((err) => this._emit("mesh_fallback", { reason: (err && err.message) || "mesh_init_failed" }))
+            .finally(() => {
+              if (!settled) { settled = true; resolve(this); }
+            });
+        } else if (this.directAcceptUrl) {
           this._attemptDirectConnect()
             .catch(() => {})
             .finally(() => {
@@ -208,6 +254,21 @@ class RedRelayClient {
         if (msg.type === "session_revoked") {
           this._fatalAuthError = true;
           this._emit("revoked", { reason: msg.reason || "Token revoked by Hub" });
+          return;
+        }
+        if (msg.type === "webrtc_answer" || msg.type === "webrtc_ice") {
+          if (this.meshClient && typeof this.meshClient.handleWebRtcSignal === "function") {
+            this.meshClient.handleWebRtcSignal(msg).catch(() => {});
+          }
+          return;
+        }
+        if (msg.type === "migrate_relay" && this.meshClient) {
+          this.meshClient.migrateTo(msg).catch(() => {});
+          return;
+        }
+        if (msg.type === "mesh_route_revoked" && this.meshClient) {
+          this.meshClient.close();
+          this._emit("mesh_revoked", msg);
           return;
         }
         if (msg.type === "session_disconnected") {
@@ -252,6 +313,11 @@ class RedRelayClient {
       ws.on("close", (code) => {
         this.connected = false; this.connectPromise = null; clearInterval(this.pingTimer);
         this._rejectAllPending("RedRelay WebSocket closed (code " + code + ")", "disconnected");
+        // Rotate across bootstrapHubUrls on transient close if configured
+        if (this.bootstrapHubUrls.length > 1 && code !== 4401 && code !== 4410 && code !== 1000) {
+          this._hubUrlIndex = (this._hubUrlIndex + 1) % this.bootstrapHubUrls.length;
+          this.baseUrl = this.bootstrapHubUrls[this._hubUrlIndex];
+        }
         // 4401 / 4410 = permanent revocation -> do not reconnect. 4408 = admin kick/refresh -> reconnect cleanly!
         if (!this.closed && !this._fatalAuthError && code !== 4401 && code !== 4410) this._scheduleReconnect();
       });
@@ -346,6 +412,12 @@ class RedRelayClient {
         ambiguousOutcome: msg.code === 504
       }));
     }
+  }
+
+  get activeTransportTier() {
+    if (this.meshClient && this.meshClient.isActive()) return this.meshClient.activeTransportTier;
+    if (this.getTransportMode() === "direct") return "DIRECT_WSS";
+    return "TIER4_HUB_WSS";
   }
 
   getTransportMode() {
@@ -515,6 +587,7 @@ class RedRelayClient {
       waiter.reject(new Error("Client closed"));
     }
     this._directRegisterWaiters.clear();
+    if (this.meshClient) { try { this.meshClient.close(); } catch {} }
     this._detachDirectPeer(true, "Client shutdown");
     this._rejectAllPending("Client closed", "disconnected");
     if (this.ws) { try { this.ws.close(1000, "Client shutdown"); } catch {} this.ws = null; }
@@ -605,6 +678,12 @@ class RedRelayClient {
     const opType = this._inferOpType(payload);
     const hasExplicitDb = opts.db !== undefined && opts.db !== null;
     const targetDb = hasExplicitDb ? opts.db : this.db;
+    const useMesh = !this._isPubSubPayload(payload) && this.meshClient && this.meshClient.isActive();
+    if (useMesh) {
+      return (Array.isArray(payload.pipeline)
+        ? this.meshClient.sendPipeline(payload.pipeline, { atomic: payload.atomic, db: targetDb, timeoutMs: opts.timeoutMs, correlationId: opts.correlationId })
+        : this.meshClient.sendCommand(payload.cmd, { db: targetDb, timeoutMs: opts.timeoutMs, correlationId: opts.correlationId }));
+    }
     const useDirect = !this._isPubSubPayload(payload) && this.getTransportMode() === "direct";
     const activeSocket = useDirect ? this._directWs : this.ws;
     const transport = useDirect ? "direct" : "hub";
@@ -765,19 +844,36 @@ class RedRelayClient {
   // not lose read-retry behaviour for unbatched commands.
   async _sendWithRetry(cmdArray, opts) {
     const cmdUpper = Array.isArray(cmdArray) && cmdArray.length ? String(cmdArray[0]).toUpperCase() : "";
-    try {
-      return await this._sendFrame({ cmd: cmdArray }, opts);
-    } catch (err) {
-      const isNonRetryableErr = Boolean(!err || err.staleEpoch || err.fenced || err.ambiguousOutcome || err.statusCode === 429 || err.statusCode === 409);
-      const canRetryRead = Boolean(this.retryReads && !isNonRetryableErr && err.transient && SAFE_RETRY_READ_CMDS.has(cmdUpper));
-      const canRetryIdempotentWrite = Boolean(opts.idempotencyKey && opts.retryIdempotentWrites && !isNonRetryableErr && err.transient);
-      if ((canRetryRead || canRetryIdempotentWrite) && !this.closed) {
-        if (canRetryRead) this.metrics.retriedReads++;
-        else this.metrics.retriedWrites++;
-        await this.connect().catch(() => {});
-        return this._sendFrame({ cmd: cmdArray }, opts);
+    let rateRetries = 0;
+    while (true) {
+      try {
+        return await this._sendFrame({ cmd: cmdArray }, opts);
+      } catch (err) {
+        // Jittered exponential backoff ONLY on Hub token rate-limit 429 (rejected pre-execution).
+        // Never retry backpressure 429s, ambiguousOutcome 504s, or staleEpoch/fenced writes.
+        const isTokenRateLimit429 = Boolean(
+          err && err.statusCode === 429 && /rate limit/i.test(String(err.message || ""))
+        );
+        if (isTokenRateLimit429 && this.retryOnRateLimit && rateRetries < this.maxRateLimitRetries && !this.closed && !(opts.signal && opts.signal.aborted)) {
+          const delayMs = Math.min(2000, Math.round((50 + Math.random() * 250) * Math.pow(2, rateRetries)));
+          rateRetries++;
+          await new Promise((resolve) => {
+            const t = setTimeout(resolve, delayMs);
+            if (typeof t.unref === "function") t.unref();
+          });
+          continue;
+        }
+        const isNonRetryableErr = Boolean(!err || err.staleEpoch || err.fenced || err.ambiguousOutcome || err.statusCode === 429 || err.statusCode === 409);
+        const canRetryRead = Boolean(this.retryReads && !isNonRetryableErr && err.transient && SAFE_RETRY_READ_CMDS.has(cmdUpper));
+        const canRetryIdempotentWrite = Boolean(opts.idempotencyKey && opts.retryIdempotentWrites && !isNonRetryableErr && err.transient);
+        if ((canRetryRead || canRetryIdempotentWrite) && !this.closed) {
+          if (canRetryRead) this.metrics.retriedReads++;
+          else this.metrics.retriedWrites++;
+          await this.connect().catch(() => {});
+          return this._sendFrame({ cmd: cmdArray }, opts);
+        }
+        throw err;
       }
-      throw err;
     }
   }
 
@@ -786,7 +882,32 @@ class RedRelayClient {
 
   async ping(opts) { return (await this.cmd(["PING"], opts)).result; }
   async get(key, opts) { return (await this.cmd(["GET", String(key)], opts)).result; }
-  async set(key, val, exSec, opts) { if (exSec && typeof exSec === "object") { opts = exSec; exSec = undefined; } return (await this.cmd(exSec ? ["SET", String(key), String(val), "EX", String(exSec)] : ["SET", String(key), String(val)], opts)).result; }
+  async set(key, val, exSecOrOpts, maybeOpts) {
+    let opts = maybeOpts;
+    let ex;
+    let px;
+    let nx = false;
+    let xx = false;
+    if (typeof exSecOrOpts === "number") {
+      ex = exSecOrOpts;
+    } else if (exSecOrOpts && typeof exSecOrOpts === "object") {
+      if (exSecOrOpts.ex !== undefined || exSecOrOpts.px !== undefined || exSecOrOpts.nx !== undefined || exSecOrOpts.xx !== undefined) {
+        ex = exSecOrOpts.ex;
+        px = exSecOrOpts.px;
+        nx = Boolean(exSecOrOpts.nx);
+        xx = Boolean(exSecOrOpts.xx);
+        opts = maybeOpts;
+      } else {
+        opts = exSecOrOpts;
+      }
+    }
+    const args = ["SET", String(key), String(val)];
+    if (ex !== undefined && ex !== null) args.push("EX", String(ex));
+    else if (px !== undefined && px !== null) args.push("PX", String(px));
+    if (nx) args.push("NX");
+    else if (xx) args.push("XX");
+    return (await this.cmd(args, opts)).result;
+  }
   _splitVariadicOpts(args) {
     if (args.length > 1) {
       const last = args[args.length - 1];
@@ -804,6 +925,43 @@ class RedRelayClient {
   async incr(key, opts) { return (await this.cmd(["INCR", String(key)], opts)).result; }
   async decr(key, opts) { return (await this.cmd(["DECR", String(key)], opts)).result; }
   async exists(...keys) { const { items, opts } = this._splitVariadicOpts(keys); return (await this.cmd(["EXISTS", ...items.map(String)], opts)).result; }
+  async hget(key, field, opts) { return (await this.cmd(["HGET", String(key), String(field)], opts)).result; }
+  async hset(key, field, val, opts) {
+    if (field && typeof field === "object" && !Array.isArray(field)) {
+      const args = ["HSET", String(key)];
+      for (const [k, v] of Object.entries(field)) args.push(String(k), String(v));
+      return (await this.cmd(args, val)).result;
+    }
+    return (await this.cmd(["HSET", String(key), String(field), String(val)], opts)).result;
+  }
+  async hgetall(key, opts) {
+    const res = (await this.cmd(["HGETALL", String(key)], opts)).result;
+    if (!Array.isArray(res)) return res;
+    const out = {};
+    for (let i = 0; i < res.length; i += 2) out[String(res[i])] = i + 1 < res.length ? res[i + 1] : "";
+    return out;
+  }
+  async hdel(key, ...fields) { const { items, opts } = this._splitVariadicOpts(fields); return (await this.cmd(["HDEL", String(key), ...items.map(String)], opts)).result; }
+  async lpush(key, ...vals) { const { items, opts } = this._splitVariadicOpts(vals); return (await this.cmd(["LPUSH", String(key), ...items.map(String)], opts)).result; }
+  async rpush(key, ...vals) { const { items, opts } = this._splitVariadicOpts(vals); return (await this.cmd(["RPUSH", String(key), ...items.map(String)], opts)).result; }
+  async lpop(key, opts) { return (await this.cmd(["LPOP", String(key)], opts)).result; }
+  async rpop(key, opts) { return (await this.cmd(["RPOP", String(key)], opts)).result; }
+  async lrange(key, start, stop, opts) { return (await this.cmd(["LRANGE", String(key), String(start), String(stop)], opts)).result; }
+  async sadd(key, ...members) { const { items, opts } = this._splitVariadicOpts(members); return (await this.cmd(["SADD", String(key), ...items.map(String)], opts)).result; }
+  async srem(key, ...members) { const { items, opts } = this._splitVariadicOpts(members); return (await this.cmd(["SREM", String(key), ...items.map(String)], opts)).result; }
+  async smembers(key, opts) { return (await this.cmd(["SMEMBERS", String(key)], opts)).result; }
+  async zadd(key, score, member, opts) { return (await this.cmd(["ZADD", String(key), String(score), String(member)], opts)).result; }
+  async zrange(key, start, stop, opts) { return (await this.cmd(["ZRANGE", String(key), String(start), String(stop)], opts)).result; }
+  async keys(pattern = "*", opts) { return (await this.cmd(["KEYS", String(pattern)], opts)).result; }
+  async scan(cursor = 0, matchPattern = null, count = null, opts = undefined) {
+    const args = ["SCAN", String(cursor)];
+    if (matchPattern) args.push("MATCH", String(matchPattern));
+    if (count !== undefined && count !== null) args.push("COUNT", String(count));
+    return (await this.cmd(args, opts)).result;
+  }
+  async dbsize(opts) { return (await this.cmd(["DBSIZE"], opts)).result; }
+  async flushdb(opts) { return (await this.cmd(["FLUSHDB"], opts)).result; }
+  async info(section = null, opts = undefined) { return (await this.cmd(section ? ["INFO", String(section)] : ["INFO"], opts)).result; }
   _resubscribeAll() {
     if (this._subscribedChannels.size) this.cmd(["SUBSCRIBE", ...Array.from(this._subscribedChannels)]).catch(() => {});
     if (this._subscribedPatterns.size) this.cmd(["PSUBSCRIBE", ...Array.from(this._subscribedPatterns)]).catch(() => {});

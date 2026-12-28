@@ -221,6 +221,7 @@ class RedRelayForegroundService : Service() {
                     return
                 }
                 if (!isShuttingDown.get() && isActiveOrStarting.get()) {
+                    app.hubUplink.refreshLanEndpoints()
                     app.hubUplink.reconnectOnNetworkChange()
                 }
             }

@@ -39,7 +39,9 @@ data class DeepLinkTarget(
     val tab: PrimaryTab,
     val moreRoute: MoreRoute? = null,
     val nodeId: String? = null,
-    val pairCode: String? = null
+    val pairCode: String? = null,
+    val oauthSession: String? = null,
+    val oauthError: String? = null
 )
 
 fun parseRedRelayDeepLink(uri: Uri?): DeepLinkTarget? =
@@ -84,6 +86,16 @@ fun parseRedRelayDeepLinkString(rawUrl: String?): DeepLinkTarget? {
         "settings" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Settings)
         "security" -> DeepLinkTarget(PrimaryTab.MORE, MoreRoute.AccountSecurity)
         "pair" -> DeepLinkTarget(PrimaryTab.LOCAL_NODE, pairCode = pairCode)
+        "oauth" -> if (seg.equals("supabase", ignoreCase = true)) {
+            val qParams = parsed.query?.split('&')?.associate { kv ->
+                val k = kv.substringBefore('=')
+                val v = runCatching { java.net.URLDecoder.decode(kv.substringAfter('=', ""), "UTF-8") }.getOrDefault("")
+                k to v
+            }.orEmpty()
+            val sess = qParams["session"]?.takeIf { it.matches(Regex("^[A-Za-z0-9._-]{8,128}$")) }
+            val err = qParams["error"]?.take(200)
+            DeepLinkTarget(PrimaryTab.MORE, MoreRoute.Backups, oauthSession = sess, oauthError = err)
+        } else null
         else -> null
     }
 }

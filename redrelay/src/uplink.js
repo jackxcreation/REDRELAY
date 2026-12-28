@@ -5,6 +5,7 @@ const { AGENT_VERSION, VALID_EVICTION_POLICIES, VALID_POWER_MODES, initDevicePro
 const { getAuditRing, clearAuditRing, updateGuardPolicy, writeAudit } = require("./security");
 const { collectTelemetry, recordAgentTraffic, persistUsage } = require("./telemetry");
 const { DirectPeerManager } = require("./direct-peer-manager");
+const { MeshTunnelClient } = require("./mesh-tunnel-client");
 const { BackupWorker } = require("./backup-worker");
 const { getDeviceFingerprint } = require("./device-fingerprint");
 
@@ -47,14 +48,27 @@ class HubUplink {
     this.activeRequests = new Map();
     this.customTelemetryProvider = null;
     this.customProfileProvider = null;
+    this._bootstrapHubUrls = Array.from(new Set(
+      [this.cfg.hubUrl, ...(Array.isArray(this.cfg.bootstrapHubUrls) ? this.cfg.bootstrapHubUrls : [])]
+        .map((u) => String(u || "").trim().replace(/\/+$/, ""))
+        .filter(Boolean)
+    ));
+    this._hubUrlIndex = 0;
     this.directPeerMgr = new DirectPeerManager(this.cfg, this.redisMgr, {
       onPeerEvent: (ev) => {
-        if (this.connected && ev && ev.type === "direct_peer_status") {
-          this.sendJson({ ...ev, nodeId: this.cfg.nodeId, ts: Date.now() });
+        if (this.connected && ev && (ev.type === "direct_peer_status" || ev.type === "direct_peer_sessions")) {
+          this.sendJson({ ...ev, nodeId: this.cfg.nodeId, ts: ev.ts || Date.now() });
         }
       }
     });
     this.backupWorker = new BackupWorker(this.cfg, this.redisMgr);
+    this.meshTunnel = new MeshTunnelClient(this.cfg, this.redisMgr, {
+      hubPublicKey: this.cfg.meshHubPublicKey || null,
+      signingSecret: this.cfg.nodeSecret || "",
+      onControlEvent: (ev) => {
+        if (this.connected && ev) this.sendJson(ev);
+      }
+    });
     if (this.redisMgr && typeof this.redisMgr.setBackupWorker === "function") {
       this.redisMgr.setBackupWorker(this.backupWorker);
     }
@@ -84,6 +98,7 @@ class HubUplink {
     for (const rec of this.activeRequests.values()) { try { rec.ctrl.abort(); } catch {} }
     this.activeRequests.clear();
     if (this.directPeerMgr) this.directPeerMgr.revokeAll("Agent shutting down");
+    if (this.meshTunnel) this.meshTunnel.revokeAll("Agent shutting down");
     if (this.backupWorker) this.backupWorker.stop().catch(() => {});
     persistUsage(true);
     if (this.ws) { try { this.ws.close(1000, "Agent shutting down"); } catch {} this.ws = null; }
@@ -100,6 +115,27 @@ class HubUplink {
   }
 
   pushAuditLine(line) { if (this.connected) this.sendJson({ type: "audit_event", line }); }
+
+  _collectLanEndpoints(port) {
+    const out = [];
+    try {
+      const os = require("os");
+      const ifs = os.networkInterfaces();
+      for (const [name, list] of Object.entries(ifs)) {
+        if (/^(rmnet|ccmni|lo)/i.test(name)) continue;
+        for (const info of list || []) {
+          if (info.family !== "IPv4" || info.internal) continue;
+          const ip = info.address;
+          if (ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
+          const p = ip.split(".").map(Number);
+          if (p[0] === 10 || (p[0] === 192 && p[1] === 168) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)) {
+            out.push({ ip, port: Number(port) });
+          }
+        }
+      }
+    } catch {}
+    return out;
+  }
 
   getFlowDiagnostics() {
     return {
@@ -142,7 +178,7 @@ class HubUplink {
             : await initDeviceProfileAsync(false));
         if (this.stopping || this.ws !== ws) return;
         const fState = this.redisMgr && typeof this.redisMgr.getFencingState === "function" ? this.redisMgr.getFencingState() : { epoch: Number(this.cfg.fencingEpoch || 1), writeFenced: Boolean(this.cfg.writeFenced) };
-        this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceFingerprint: this.cfg.deviceFingerprint || getDeviceFingerprint(), deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced });
+        this.sendJson({ type: "agent_hello", nodeId: this.cfg.nodeId, deviceId: this.cfg.deviceId, deviceFingerprint: this.cfg.deviceFingerprint || getDeviceFingerprint(), deviceName: this.cfg.deviceName, agentVersion: AGENT_VERSION, runtimeType: this.cfg.runtimeType || profile.platformType || "termux", cloudMeta: this.cfg.cloudMeta || null, profile, fencingEpoch: fState.epoch, writeFenced: fState.writeFenced, meshPubKey: this.meshTunnel ? this.meshTunnel.getPublicKeyHex() : undefined, lanEndpoints: (this.meshTunnel && this.meshTunnel.lanPort) ? this._collectLanEndpoints(this.meshTunnel.lanPort) : undefined, webrtc: Boolean(this.meshTunnel) });
         this.startLoops();
         await this.pushTelemetry(false);
         this.onStateChange(this.getStatus());
@@ -222,6 +258,9 @@ class HubUplink {
     try {
       const frame = await this.directPeerMgr.buildStatsFrame(redisSummaryOverride);
       this.sendJson(frame);
+      if (typeof this.directPeerMgr.buildSessionsFrame === "function") {
+        this.sendJson(this.directPeerMgr.buildSessionsFrame());
+      }
       return frame;
     } catch { return null; }
   }
@@ -229,6 +268,10 @@ class HubUplink {
   scheduleReconnect() {
     if (this.stopping) return;
     clearTimeout(this.reconnectTimer);
+    if (this._bootstrapHubUrls.length > 1) {
+      this._hubUrlIndex = (this._hubUrlIndex + 1) % this._bootstrapHubUrls.length;
+      this.cfg.hubUrl = this._bootstrapHubUrls[this._hubUrlIndex];
+    }
     const delay = this.reconnectDelayMs + Math.floor(Math.random() * 800);
     this.reconnectDelayMs = Math.min(this.reconnectDelayMs * 2, 15000);
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
@@ -285,7 +328,38 @@ class HubUplink {
       return;
     }
     if (msg.type === "direct_peer_revoke") {
-      if (this.directPeerMgr) this.directPeerMgr.revokePeer(msg.peerSessionId, msg.reason || "Revoked by Hub");
+      if (this.meshTunnel && (msg.routeId || msg.peerSessionId)) {
+        this.meshTunnel.revokeRoute(msg.routeId || msg.peerSessionId, msg.reason || "Revoked by Hub");
+      }
+      if (this.directPeerMgr) {
+        const sid = msg.peerSessionId || msg.sessionId;
+        if (sid) this.directPeerMgr.revokePeer(sid, msg.reason || "Revoked by Hub");
+        else if (msg.tokenId && typeof this.directPeerMgr.revokeByTokenId === "function") {
+          this.directPeerMgr.revokeByTokenId(msg.tokenId, msg.reason || "Token revoked");
+        }
+      }
+      return;
+    }
+    if (msg.type === "mesh_route_connect") {
+      if (this.meshTunnel) {
+        if (msg.hubPublicKey) this.meshTunnel.setHubPublicKey(msg.hubPublicKey);
+        this.meshTunnel.signingSecret = this.cfg.nodeSecret || this.meshTunnel.signingSecret;
+        this.meshTunnel.connectRoute(msg);
+      }
+      return;
+    }
+    if (msg.type === "migrate_relay") {
+      if (this.meshTunnel) {
+        if (msg.hubPublicKey) this.meshTunnel.setHubPublicKey(msg.hubPublicKey);
+        this.meshTunnel.migrateRoute(msg);
+      }
+      return;
+    }
+    if (msg.type === "webrtc_offer" || msg.type === "webrtc_ice") {
+      if (this.meshTunnel && typeof this.meshTunnel.handleWebRtcSignal === "function") {
+        if (msg.hubPublicKeyHex) this.meshTunnel.setHubPublicKey(msg.hubPublicKeyHex);
+        this.meshTunnel.handleWebRtcSignal(msg).catch(() => {});
+      }
       return;
     }
     if (msg.type === "backup_config_sync") {

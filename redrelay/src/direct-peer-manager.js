@@ -341,9 +341,15 @@ class DirectPeerManager {
       ctx,
       ws,
       acceptUrl: targetInfo.url,
+      remoteHost: (() => {
+        try { return new URL(targetInfo.url).hostname || targetInfo.hostname || ""; } catch { return targetInfo.hostname || ""; }
+      })(),
+      appName: String((connectFrame.grant && connectFrame.grant.appName) || connectFrame.appName || (connectFrame.grant && connectFrame.grant.tokenName) || "").trim(),
       connected: false,
       closed: false,
       connectedAt: null,
+      connectedAtMs: Date.now(),
+      lastActivityAtMs: Date.now(),
       ops: 0,
       errors: 0,
       bytesIn: 0,
@@ -355,7 +361,9 @@ class DirectPeerManager {
       if (entry.closed || this.peers.get(ctx.peerSessionId) !== entry) return;
       try { if (ws._socket && typeof ws._socket.setNoDelay === "function") ws._socket.setNoDelay(true); } catch {}
       entry.connected = true;
-      entry.connectedAt = new Date().toISOString();
+      entry.connectedAtMs = Date.now();
+      entry.lastActivityAtMs = entry.connectedAtMs;
+      entry.connectedAt = new Date(entry.connectedAtMs).toISOString();
       this.stats.connectionsOpened++;
       // Protocol-level authenticated ready ACK so SDK waits before switching traffic.
       this._sendPeerFrame(entry, {
@@ -368,6 +376,7 @@ class DirectPeerManager {
         ts: Date.now()
       });
       this.onPeerEvent({ type: "direct_peer_status", peerSessionId: ctx.peerSessionId, status: "active" });
+      this.onPeerEvent(this.buildSessionsFrame());
       writeAudit("[DIRECT_PEER] Connected session=" + ctx.peerSessionId + " dbs=" + ctx.allowedDbs.join(","));
     };
 
@@ -380,6 +389,7 @@ class DirectPeerManager {
     ws.on("message", (raw) => {
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw));
       entry.bytesIn += buf.length;
+      entry.lastActivityAtMs = Date.now();
       this.stats.bytesIn += buf.length;
       let msg;
       try { msg = JSON.parse(buf.toString("utf8")); } catch {
@@ -399,6 +409,7 @@ class DirectPeerManager {
       }
       const reason = reasonBuf ? reasonBuf.toString("utf8") : ("closed " + code);
       this.onPeerEvent({ type: "direct_peer_status", peerSessionId: ctx.peerSessionId, status: "closed", reason });
+      this.onPeerEvent(this.buildSessionsFrame());
       writeAudit("[DIRECT_PEER] Closed session=" + ctx.peerSessionId + " (" + reason + ")");
     });
 
@@ -499,6 +510,36 @@ class DirectPeerManager {
     }
   }
 
+  listActiveSessions() {
+    const out = [];
+    for (const entry of this.peers.values()) {
+      if (entry.closed) continue;
+      out.push({
+        sessionId: entry.ctx.peerSessionId,
+        appName: entry.appName || entry.remoteHost || entry.ctx.peerSessionId,
+        tokenId: entry.ctx.tokenId || "",
+        remoteHost: entry.remoteHost || "",
+        connectedAt: entry.connectedAtMs || Date.now(),
+        lastActivityAt: entry.lastActivityAtMs || entry.connectedAtMs || Date.now(),
+        commandsCount: entry.ops || 0,
+        allowedDbs: entry.ctx.allowedDbs || [],
+        role: entry.ctx.role || "readwrite",
+        bytesIn: entry.bytesIn || 0,
+        bytesOut: entry.bytesOut || 0
+      });
+    }
+    return out;
+  }
+
+  buildSessionsFrame() {
+    return {
+      type: "direct_peer_sessions",
+      nodeId: this.cfg.nodeId || "",
+      ts: Date.now(),
+      sessions: this.listActiveSessions()
+    };
+  }
+
   revokePeer(peerSessionId, reason) {
     const entry = this.peers.get(String(peerSessionId || ""));
     if (!entry) return false;
@@ -507,8 +548,25 @@ class DirectPeerManager {
     this.peers.delete(String(peerSessionId));
     try { entry.ws.close(4401, reason || "Revoked by Hub"); } catch {}
     this.onPeerEvent({ type: "direct_peer_status", peerSessionId: entry.ctx.peerSessionId, status: "revoked", reason: reason || "Revoked by Hub" });
+    this.onPeerEvent(this.buildSessionsFrame());
     writeAudit("[DIRECT_PEER] Revoked session=" + entry.ctx.peerSessionId + " (" + (reason || "Revoked") + ")");
     return true;
+  }
+
+  revokeByTokenId(tokenId, reason) {
+    const tid = String(tokenId || "");
+    if (!tid) return 0;
+    let count = 0;
+    for (const [sid, entry] of Array.from(this.peers.entries())) {
+      if (entry.ctx && entry.ctx.tokenId === tid) {
+        if (this.revokePeer(sid, reason || "Token revoked")) count++;
+      }
+    }
+    return count;
+  }
+
+  kickSession(sessionId, reason) {
+    return this.revokePeer(sessionId, reason || "Kicked locally");
   }
 
   revokeAll(reason) {

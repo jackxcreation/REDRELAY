@@ -189,6 +189,11 @@ class RedRelayIORedis extends EventEmitter {
   zcard(key) { return this.call("ZCARD", key); }
   zscore(key, member) { return this.call("ZSCORE", key, member); }
   zrange(key, start, stop, ...rest) { return this.call("ZRANGE", key, start, stop, ...rest); }
+  keys(pattern = "*") { return this.call("KEYS", pattern); }
+  scan(cursor = 0, ...args) { return this.call("SCAN", cursor, ...args); }
+  dbsize() { return this.call("DBSIZE"); }
+  flushdb() { return this.call("FLUSHDB"); }
+  info(section) { return section ? this.call("INFO", section) : this.call("INFO"); }
 
   publish(channel, message) { return this.call("PUBLISH", channel, message); }
   async subscribe(...channels) { await this._ensureConnected(); return this.client.subscribe(...channels); }

@@ -28,7 +28,7 @@ const { primaryHubLease } = require("./hub-lease");
 const { runAtlasStorageGuard, sendDailyAdminDigest, getPlatformGuardStatus } = require("./platform-guard");
 const { deactivateBridge, listBridgeStatuses } = require("./bridge-buffer");
 const {
-  activeNodes, hotCache, clientSocketsByNodeId,
+  activeNodes, hotCache, clientSocketsByNodeId, relayRegistry,
   disconnectClientConnection, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, sendToNode, disconnectNode, broadcastToOwner,
   broadcastNoticeToNodeClients, getNodeFailoverRoute, resolveEffectiveNodeId
@@ -43,6 +43,7 @@ const {
   evaluateAdminCommandPolicy,
   validateConfigPatch
 } = require("./admin-command-policy");
+const { attachAdminMeshRelayRoutes } = require("./relay-registry");
 
 const adminEventBus = new EventEmitter();
 adminEventBus.setMaxListeners(50);
@@ -3491,6 +3492,10 @@ function attachAdminVaultRoutes(app, deps) {
       return res.json({ ok: true, ddosShield: getDdosShieldStatus(), message: "Cleared " + cleared + " temporary flood ban(s)." });
     }
     return res.status(400).json({ ok: false, error: "Unknown DDoS shield action" });
+  });
+
+  attachAdminMeshRelayRoutes(app, "/api/_sys/v", requireAdminVault, relayRegistry, (ev) => {
+    emitAdminEvent("mesh_relays_update", ev);
   });
 
   app.post("/api/_sys/v/digest/send", requireAdminVault, async (req, res) => {

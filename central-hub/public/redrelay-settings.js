@@ -328,7 +328,7 @@
     fleetMetaCard.innerHTML =
       '<div class="card-title"><span>Fleet Grouping, Maintenance &amp; Alert Thresholds</span><span class="badge b-cyan">HUB SYNC</span></div>' +
       '<div class="grid grid-2" style="gap:10px;">' +
-        '<div class="field" data-set-search="fleet group"><label>Node Group</label><input id="rrSetFleetGroup" placeholder="prod-india" /></div>' +
+        '<div class="field" data-set-search="fleet group"><label>Node Group</label><input id="rrSetFleetGroup" placeholder="prod-primary" /></div>' +
         '<div class="field" data-set-search="fleet tags"><label>Tags (comma-separated)</label><input id="rrSetFleetTags" placeholder="5g, primary" /></div>' +
       "</div>" +
       '<div class="rr-toggle-list mb-14">' +
@@ -345,6 +345,30 @@
       '<div class="field" data-set-search="alert webhook url"><label>Alert HTTPS Webhook URL (Optional)</label><input id="rrSetAlHook" placeholder="https://hooks.example.com/redrelay" /></div>' +
       '<button type="button" class="btn btn-cyan btn-sm" id="rrSaveQuickAlertBtn">Save Alert Thresholds</button>';
     fleetGrid.appendChild(fleetMetaCard);
+    const fedCard = document.createElement("div");
+    fedCard.className = "card";
+    fedCard.setAttribute("data-set-search", "global mesh federation peering standalone relays");
+    const tF = (k) => (window.RRI18n ? window.RRI18n.t(k) : k);
+    fedCard.innerHTML =
+      '<div class="card-title"><span id="rrSetFedTitle">' + window.esc(tF("federation.title")) + '</span><span class="badge b-amber" id="rrSetFedBadge">' + window.esc(tF("federation.standalone")) + "</span></div>" +
+      '<p class="muted text-xs mb-12" id="rrSetFedBenefit">' + window.esc(tF("federation.benefit")) + "</p>" +
+      '<div class="flex gap-8 wrap" id="rrSetFedStats"><span class="badge b-cyan" id="rrSetFedMeta">Loading...</span></div>';
+    fleetGrid.appendChild(fedCard);
+    fetch("/api/federation/status", { credentials: "same-origin" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((st) => {
+        if (!st || !st.ok) return;
+        const badge = document.getElementById("rrSetFedBadge");
+        const meta = document.getElementById("rrSetFedMeta");
+        if (badge) {
+          badge.className = "badge " + (st.mode === "federated" ? "b-green" : "b-amber");
+          badge.textContent = st.mode === "federated" ? tF("federation.federated") : tF("federation.standalone");
+        }
+        if (meta) {
+          meta.textContent = tF("federation.contributedTunnels") + ": " + Number(st.contributedTunnels || 0) + " · " + tF("federation.unlockedRegions") + ": " + Number(st.unlockedRegionsCount || 0);
+        }
+      })
+      .catch(() => {});
     paneFleet.appendChild(fleetGrid);
 
     // PANE 7: Account, Sessions & Danger Controls

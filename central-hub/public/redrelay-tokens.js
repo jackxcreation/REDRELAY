@@ -230,6 +230,11 @@
           '<div class="field"><label>IP / CIDR Allowlist (Optional, comma-separated)</label><input id="rrTmIps" class="mono" value="' + esc(Array.isArray(seed.allowedIps) ? seed.allowedIps.join(", ") : "") + '" placeholder="e.g. 203.0.113.5, 103.21.244.0/22" /></div>' +
           '<div class="field"><label>Tags (comma-separated)</label><input id="rrTmTags" value="' + esc(Array.isArray(seed.tags) ? seed.tags.join(", ") : "") + '" placeholder="prod, ecom, api" /></div>' +
         "</div>" +
+        '<div class="grid grid-3" style="gap:10px;">' +
+          '<div class="field"><label>Mesh Relay Policy</label><select id="rrTmRelayPolicy"><option value="auto"' + ((seed.relayPolicy || "auto") === "auto" ? " selected" : "") + '>Auto (LAN/P2P/Relay)</option><option value="official_only"' + (seed.relayPolicy === "official_only" ? " selected" : "") + '>Official Relays Only</option><option value="strict_two_hop"' + (seed.relayPolicy === "strict_two_hop" ? " selected" : "") + '>Strict 2-Hop Blind</option></select></div>' +
+          '<div class="field"><label>Allowed Continents (Geo-Fence)</label><input id="rrTmContinents" class="mono" value="' + esc(Array.isArray(seed.allowedContinents) ? seed.allowedContinents.join(", ") : "") + '" placeholder="e.g. EU, NA" /></div>' +
+          '<div class="field"><label>Allowed Countries (ISO-2)</label><input id="rrTmCountries" class="mono" value="' + esc(Array.isArray(seed.allowedCountries) ? seed.allowedCountries.join(", ") : "") + '" placeholder="e.g. US, DE" /></div>' +
+        "</div>" +
         '<div class="field"><label>Description / Purpose Note</label><input id="rrTmDesc" value="' + esc(seed.description || (presetObj ? presetObj.desc : "")) + '" placeholder="Optional note for your team" /></div>' +
         (!isEdit ? '<div class="field"><label>Import Existing Custom Token (Optional — blank = auto-generate jrt_)</label><input id="rrTmCustom" class="mono" placeholder="Leave blank for CSPRNG jrt_ token" /></div>' : "") +
         '<div class="flex justify-between gap-8 mt-12">' +
@@ -264,6 +269,9 @@
         expiresInDays: Number(m.querySelector("#rrTmExp").value || 0),
         allowedIps: m.querySelector("#rrTmIps").value.trim(),
         tags: m.querySelector("#rrTmTags").value.trim(),
+        relayPolicy: m.querySelector("#rrTmRelayPolicy") ? m.querySelector("#rrTmRelayPolicy").value : "auto",
+        allowedContinents: m.querySelector("#rrTmContinents") ? m.querySelector("#rrTmContinents").value.trim() : "",
+        allowedCountries: m.querySelector("#rrTmCountries") ? m.querySelector("#rrTmCountries").value.trim() : "",
         description: m.querySelector("#rrTmDesc").value.trim()
       };
       if (!isEdit && m.querySelector("#rrTmCustom")) payload.customToken = m.querySelector("#rrTmCustom").value.trim();
@@ -343,6 +351,9 @@
           '<span class="badge ' + (t.keyPrefix ? "b-green" : "b-purple") + '">' + (t.keyPrefix ? ("prefix: " + esc(t.keyPrefix)) : "all keys") + "</span>" +
           '<span class="badge b-cyan">' + t.rateLimitPerMin + '/m</span>' +
           (t.allowedIps.length ? ('<span class="badge b-green">IP Lock: ' + t.allowedIps.length + "</span>") : "") +
+          (t.relayPolicy && t.relayPolicy !== "auto" ? ('<span class="badge b-amber">' + esc(t.relayPolicy) + "</span>") : "") +
+          ((Array.isArray(t.allowedContinents) && t.allowedContinents.length) ? ('<span class="badge b-purple">Geo: ' + esc(t.allowedContinents.join(",")) + "</span>") : "") +
+          ((Array.isArray(t.allowedCountries) && t.allowedCountries.length) ? ('<span class="badge b-purple">ISO: ' + esc(t.allowedCountries.join(",")) + "</span>") : "") +
           (t.expiresAt ? ('<span class="badge b-amber">Exp: ' + fmtRel(t.expiresAt) + "</span>") : "") +
           '<span class="badge b-purple">Hits: ' + Number(t.usageCount || 0).toLocaleString() + "</span>" +
           (t.activeWs ? ('<span class="badge b-green">' + t.activeWs + " WS live</span>") : "") +

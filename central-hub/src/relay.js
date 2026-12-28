@@ -11,7 +11,10 @@ const { evaluateAlertConditions, raiseOrUpdateAlert, autoResolveClearedAlerts, m
 const { recordAuditLog, recordErrorLog, syncDatabaseRecord } = require("./db-logger");
 const { primaryHubLease } = require("./hub-lease");
 const { createDirectPeerService } = require("./direct-peer");
+const { createRelayRegistry } = require("./relay-registry");
+const { createFederationManager } = require("./federation");
 const { resolveOwnerBackupConfig } = require("./user-storage");
+const runtimeConfig = require("./runtime-config");
 
 const MAX_PENDING_PER_NODE = 256;
 const FAST_LANE_RESERVE = 32;
@@ -31,7 +34,25 @@ function setAuthoritativeNodeEpoch(nodeId, epoch, writeFenced) {
 function getAuthoritativeNodeEpoch(nodeId) {
   return nodeEpochMap.get(nodeId) || { epoch: 1, writeFenced: false };
 }
-const relayLifecycleHooks = { onNodeOnline: null, onNodeOffline: null, onNodeTelemetry: null, onRotationImminent: null, onBridgeCommand: null, onGithubNodeOnline: null };
+const relayLifecycleHooks = { onNodeOnline: null, onNodeOffline: null, onNodeTelemetry: null, onRotationImminent: null, onBridgeCommand: null, onGithubNodeOnline: null, onAgentHelloBlockCheck: null };
+
+function mergeDeviceMetaFromMsg(msg, prev) {
+  const base = (prev && typeof prev === "object") ? { ...prev } : {};
+  if (typeof msg.appVersion === "string" && msg.appVersion.trim()) base.appVersion = msg.appVersion.trim().slice(0, 32);
+  if (typeof msg.appVersionCode === "number" && Number.isFinite(msg.appVersionCode)) base.appVersionCode = Math.round(msg.appVersionCode);
+  if (typeof msg.deviceModel === "string" && msg.deviceModel.trim()) base.deviceModel = msg.deviceModel.trim().slice(0, 80);
+  if (typeof msg.androidApi === "number" && Number.isFinite(msg.androidApi)) base.androidApi = Math.round(msg.androidApi);
+  if (typeof msg.ramGb === "number" && Number.isFinite(msg.ramGb)) base.ramGb = Number(msg.ramGb);
+  if (typeof msg.cpuCores === "number" && Number.isFinite(msg.cpuCores)) base.cpuCores = Math.round(msg.cpuCores);
+  if (typeof msg.capabilityTier === "string" && msg.capabilityTier.trim()) base.capabilityTier = msg.capabilityTier.trim().slice(0, 16);
+  if (msg.computedLimits && typeof msg.computedLimits === "object") base.computedLimits = msg.computedLimits;
+  for (const k of ["activeLanPeers", "activeWebRtcPeers", "activeRelayTunnels", "batteryPct"]) {
+    if (typeof msg[k] === "number" && Number.isFinite(msg[k])) base[k] = msg[k];
+  }
+  if (typeof msg.isCharging === "boolean") base.isCharging = msg.isCharging;
+  if (typeof msg.thermalState === "string" && msg.thermalState.trim()) base.thermalState = msg.thermalState.trim().slice(0, 24);
+  return Object.keys(base).length ? base : null;
+}
 // DB Registry routing: db-registry-orchestrator registers a resolver that
 // maps (ownerId, token nodeId, logical DB index) to the node the DB entity
 // is currently assigned to. Null result = legacy node routing.
@@ -85,11 +106,94 @@ const tokenHashAliases = new Map(); // legacy sha256 hash <-> upgraded h2 hash
 const nodeMetricsMap = new Map();
 const nodeReconnectHistory = new Map();
 
+const publicTrafficCounters = {
+  totalOps: 0,
+  okOps: 0,
+  errorOps: 0,
+  rateLimit429: 0,
+  bytesIn: 0,
+  bytesOut: 0,
+  payloadCount: 0,
+  payloadBytesSum: 0,
+  payloadBuckets: { b256: 0, b1k: 0, b4k: 0, b16kPlus: 0 },
+  latencySamples: [],
+  wsControlFrames: 0,
+  rrm1Frames: 0
+};
+
+function _bucketPayloadSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return;
+  publicTrafficCounters.payloadCount++;
+  publicTrafficCounters.payloadBytesSum += n;
+  if (n <= 256) publicTrafficCounters.payloadBuckets.b256++;
+  else if (n <= 1024) publicTrafficCounters.payloadBuckets.b1k++;
+  else if (n <= 4096) publicTrafficCounters.payloadBuckets.b4k++;
+  else publicTrafficCounters.payloadBuckets.b16kPlus++;
+}
+
+function recordPublicTrafficEvent({ ingressBytes = 0, egressBytes = 0, ops = 0, ok = true, latencyMs = null, rateLimited = false, rrm1 = false, payloadBytes = 0 } = {}) {
+  const bIn = Math.max(0, Number(ingressBytes) || 0);
+  const bOut = Math.max(0, Number(egressBytes) || 0);
+  const opN = Math.max(0, Math.round(Number(ops) || 0));
+  if (bIn > 0) publicTrafficCounters.bytesIn += bIn;
+  if (bOut > 0) publicTrafficCounters.bytesOut += bOut;
+  if (payloadBytes > 0) _bucketPayloadSize(payloadBytes);
+  if (opN > 0) {
+    publicTrafficCounters.totalOps += opN;
+    if (ok) publicTrafficCounters.okOps += opN;
+    else publicTrafficCounters.errorOps += opN;
+  }
+  if (rateLimited) publicTrafficCounters.rateLimit429++;
+  if (rrm1) publicTrafficCounters.rrm1Frames += Math.max(1, opN || 1);
+  if (typeof latencyMs === "number" && Number.isFinite(latencyMs) && latencyMs >= 0) {
+    publicTrafficCounters.latencySamples.push(Number(latencyMs.toFixed(2)));
+    if (publicTrafficCounters.latencySamples.length > 240) publicTrafficCounters.latencySamples.shift();
+  }
+}
+
 const wsIdempotencyMgr = new IdempotencyManager(30000);
 const hotCache = new HubHotCache({ maxKeysPerNode: 2000, maxTotalBytes: 16 * 1024 * 1024, defaultTtlMs: 30000 });
 const directPeerService = createDirectPeerService({
   onHotCacheInvalidateDb: (nodeId, db) => {
     hotCache.invalidateDb(nodeId, db);
+  }
+});
+const relayRegistry = createRelayRegistry({
+  sendToNodeControl: (nodeId, frame) => {
+    const rec = activeNodes.get(nodeId);
+    return rec ? sendAgentControlFrame(rec, frame) : false;
+  },
+  sendToClientControl: (sessionId, frame) => {
+    let delivered = false;
+    for (const ws of clientSocketsByConnId.values()) {
+      const m = ws && ws.tokenMeta;
+      if (m && (m.meshSessionId === sessionId || (m.meshSessionIds && m.meshSessionIds.has(sessionId)))) {
+        if (sendWsJsonWithTelemetry(ws, m, frame)) delivered = true;
+      }
+    }
+    return delivered;
+  },
+  getNodeRecord: (nodeId) => activeNodes.get(nodeId) || null,
+  getNodeSecretHash: async (nodeId) => {
+    try {
+      const d = await Node.findOne({ nodeId }).select("nodeSecretHash").lean();
+      return d ? d.nodeSecretHash : null;
+    } catch { return null; }
+  },
+  sendRelayFrame: (ws, frameObj) => sendAgentControlFrame({ ws }, frameObj)
+});
+const federationManager = createFederationManager({
+  relayRegistry,
+  onAudit: (ev) => {
+    try { recordAuditLog({ category: "SYSTEM", action: ev.action || "federation_event", level: ev.level || "info", actor: ev.actor || "federation", message: JSON.stringify(ev) }); } catch {}
+  }
+});
+relayRegistry.configureHooks({
+  onRelayQuarantined: ({ relay, reason }) => {
+    if (relay && relay.federated && relay.federatedHubId) {
+      federationManager.reportPeerViolation(relay.federatedHubId, reason).catch(() => {});
+    }
   }
 });
 const FAST_CACHEABLE_READS = new Set(["GET", "HGET", "HGETALL", "LRANGE", "LLEN", "SMEMBERS", "SISMEMBER", "SCARD", "EXISTS"]);
@@ -121,6 +225,10 @@ function getNodeMetricsBucket(nodeId) {
 function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hubQueueWaitMs, hubAgentRttMs, redisMs, agentMs, fromCache, correlationId }) {
   const b = getNodeMetricsBucket(nodeId);
   b.totalRequests++;
+  publicTrafficCounters.totalOps++;
+  if (ok) publicTrafficCounters.okOps++;
+  else publicTrafficCounters.errorOps++;
+  if (failureKind === "backpressure") publicTrafficCounters.rateLimit429++;
   b.recentOutcomes.push(ok ? 1 : 0);
   if (b.recentOutcomes.length > 50) b.recentOutcomes.shift();
 
@@ -136,6 +244,8 @@ function recordNodeMetric(nodeId, { ok, failureKind, opType, hubProcessingMs, hu
 
   const hasRealRtt = typeof hubAgentRttMs === "number" && Number.isFinite(hubAgentRttMs) && (ok || failureKind === "timeout");
   if (hasRealRtt) {
+    publicTrafficCounters.latencySamples.push(Number(hubAgentRttMs.toFixed(2)));
+    if (publicTrafficCounters.latencySamples.length > 240) publicTrafficCounters.latencySamples.shift();
     const sample = {
       ok: Boolean(ok), timedOut: failureKind === "timeout", opType: opType || "OTHER",
       hub_processing_ms: typeof hubProcessingMs === "number" ? hubProcessingMs : null,
@@ -710,15 +820,26 @@ function listClientConnections(nodeId, ownerId) {
     }
   }
   const out = [];
+  const seenConnIds = new Set();
   for (const nid of targetNodeIds) {
+    // Merge Direct Peer sessions reported by the Edge Node (strictly owner-scoped).
+    const directList = directPeerService.listDirectSessionsForNode(nid, ownerId);
+    for (const ds of directList) {
+      if (seenConnIds.has(ds.connId)) continue;
+      seenConnIds.add(ds.connId);
+      out.push(ds);
+    }
     const set = clientSocketsByNodeId.get(nid);
     if (!set || !set.size) continue;
     for (const ws of set) {
       const m = ws.tokenMeta;
       if (!m || String(m.ownerId) !== String(ownerId)) continue;
+      if (seenConnIds.has(m.connId)) continue;
+      seenConnIds.add(m.connId);
       const lat = calcPercentiles(m.recentRtts || []);
       out.push({
         connId: m.connId,
+        transport: "hub",
         app: nid !== nodeId ? (m.app + " (routed)") : m.app,
         sdkVersion: m.sdkVersion || "unknown",
         nodeId: m.nodeId,
@@ -774,6 +895,9 @@ function sendWsJsonWithTelemetry(ws, meta, payload) {
   if (meta && typeof meta === "object") {
     meta.bytesOut = (meta.bytesOut || 0) + Buffer.byteLength(respStr, "utf8");
   }
+  const outBytes = Buffer.byteLength(respStr, "utf8");
+  publicTrafficCounters.bytesOut += outBytes;
+  _bucketPayloadSize(outBytes);
   ws.send(respStr);
   return true;
 }
@@ -803,23 +927,61 @@ function sendAgentControlFrame(recordOrWs, payload) {
   } catch {
     return false;
   }
+  const frameBytes = Buffer.byteLength(frame, "utf8");
+  publicTrafficCounters.bytesOut += frameBytes;
+  publicTrafficCounters.wsControlFrames++;
   if (record) {
     record.controlFramesSent = (record.controlFramesSent || 0) + 1;
-    record.controlBytesOut = (record.controlBytesOut || 0) + Buffer.byteLength(frame, "utf8");
+    record.controlBytesOut = (record.controlBytesOut || 0) + frameBytes;
   }
   return true;
 }
 
 function disconnectClientConnection(connId, ownerId, reason) {
   const ws = clientSocketsByConnId.get(connId);
-  if (!ws || !ws.tokenMeta || String(ws.tokenMeta.ownerId) !== String(ownerId)) return false;
-  try {
-    // 4408 = non-fatal admin disconnect (SDK can reconnect cleanly instead of permanent silent outage)
-    sendWsJsonWithTelemetry(ws, ws.tokenMeta, { type: "session_disconnected", reason: reason || "Disconnected by admin" });
-    ws.close(4408, reason || "Disconnected by admin");
-  } catch {}
-  untrackClientSocket(ws);
-  return true;
+  if (ws && ws.tokenMeta && String(ws.tokenMeta.ownerId) === String(ownerId)) {
+    try {
+      // 4408 = non-fatal admin disconnect (SDK can reconnect cleanly instead of permanent silent outage)
+      sendWsJsonWithTelemetry(ws, ws.tokenMeta, { type: "session_disconnected", reason: reason || "Disconnected by admin" });
+      ws.close(4408, reason || "Disconnected by admin");
+    } catch {}
+    untrackClientSocket(ws);
+    return true;
+  }
+  // Check if connId refers to an active/reported Direct Peer session owned by this user.
+  const msgReason = reason || "Disconnected by admin";
+  // Also check if connId is an active Zero-Trust Mesh session or routeId owned by this user.
+  for (const rt of Array.from(relayRegistry._routesById.values())) {
+    if (String(rt.ownerId) === String(ownerId) && (rt.routeId === String(connId || "") || rt.sessionId === String(connId || ""))) {
+      relayRegistry.revokeRoute(rt.routeId, msgReason);
+      return true;
+    }
+  }
+  const tracked = directPeerService._sessionsById.get(String(connId || ""));
+  if (tracked && String(tracked.ownerId) === String(ownerId)) {
+    const rev = directPeerService.revokeSession(tracked.peerSessionId, msgReason);
+    directPeerService.removeReportedSession(tracked.activeNodeId, tracked.peerSessionId);
+    if (rev) {
+      const rec = activeNodes.get(rev.session.activeNodeId);
+      if (rec) sendAgentControlFrame(rec, rev.revokeFrame);
+    }
+    return true;
+  }
+  const reported = directPeerService.findReportedSessionById(connId, ownerId);
+  if (reported) {
+    directPeerService.removeReportedSession(reported.nodeId, connId);
+    const rec = activeNodes.get(reported.nodeId);
+    if (rec) {
+      sendAgentControlFrame(rec, {
+        type: "direct_peer_revoke",
+        peerSessionId: String(connId),
+        sessionId: String(connId),
+        reason: msgReason
+      });
+    }
+    return true;
+  }
+  return false;
 }
 
 function disconnectMatchingClientConnections(nodeId, ownerId, filterFn, reason) {
@@ -908,9 +1070,20 @@ function revokeTokenSessions(tokenHash, reason, closeCode) {
   if (alias) hashes.add(alias);
   // Revoke any active Direct Mode peer sessions belonging to this token.
   const revokedDirect = directPeerService.revokeSessionsForToken(hashes, reason || "Token revoked");
+  relayRegistry.revokeRoutesForToken(hashes, reason || "Token revoked");
+  const affectedTokenIds = new Set();
   for (const r of revokedDirect) {
+    if (r.session.tokenId) affectedTokenIds.add(r.session.tokenId);
+    directPeerService.removeReportedSession(r.session.activeNodeId, r.session.peerSessionId);
     const rec = activeNodes.get(r.session.activeNodeId);
     if (rec) sendAgentControlFrame(rec, r.revokeFrame);
+  }
+  for (const tid of affectedTokenIds) {
+    for (const rep of directPeerService.findReportedSessionsByTokenId(tid)) {
+      directPeerService.removeReportedSession(rep.nodeId, tid, { byToken: true });
+      const rec = activeNodes.get(rep.nodeId);
+      if (rec) sendAgentControlFrame(rec, { type: "direct_peer_revoke", tokenId: tid, reason: reason || "Token revoked" });
+    }
   }
   for (const [k, entry] of Array.from(authCache.entries())) {
     if (hashes.has(k) || (entry && entry.principal && hashes.has(entry.principal.cacheKey))) authCache.delete(k);
@@ -1069,6 +1242,7 @@ function revokeNodeClientSessions(nodeId, reason) {
   if (!nodeId) return 0;
   invalidateAuthCache();
   hotCache.invalidateNode(nodeId);
+  relayRegistry.revokeRoutesForNode(nodeId, reason || "Node unlinked");
   const revokedDirect = directPeerService.revokeSessionsForNode(nodeId, reason || "Node unlinked");
   const nodeRec = activeNodes.get(nodeId);
   for (const r of revokedDirect) {
@@ -1193,6 +1367,9 @@ async function fetchPrincipalFromDb(candidateHashes, rawToken) {
       migratedFromNodeIds: Array.isArray(tokDoc.migratedFromNodeIds) ? tokDoc.migratedFromNodeIds : [],
       name: tokDoc.name, role: tokDoc.role,
       keyPrefix: tokDoc.keyPrefix || "", rateLimitPerMin: tokDoc.rateLimitPerMin || DEFAULT_TOKEN_RATE_PER_MIN,
+      relayPolicy: ["auto", "official_only", "strict_two_hop"].includes(tokDoc.relayPolicy) ? tokDoc.relayPolicy : "auto",
+      allowedContinents: Array.isArray(tokDoc.allowedContinents) ? tokDoc.allowedContinents : [],
+      allowedCountries: Array.isArray(tokDoc.allowedCountries) ? tokDoc.allowedCountries : [],
       allowedDbs: Array.isArray(tokDoc.allowedDbs) ? tokDoc.allowedDbs : [0],
       allowedIps: Array.isArray(tokDoc.allowedIps) ? tokDoc.allowedIps : [],
       expiresAtMs: tokDoc.expiresAt ? new Date(tokDoc.expiresAt).getTime() : null
@@ -1285,6 +1462,7 @@ function registerLifecycleHooks(hooks) {
   if (typeof hooks.onRotationImminent === "function") relayLifecycleHooks.onRotationImminent = hooks.onRotationImminent;
   if (typeof hooks.onBridgeCommand === "function") relayLifecycleHooks.onBridgeCommand = hooks.onBridgeCommand;
   if (typeof hooks.onGithubNodeOnline === "function") relayLifecycleHooks.onGithubNodeOnline = hooks.onGithubNodeOnline;
+  if (typeof hooks.onAgentHelloBlockCheck === "function") relayLifecycleHooks.onAgentHelloBlockCheck = hooks.onAgentHelloBlockCheck;
 }
 
 function setNodeFailoverRoute(logicalNodeId, targetNodeId, ownerId, reason) {
@@ -1364,6 +1542,7 @@ function cleanupNodeRecord(record, reason) {
   if (!record) return;
   hotCache.invalidateNode(record.nodeId);
   directPeerService.revokeSessionsForNode(record.nodeId, reason || "Edge node disconnected");
+  directPeerService.clearReportedSessionsForNode(record.nodeId);
   for (const [, p] of record.pending.entries()) {
     clearTimeout(p.timer);
     releasePendingBytes(record, p);
@@ -1528,7 +1707,7 @@ async function executeCommandWithConsistency(nodeId, ownerId, messageObj, opts) 
       if (cu === "FLUSHDB" || cu === "FLUSHALL") invalidateScope(null);
       else invalidateScope(extractCommandKeys(messageObj.cmd));
     }
-  } else if (messageObj.type === "admin_op" && ["db_flush", "db_import", "key_set", "key_delete", "key_rename", "backup_restore"].includes(messageObj.op)) {
+  } else if (messageObj.type === "admin_op" && ["db_flush", "db_import", "key_set", "key_delete", "key_rename", "backup_restore", "snapshot_restore"].includes(messageObj.op)) {
     invalidateScope(null);
   }
 
@@ -1552,7 +1731,8 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "disconnected", opType });
       return reject(Object.assign(new Error("Edge node uplink unhealthy (fast-fail circuit open)"), { statusCode: 503 }));
     }
-    const effectiveLimit = bulk ? (MAX_PENDING_PER_NODE - FAST_LANE_RESERVE) : MAX_PENDING_PER_NODE;
+    const liveMaxPending = Number(runtimeConfig.get("maxPendingPerNode")) || MAX_PENDING_PER_NODE;
+    const effectiveLimit = bulk ? Math.max(1, liveMaxPending - FAST_LANE_RESERVE) : liveMaxPending;
     if (rec.pending.size >= effectiveLimit) {
       recordNodeMetric(nodeId, { ok: false, failureKind: "backpressure", opType });
       return reject(Object.assign(new Error(bulk ? "Bulk lane full (fast lane reserved)" : "Node relay queue full"), { statusCode: 429 }));
@@ -1566,7 +1746,8 @@ function sendToNode(nodeId, ownerId, messageObj, timeoutMs, onReqId) {
     if (typeof onReqId === "function") onReqId(reqId);
     // v10.5 (round 007): NaN/non-numeric/<=0 timeout must never become a
     // 1ms setTimeout false AGENT_TIMEOUT; legitimate 200ms-120s kept exact.
-    const effectiveTimeout = clampGatewayTimeoutMs(timeoutMs, 5000, 200, 120000);
+    const defaultCmdTimeout = Number(runtimeConfig.get("commandTimeoutMs")) || 8000;
+    const effectiveTimeout = clampGatewayTimeoutMs(timeoutMs, defaultCmdTimeout, 200, 120000);
     const cleanMsg = Object.assign({}, messageObj); delete cleanMsg._directNode;
     const epInfo = getAuthoritativeNodeEpoch(directOnly ? nodeId : resolveEffectiveNodeId(nodeId, ownerId));
     const attachedEpoch = cleanMsg.epoch !== undefined ? cleanMsg.epoch : epInfo.epoch;
@@ -1617,6 +1798,77 @@ function isOriginAllowed(req) {
 
 function escPromLabel(val) {
   return String(val || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
+}
+
+function getPublicHubTelemetry() {
+  const platforms = { androidApk: 0, cli: 0, termux: 0, docker: 0, cloud: 0 };
+  const onlineOwners = new Set();
+  let healthyNodes = 0;
+  let totalDirectPeers = 0;
+  let directOps = 0;
+  let directBytesIn = 0;
+  let directBytesOut = 0;
+  const nodeRtts = [];
+
+  for (const [, rec] of activeNodes.entries()) {
+    if (!rec) continue;
+    if (rec.ownerId) onlineOwners.add(String(rec.ownerId));
+    if (rec.healthy !== false && rec.ws && rec.ws.readyState === 1) healthyNodes++;
+    if (typeof rec.ewmaRttMs === "number" && Number.isFinite(rec.ewmaRttMs)) {
+      nodeRtts.push(rec.ewmaRttMs);
+    }
+    const rt = String(rec.runtimeType || "").toLowerCase();
+    const dmOrigin = String((rec.deviceMeta && rec.deviceMeta.runtimeType) || "").toLowerCase();
+    if (rt === "android_apk" || rt === "android" || dmOrigin === "android_apk" || dmOrigin === "android_app") {
+      platforms.androidApk++;
+    } else if (rt === "termux") {
+      platforms.termux++;
+    } else if (rt === "docker") {
+      platforms.docker++;
+    } else if (rt === "render" || rt === "github") {
+      platforms.cloud++;
+    } else {
+      platforms.cli++;
+    }
+    if (rec.lastDirectPeerStats) {
+      totalDirectPeers += Number(rec.lastDirectPeerStats.activePeers || 0);
+      directOps += Number(rec.lastDirectPeerStats.directOps || 0);
+      directBytesIn += Number(rec.lastDirectPeerStats.bytesIn || 0);
+      directBytesOut += Number(rec.lastDirectPeerStats.bytesOut || 0);
+    }
+  }
+
+  for (const [, ws] of clientSocketsByConnId.entries()) {
+    if (ws && ws.tokenMeta && ws.tokenMeta.ownerId) {
+      onlineOwners.add(String(ws.tokenMeta.ownerId));
+    }
+  }
+
+  const latStats = calcPercentiles(publicTrafficCounters.latencySamples.length ? publicTrafficCounters.latencySamples : nodeRtts);
+  const avgPayload = publicTrafficCounters.payloadCount > 0
+    ? Math.round(publicTrafficCounters.payloadBytesSum / publicTrafficCounters.payloadCount)
+    : 0;
+
+  return {
+    onlineNodesCount: activeNodes.size,
+    healthyNodesCount: healthyNodes,
+    activeWsClients: clientSocketsByConnId.size,
+    activeDirectPeers: totalDirectPeers,
+    onlineUsersCount: onlineOwners.size,
+    platforms,
+    totalOps: publicTrafficCounters.totalOps + directOps,
+    okOps: publicTrafficCounters.okOps,
+    errorOps: publicTrafficCounters.errorOps,
+    rateLimit429: publicTrafficCounters.rateLimit429,
+    bytesIn: publicTrafficCounters.bytesIn + directBytesIn,
+    bytesOut: publicTrafficCounters.bytesOut + directBytesOut,
+    avgPayloadBytes: avgPayload,
+    payloadBuckets: { ...publicTrafficCounters.payloadBuckets },
+    latency: latStats || { count: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+    wsControlFrames: publicTrafficCounters.wsControlFrames,
+    rrm1Frames: publicTrafficCounters.rrm1Frames + directOps,
+    hotCacheHits: hotCache.stats.hits
+  };
 }
 
 function renderPrometheusMetrics() {
@@ -1915,6 +2167,7 @@ async function gracefulShutdownRelay() {
     cleanupNodeRecord(rec, "Hub shutting down");
   }
   if (typeof appWsShutdownHandler === "function") { try { appWsShutdownHandler(); } catch {} }
+  relayRegistry.shutdownRelaySockets();
   for (const [, set] of ownerSseStreams.entries()) { for (const sub of set) { try { sub.res.end(); } catch {} } }
   ownerSseStreams.clear();
 }
@@ -1939,6 +2192,10 @@ function attachWebSockets(httpServer) {
 
     if (urlObj.pathname === "/ws/app" && typeof appWsUpgradeHandler === "function") {
       return appWsUpgradeHandler(req, socket, head, urlObj);
+    }
+
+    if (urlObj.pathname === "/_relay/uplink") {
+      return relayRegistry.handleRelayWsUpgrade(req, socket, head);
     }
 
     if (urlObj.pathname === "/_agent/uplink") {
@@ -2019,7 +2276,16 @@ function attachWebSockets(httpServer) {
           return safeFail("403 Forbidden");
         }
         const existingSet = clientSocketsByTokenHash.get(principal.cacheKey);
-        if (existingSet && existingSet.size >= MAX_WS_PER_TOKEN) return safeFail("429 Too Many Requests");
+        const liveMaxWsPerToken = (principal && Number(principal.maxWsPerToken) > 0)
+          ? Number(principal.maxWsPerToken)
+          : (Number(runtimeConfig.get("maxWsPerToken")) || MAX_WS_PER_TOKEN);
+        if (existingSet && existingSet.size >= liveMaxWsPerToken) return safeFail("429 Too Many Requests");
+        const liveMaxWsPerOwner = Number(runtimeConfig.get("maxWsPerOwner")) || 500;
+        let ownerWsCount = 0;
+        for (const s of clientSocketsByConnId.values()) {
+          if (s && s.tokenMeta && String(s.tokenMeta.ownerId) === String(principal.ownerId)) ownerWsCount++;
+        }
+        if (ownerWsCount >= liveMaxWsPerOwner) return safeFail("429 Too Many Requests");
 
         clientWss.handleUpgrade(req, socket, head, (ws) => {
           ws.on("error", () => {});
@@ -2099,6 +2365,10 @@ function attachWebSockets(httpServer) {
         record.missedPongs = 0;
         record.healthy = true;
         record.lastHeartbeatAt = new Date().toISOString();
+        const dm = mergeDeviceMetaFromMsg(msg, record.deviceMeta);
+        if (dm) record.deviceMeta = dm;
+        if (typeof msg.appVersion === "string" && msg.appVersion.trim()) record.appVersion = msg.appVersion.trim().slice(0, 32);
+        if (typeof msg.appVersionCode === "number") record.appVersionCode = Math.round(msg.appVersionCode);
         sendAgentControlFrame(record, { type: "agent_heartbeat_ack", ts: msg.ts || Date.now() });
         return;
       }
@@ -2137,8 +2407,42 @@ function attachWebSockets(httpServer) {
         record.lastHeartbeatAt = new Date().toISOString();
         if (msg.agentVersion) record.agentVersion = msg.agentVersion;
         const patch = { agentVersion: record.agentVersion, lastSeenAt: new Date() };
+        const dm = mergeDeviceMetaFromMsg(msg, record.deviceMeta);
+        if (dm) {
+          record.deviceMeta = dm;
+          patch.deviceMeta = dm;
+        }
+        if (typeof msg.appVersion === "string" && msg.appVersion.trim()) {
+          record.appVersion = msg.appVersion.trim().slice(0, 32);
+          patch.appVersion = record.appVersion;
+        }
+        if (typeof msg.appVersionCode === "number" && Number.isFinite(msg.appVersionCode)) {
+          record.appVersionCode = Math.round(msg.appVersionCode);
+          patch.appVersionCode = record.appVersionCode;
+        }
+        if (typeof msg.runtimeType === "string" && msg.runtimeType.trim()) {
+          record.runtimeType = msg.runtimeType.trim();
+        }
+        if (typeof relayLifecycleHooks.onAgentHelloBlockCheck === "function") {
+          const blockRes = relayLifecycleHooks.onAgentHelloBlockCheck(record, msg);
+          if (blockRes && blockRes.blocked) {
+            sendAgentControlFrame(record, { type: "admin_command", command: "device_blocked", reason: blockRes.reason || "Blocked by administrator" });
+            try { ws.close(4403, blockRes.reason || "Blocked by administrator"); } catch {}
+            return;
+          }
+        }
         if (typeof msg.deviceFingerprint === "string" && /^[a-f0-9]{64}$/i.test(msg.deviceFingerprint.trim())) {
           patch.deviceFingerprint = msg.deviceFingerprint.trim().toLowerCase();
+        }
+        if (typeof msg.meshPubKey === "string" && msg.meshPubKey.trim()) {
+          relayRegistry.setNodeMeshMetadata(ws.nodeId, {
+            meshPubKey: msg.meshPubKey.trim(),
+            lanIps: Array.isArray(msg.lanIps) ? msg.lanIps : undefined,
+            lanEndpoints: Array.isArray(msg.lanEndpoints) ? msg.lanEndpoints : undefined,
+            ipv6Addr: typeof msg.ipv6Addr === "string" ? msg.ipv6Addr : undefined,
+            webrtc: typeof msg.webrtc === "boolean" ? msg.webrtc : undefined
+          });
+          patch.meshPubKey = relayRegistry.getNodeMeshPubKey(ws.nodeId) || "";
         }
         if (msg.profile) patch.profile = msg.profile;
         if (msg.runtimeType) patch.runtimeType = msg.runtimeType;
@@ -2190,6 +2494,8 @@ function attachWebSockets(httpServer) {
 
       if (msg.type === "telemetry") {
         record.lastTelemetry = msg.hardware || null; record.lastRedis = msg.redis || null;
+        const dmTel = mergeDeviceMetaFromMsg(msg, record.deviceMeta);
+        if (dmTel) record.deviceMeta = dmTel;
         const rOk = msg.redisHealthy !== undefined
           ? Boolean(msg.redisHealthy)
           : (msg.hardware && msg.hardware.redisHealthy !== undefined ? Boolean(msg.hardware.redisHealthy) : Boolean(msg.redis && !msg.redis.error));
@@ -2215,7 +2521,7 @@ function attachWebSockets(httpServer) {
         const nowMs = Date.now();
         if (nowMs - record.lastDbPersistMs >= 60000) {
           record.lastDbPersistMs = nowMs;
-          Node.updateOne({ nodeId: ws.nodeId }, { $set: { lastTelemetry: record.lastTelemetry, lastRedisSummary: record.lastRedis, lastSeenAt: new Date(), status: "online" } }).catch(() => {});
+          Node.updateOne({ nodeId: ws.nodeId }, { $set: { lastTelemetry: record.lastTelemetry, lastRedisSummary: record.lastRedis, deviceMeta: record.deviceMeta || null, lastSeenAt: new Date(), status: "online" } }).catch(() => {});
           if (record.lastRedis && Array.isArray(record.lastRedis.dbs)) {
             for (const dbItem of record.lastRedis.dbs) {
               if (dbItem.keys > 0 || dbItem.db === 0) syncDatabaseRecord({ ownerId: ws.ownerId, nodeId: ws.nodeId, dbIndex: dbItem.db, keyCount: dbItem.keys, expiringCount: dbItem.expires });
@@ -2233,11 +2539,42 @@ function attachWebSockets(httpServer) {
         return;
       }
 
+      if (msg.type === "relay_integrity_violation") {
+        relayRegistry.handleIntegrityViolation(msg, ws.nodeId).then((out) => {
+          broadcastToOwner(ws.ownerId, "relay_integrity_violation", { nodeId: ws.nodeId, relayId: msg.relayId, reason: msg.reason, quarantined: Boolean(out && out.quarantined) }, ws.nodeId);
+        }).catch(() => {});
+        return;
+      }
+
+      if (msg.type === "webrtc_offer" || msg.type === "webrtc_answer" || msg.type === "webrtc_ice" || msg.type === "webrtc_reject") {
+        relayRegistry.forwardWebRtcSignal("node", ws.nodeId, msg, { ownerId: ws.ownerId });
+        return;
+      }
+      if (msg.type === "mesh_endpoints_update") {
+        relayRegistry.setNodeMeshMetadata(ws.nodeId, {
+          meshPubKey: typeof msg.meshPubKey === "string" ? msg.meshPubKey.trim() : undefined,
+          lanIps: Array.isArray(msg.lanIps) ? msg.lanIps : undefined,
+          lanEndpoints: Array.isArray(msg.lanEndpoints) ? msg.lanEndpoints : undefined,
+          ipv6Addr: typeof msg.ipv6Addr === "string" ? msg.ipv6Addr : undefined,
+          webrtc: typeof msg.webrtc === "boolean" ? msg.webrtc : undefined
+        });
+        return;
+      }
+
       if (msg.type === "direct_peer_status" && msg.peerSessionId) {
         const existing = directPeerService._sessionsById.get(String(msg.peerSessionId));
         if (existing && (existing.activeNodeId === ws.nodeId || existing.logicalNodeId === ws.nodeId)) {
           directPeerService.updateSessionStatus(existing.peerSessionId, String(msg.status || "closed"), { reason: msg.reason });
           broadcastToOwner(ws.ownerId, "direct_peer_status", { nodeId: ws.nodeId, peerSessionId: existing.peerSessionId, status: existing.status, reason: msg.reason || "" }, ws.nodeId);
+        }
+        return;
+      }
+
+      if (msg.type === "direct_peer_sessions") {
+        const cleaned = directPeerService.recordDirectPeerSessions(ws.nodeId, ws.ownerId, msg.sessions);
+        broadcastToOwner(ws.ownerId, "direct_peer_sessions", { nodeId: ws.nodeId, sessions: cleaned }, ws.nodeId);
+        for (const aid of listLogicalNodesRoutedTo(ws.nodeId, ws.ownerId)) {
+          broadcastToOwner(ws.ownerId, "direct_peer_sessions", { nodeId: aid, sessions: cleaned }, aid);
         }
         return;
       }
@@ -2302,7 +2639,11 @@ function attachWebSockets(httpServer) {
     };
     ws.on("message", async (raw) => {
       const rawStr = raw.toString("utf8");
-      meta.bytesIn = (meta.bytesIn || 0) + Buffer.byteLength(rawStr, "utf8");
+      const inBytes = Buffer.byteLength(rawStr, "utf8");
+      meta.bytesIn = (meta.bytesIn || 0) + inBytes;
+      publicTrafficCounters.bytesIn += inBytes;
+      publicTrafficCounters.wsControlFrames++;
+      _bucketPayloadSize(inBytes);
       // Frame-flood guard: ping/cancel/invalid-JSON frames bypass the token
       // rate limiter, so cap raw frames per socket per minute.
       const frameNow = Date.now();
@@ -2337,6 +2678,16 @@ function attachWebSockets(httpServer) {
           meta.clientToAgentReqId.delete(String(id));
           cancelPendingRequestOnNode(meta.nodeId, meta.ownerId, agReqId);
         }
+        return;
+      }
+      if (type === "mesh_session_bind" && msg.sessionId) {
+        if (!meta.meshSessionIds) meta.meshSessionIds = new Set();
+        meta.meshSessionIds.add(String(msg.sessionId).slice(0, 64));
+        meta.meshSessionId = String(msg.sessionId).slice(0, 64);
+        return sendClientFrame(ws, meta, { id, correlationId, ok: true, type: "mesh_session_bound", sessionId: meta.meshSessionId });
+      }
+      if (type === "webrtc_offer" || type === "webrtc_answer" || type === "webrtc_ice") {
+        relayRegistry.forwardWebRtcSignal("client", meta.meshSessionId || meta.connId, { ...msg, nodeId: msg.nodeId || meta.nodeId, sessionId: msg.sessionId || meta.meshSessionId }, { ownerId: meta.ownerId, tokenHash: meta.tokenHash });
         return;
       }
       if (type === "direct_peer_register") {
@@ -2425,7 +2776,7 @@ function attachWebSockets(httpServer) {
       }
 
       const frameCost = Array.isArray(pipeline) && pipeline.length ? Math.min(pipeline.length, MAX_GATEWAY_PIPELINE_COMMANDS) : 1;
-      if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin, null, frameCost)) { meta.errorCount++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" }); }
+      if (!checkTokenRateLimit(meta.tokenHash, meta.principal.rateLimitPerMin, null, frameCost)) { meta.errorCount++; publicTrafficCounters.rateLimit429++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Token rate limit exceeded" }); }
       if (meta.inFlight >= 64) { meta.errorCount++; return sendClientFrame(ws, meta, { id, correlationId, ok: false, code: 429, error: "Client WS concurrency limit reached" }); }
 
       meta.inFlight++; meta.reqCount++;
@@ -2609,13 +2960,13 @@ function attachWebSockets(httpServer) {
 }
 
 module.exports = {
-  activeNodes, hotCache, directPeerService, sendBackupConfigSyncToRecord, syncBackupConfigToOwnerNodes, rotateDirectPeersForFailover, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
+  activeNodes, hotCache, directPeerService, relayRegistry, federationManager, sendBackupConfigSyncToRecord, syncBackupConfigToOwnerNodes, rotateDirectPeersForFailover, clientSocketsByTokenHash, clientSocketsByNodeId, trackClientSocket, untrackClientSocket,
   listClientConnections, disconnectClientConnection, disconnectMatchingClientConnections, repointClientSocketsInPlace, getPubSubStats, pingClientConnection, broadcastNoticeToNodeClients, setNodeIpFirewall, getNodeIpFirewall, evaluateNodeIpFirewall, classifyClientIp, revokeTokenSessions, revokeNodeClientSessions,
   resolveGatewayBearer, invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, checkCommandRangeSafety, isMutatingCommand, isReadonlyForbidden,
   areAllArgsPrimitives, isValidRedisCommandArray, extractCommandKeys, sendWsJsonWithTelemetry, sendAgentControlFrame, keyMatchesPrefixStrict, parseSetTtlMs,
   MAX_GATEWAY_PIPELINE_COMMANDS, MAX_WS_PER_TOKEN, parsePositiveIntEnv, parseStrictDbIndex, clampGatewayTimeoutMs, validateAgentSettingsPatch,
   isGatewayIpBlocked, recordGatewayAuthFail, issueWsTicket, consumeWsTicket,
-  recordNodeMetric, getLatencyStats, resetMetricsForTest, clearNodeAlertMetrics, renderPrometheusMetrics,
+  recordNodeMetric, getLatencyStats, resetMetricsForTest, clearNodeAlertMetrics, renderPrometheusMetrics, getPublicHubTelemetry, recordPublicTrafficEvent,
   executeCommandWithConsistency, gracefulShutdownRelay, attachWebSockets, sendToNode,
   disconnectNode, getActiveNodeForOwner, registerOwnerSse,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState, setCloudKeepAliveOptions, listCloudPingStatesForOwner, clampCloudPingIntervalMs,

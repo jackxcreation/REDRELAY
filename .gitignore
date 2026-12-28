@@ -87,4 +87,9 @@ reliability-results/
 txt/
 *.js.txt
 
+# WIP Console v2 (do not push until ready)
+central-hub/public-v2/
+console-v2/
+
 publish-py.ps1
+redrelay-java/target/

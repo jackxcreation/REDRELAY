@@ -294,6 +294,9 @@
       const pr = pingResultsMap[n.nodeId];
       const isNativeApp = n.clientOrigin === "android_app" || (n.profile && (n.profile.clientSource === "android_app" || n.profile.appPackage === "com.redrelay.android")) || String(n.agentVersion || "").toLowerCase().includes("android");
       const platLabel = isNativeApp ? "ANDROID APP" : (n.platform === "termux" ? "TERMUX CLI" : n.platform.toUpperCase());
+      const platBadge = typeof window.renderNodePlatformBadge === "function"
+        ? window.renderNodePlatformBadge(n)
+        : ('<span class="badge b-cyan">' + platformIcon(n.platform) + " " + platLabel + "</span>");
       const cls = "rr-flt-card" + (isAct ? " is-active" : "") + (n.maintenance ? " is-maint" : "");
       return '<div class="' + cls + '" style="animation-delay:' + Math.min(idx * 30, 180) + 'ms;">' +
         '<div class="rr-flt-card-head">' +
@@ -301,7 +304,7 @@
             '<div class="flex items-center gap-6 wrap mb-4">' +
               '<input type="checkbox" data-flt-chk="' + esc(n.nodeId) + '"' + (sel ? " checked" : "") + ' aria-label="Select ' + esc(n.nodeName) + '" />' +
               '<span class="badge ' + (n.online ? "b-green" : "b-red") + '">' + (n.online ? "● ONLINE" : "● OFFLINE") + "</span>" +
-              '<span class="badge b-cyan">' + platformIcon(n.platform) + " " + platLabel + "</span>" +
+              platBadge +
               (isAct ? '<span class="badge b-green">ACTIVE</span>' : "") +
               (n.maintenance ? '<span class="badge b-amber">MAINT</span>' : "") +
               (n.outdated ? '<span class="badge b-brand" title="Update available: v' + esc(n.recommendedVersion) + '">v' + esc(n.agentVersion) + " ↑</span>" : "") +
@@ -604,7 +607,7 @@
         if (old) old.remove();
         const m = document.createElement("div");
         m.id = "rrFltGrpModal"; m.className = "modal-bg";
-        m.innerHTML = '<div class="modal" style="max-width:400px;"><div class="modal-head"><h3>Assign Fleet Group (' + ids.length + ' Nodes)</h3><button type="button" class="btn btn-ghost btn-sm" id="rrFgClose">✕</button></div><div class="field"><label>Group Name</label><input id="rrFgVal" placeholder="e.g. prod-india" value="prod-india" /></div><button type="button" class="btn btn-block" id="rrFgApply">Apply Group</button></div>';
+        m.innerHTML = '<div class="modal" style="max-width:400px;"><div class="modal-head"><h3>Assign Fleet Group (' + ids.length + ' Nodes)</h3><button type="button" class="btn btn-ghost btn-sm" id="rrFgClose">✕</button></div><div class="field"><label>Group Name</label><input id="rrFgVal" placeholder="e.g. prod-eu" value="prod-primary" /></div><button type="button" class="btn btn-block" id="rrFgApply">Apply Group</button></div>';
         document.body.appendChild(m);
         m.addEventListener("click", (ev) => { if (ev.target === m) m.remove(); });
         m.querySelector("#rrFgClose").addEventListener("click", () => m.remove());

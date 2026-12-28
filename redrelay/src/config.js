@@ -257,7 +257,24 @@ function writeJsonAtomic(filePath, data, mode) {
   ensureDirs();
   const tmp = filePath + ".tmp." + process.pid + "." + Date.now();
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: mode || 0o600 });
-  fs.renameSync(tmp, filePath);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.renameSync(tmp, filePath);
+      break;
+    } catch (err) {
+      if ((err.code === "EPERM" || err.code === "EBUSY") && attempt < 4) {
+        const end = Date.now() + 25;
+        while (Date.now() < end) {}
+        continue;
+      }
+      if (err.code === "EPERM" || err.code === "EBUSY") {
+        fs.copyFileSync(tmp, filePath);
+        try { fs.unlinkSync(tmp); } catch {}
+        break;
+      }
+      throw err;
+    }
+  }
   try { fs.chmodSync(filePath, mode || 0o600); } catch {}
 }
 

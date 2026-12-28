@@ -54,10 +54,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.redrelay.android.BuildConfig
+import com.redrelay.android.R
 import com.redrelay.android.RedRelayApp
 import com.redrelay.android.core.ConfigManager
+import com.redrelay.android.core.DeviceCapabilityTuner
 import com.redrelay.android.service.RedRelayForegroundService
 import com.redrelay.android.ui.PermissionStatusSnapshot
 import com.redrelay.android.ui.design.AlertBannerSeverity
@@ -282,6 +286,45 @@ fun LocalNodeScreen(
                         }
                     )
                 }
+            }
+
+            item {
+                LaunchedEffect(Unit) { app.hubUplink.refreshCapabilityTuning() }
+                val capSnap by DeviceCapabilityTuner.snapshot.collectAsState()
+                val curSnap = capSnap
+                if (curSnap != null) {
+                    val lim = curSnap.limits
+                    RRFlatSection(
+                        title = "${stringResource(R.string.device_capability_title)} · ${lim.tier.wireName.uppercase()}",
+                        subtitle = "${lim.deviceModel} · ${lim.ramGb} GB RAM · ${lim.cpuCores} cores · APK v${BuildConfig.VERSION_NAME}",
+                        action = {
+                            com.redrelay.android.ui.design.StatusPill(
+                                if (lim.throttledByThermalOrBattery) "THROTTLED" else lim.tier.wireName.uppercase(),
+                                if (lim.throttledByThermalOrBattery) RrColors.Warning else RrColors.Success
+                            )
+                        }
+                    ) {
+                        RRGroupedList(horizontalPadding = 0.dp) {
+                            KeyValueRow("LAN Direct Peers", "${curSnap.activeLanPeers} / ${lim.maxLanPeers}", RrColors.Info)
+                            RRDivider()
+                            KeyValueRow("WebRTC P2P Peers", "${curSnap.activeWebRtcPeers} / ${lim.maxWebRtcPeers}", RrColors.Info)
+                            RRDivider()
+                            KeyValueRow("Relay Tunnels", "${curSnap.activeRelayTunnels} / ${lim.maxRelayTunnels}", RrColors.Info)
+                            RRDivider()
+                            KeyValueRow("In-Flight Command Cap", "${curSnap.activeInFlightCommands} / ${lim.maxInFlightCommands}", RrColors.Success)
+                        }
+                    }
+                }
+            }
+
+            item {
+                val directSessions by app.hubUplink.directPeerManager.sessions.collectAsState()
+                com.redrelay.android.ui.design.ConnectedDirectAppsCard(
+                    sessions = directSessions,
+                    onKick = { s ->
+                        app.hubUplink.directPeerManager.kickSession(s.sessionId, "Kicked from Android UI")
+                    }
+                )
             }
 
             if (!permStatus.notificationsGranted) {
@@ -621,6 +664,11 @@ fun LocalNodeScreen(
                         })
                     }
                 }
+            }
+
+            // 4. Regional Edge Relay (strictly opt-in; hidden unless device passes RAM/NAT/power/thermal checks)
+            item {
+                RegionalRelaySection()
             }
 
             // 5. Privacy Controls (Hairline Divided)

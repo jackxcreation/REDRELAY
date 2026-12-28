@@ -444,5 +444,5 @@ test("web UI: lazy bundle in dbs tab calls every contract route, no fake control
     assert.ok(fe.includes(id), "missing control " + id);
   }
   assert.ok(fe.includes("datetime-local"), "schedule picker required");
-  assert.ok(fe.includes("Asia/Kolkata"), "IST display required");
+  assert.ok(fe.includes("Intl.DateTimeFormat") && fe.includes("RRI18n"), "localized timezone formatter required");
 });

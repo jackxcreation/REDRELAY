@@ -5,6 +5,7 @@ const dns = require("dns").promises;
 const net = require("net");
 const { isPrivateOrReservedIp, randomHex } = require("./utils/crypto");
 const { DirectPeerEndpoint, DirectPeerSession } = require("./models");
+const runtimeConfig = require("./runtime-config");
 
 const DEFAULT_ISSUER = "redrelay-hub";
 const DEFAULT_AUDIENCE = "redrelay-peer";
@@ -273,6 +274,7 @@ function createDirectPeerService(options) {
   const sessionsById = new Map();
   const activeSessionsByNodeDb = new Map(); // "nodeId:db" -> Set<peerSessionId>
   const directStatsByNode = new Map(); // nodeId -> latest stats snapshot
+  const reportedSessionsByNode = new Map(); // nodeId -> { ownerId, sessions: [...], updatedAt }
   const expectedDnsTokens = new Map(); // "ownerId:hostname" -> token
 
   function reloadKeysFromEnv(nextEnv) {
@@ -281,6 +283,7 @@ function createDirectPeerService(options) {
   }
 
   function isEnabled() {
+    if (runtimeConfig.get("directPeerEnabled") === false) return false;
     return Boolean(keyState && keyState.enabled && keyState.privateKey && keyState.publicKey);
   }
 
@@ -433,7 +436,10 @@ function createDirectPeerService(options) {
     let lastError = "";
     let status = "verified";
 
-    if (requireDnsTxt) {
+    const effectiveRequireDnsTxt = o.requireDnsTxt !== undefined
+      ? Boolean(o.requireDnsTxt)
+      : Boolean(requireDnsTxt || runtimeConfig.get("directPeerRequireDnsTxt"));
+    if (effectiveRequireDnsTxt) {
       const check = await verifyDnsTxtOwnership(parsed.hostname, dnsTxtToken, { resolveTxtFn });
       dnsTxtVerified = check.verified;
       lastError = check.error;
@@ -648,6 +654,133 @@ function createDirectPeerService(options) {
     return revokeSessionsMatching((s) => s.activeNodeId === nodeId || s.logicalNodeId === nodeId, reason || "Node revoked/offline");
   }
 
+  function recordDirectPeerSessions(nodeId, ownerId, rawSessions) {
+    if (!nodeId || !ownerId) return [];
+    const list = Array.isArray(rawSessions) ? rawSessions : [];
+    const now = Date.now();
+    const cleaned = [];
+    for (const item of list.slice(0, 64)) {
+      if (!item || typeof item !== "object") continue;
+      const sessionId = String(item.sessionId || item.peerSessionId || "").trim().slice(0, 128);
+      if (!sessionId) continue;
+      const allowedDbs = Array.isArray(item.allowedDbs)
+        ? item.allowedDbs.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 31)
+        : [];
+      const connectedAtMs = Number(item.connectedAt) || now;
+      const lastActivityMs = Number(item.lastActivityAt) || connectedAtMs;
+      const remoteHost = String(item.remoteHost || "").trim().slice(0, 253);
+      const appName = String(item.appName || remoteHost || sessionId).trim().slice(0, 80);
+      cleaned.push({
+        sessionId,
+        peerSessionId: sessionId,
+        ownerId: String(ownerId),
+        nodeId: String(nodeId),
+        appName,
+        tokenId: String(item.tokenId || "").trim().slice(0, 80),
+        remoteHost,
+        connectedAt: connectedAtMs,
+        connectedAtIso: new Date(connectedAtMs).toISOString(),
+        lastActivityAt: lastActivityMs,
+        lastActivityAtIso: new Date(lastActivityMs).toISOString(),
+        commandsCount: Math.max(0, Math.floor(Number(item.commandsCount) || 0)),
+        allowedDbs,
+        role: item.role === "readonly" ? "readonly" : "readwrite",
+        bytesIn: Math.max(0, Math.floor(Number(item.bytesIn) || 0)),
+        bytesOut: Math.max(0, Math.floor(Number(item.bytesOut) || 0))
+      });
+    }
+    reportedSessionsByNode.set(String(nodeId), {
+      ownerId: String(ownerId),
+      sessions: cleaned,
+      updatedAt: now
+    });
+    return cleaned;
+  }
+
+  function clearReportedSessionsForNode(nodeId) {
+    reportedSessionsByNode.delete(String(nodeId || ""));
+  }
+
+  function removeReportedSession(nodeId, idOrToken, opts) {
+    const rec = reportedSessionsByNode.get(String(nodeId || ""));
+    if (!rec) return 0;
+    const target = String(idOrToken || "");
+    const byToken = Boolean(opts && opts.byToken);
+    const before = rec.sessions.length;
+    rec.sessions = rec.sessions.filter((s) => (byToken ? s.tokenId !== target : s.sessionId !== target));
+    return before - rec.sessions.length;
+  }
+
+  function findReportedSessionById(sessionId, ownerId) {
+    const target = String(sessionId || "");
+    if (!target) return null;
+    for (const [nodeId, rec] of reportedSessionsByNode.entries()) {
+      if (ownerId && String(rec.ownerId) !== String(ownerId)) continue;
+      const found = rec.sessions.find((s) => s.sessionId === target);
+      if (found) return { nodeId, ownerId: rec.ownerId, session: found };
+    }
+    return null;
+  }
+
+  function findReportedSessionsByTokenId(tokenId) {
+    const target = String(tokenId || "");
+    if (!target) return [];
+    const out = [];
+    for (const [nodeId, rec] of reportedSessionsByNode.entries()) {
+      for (const s of rec.sessions) {
+        if (s.tokenId === target) {
+          out.push({ nodeId, ownerId: rec.ownerId, session: s });
+        }
+      }
+    }
+    return out;
+  }
+
+  function listDirectSessionsForNode(nodeId, ownerId) {
+    const rec = reportedSessionsByNode.get(String(nodeId || ""));
+    if (!rec || String(rec.ownerId) !== String(ownerId)) return [];
+    const now = Date.now();
+    return rec.sessions.map((s) => ({
+      connId: s.sessionId,
+      peerSessionId: s.sessionId,
+      transport: "direct",
+      nodeId: String(nodeId),
+      app: s.appName,
+      appName: s.appName,
+      sdkVersion: "direct-wss",
+      routedViaFailover: false,
+      tokenId: s.tokenId,
+      tokenName: s.tokenId || "direct-grant",
+      tokenPrefix: "",
+      role: s.role,
+      db: s.allowedDbs.length ? s.allowedDbs[0] : 0,
+      allowedDbs: s.allowedDbs.length ? s.allowedDbs : "ALL",
+      ip: s.remoteHost || "direct-peer",
+      remoteHost: s.remoteHost || "",
+      connectedAt: s.connectedAtIso,
+      uptimeSec: Math.max(0, Math.floor((now - s.connectedAt) / 1000)),
+      lastActivityAt: s.lastActivityAtIso,
+      reqCount: s.commandsCount,
+      commandsCount: s.commandsCount,
+      getCount: 0,
+      setCount: 0,
+      errorCount: 0,
+      errorRatePct: 0,
+      p50Ms: null,
+      p95Ms: null,
+      inFlight: 0,
+      ipClass: "public",
+      wsPingMs: null,
+      avgWsPingMs: null,
+      pingCount: 0,
+      lastPingAt: null,
+      pingHistory: [],
+      bytesIn: s.bytesIn,
+      bytesOut: s.bytesOut,
+      lastCmd: ""
+    }));
+  }
+
   function recordDirectPeerStats(nodeId, ownerId, rawStats) {
     if (!nodeId || !rawStats || typeof rawStats !== "object") return null;
     const toNum = (v) => {
@@ -756,10 +889,17 @@ function createDirectPeerService(options) {
     getActiveDirectDbs,
     recordDirectPeerStats,
     getDirectPeerStats,
+    recordDirectPeerSessions,
+    clearReportedSessionsForNode,
+    removeReportedSession,
+    findReportedSessionById,
+    findReportedSessionsByTokenId,
+    listDirectSessionsForNode,
     cleanupExpired,
     _sessionsById: sessionsById,
     _endpointsById: endpointsById,
-    _directStatsByNode: directStatsByNode
+    _directStatsByNode: directStatsByNode,
+    _reportedSessionsByNode: reportedSessionsByNode
   };
 }
 

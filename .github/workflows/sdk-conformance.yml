@@ -1,0 +1,82 @@
+name: Multi-Language SDK RRM1 Conformance
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  node-sdk:
+    name: Node.js (redrelay-sdk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies and run redrelay-sdk suite
+        run: |
+          if [ -f redrelay-sdk/package-lock.json ]; then
+            npm --prefix redrelay-sdk ci
+          else
+            npm --prefix redrelay-sdk install --no-audit --no-fund
+          fi
+          npm --prefix redrelay-sdk test
+
+  python-sdk:
+    name: Python (redrelay-py)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run stdlib unittest baseline
+        working-directory: redrelay-py
+        run: python -m unittest discover -s tests -v
+      - name: Install cryptography, websockets, pytest and run pytest
+        working-directory: redrelay-py
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -v tests
+
+  go-sdk:
+    name: Go (redrelay-go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Run go vet and go test -race
+        working-directory: redrelay-go
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+  rust-sdk:
+    name: Rust (redrelay-rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run cargo test
+        working-directory: redrelay-rust
+        run: cargo test --verbose
+
+  java-sdk:
+    name: Java 17 (redrelay-java)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - name: Compile with Maven and run UriTest + ConformanceTest
+        working-directory: redrelay-java
+        run: |
+          mvn -B -q test-compile
+          java -cp target/classes:target/test-classes com.redrelay.UriTest
+          java -cp target/classes:target/test-classes com.redrelay.ConformanceTest

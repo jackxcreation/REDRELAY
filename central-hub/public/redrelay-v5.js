@@ -379,8 +379,9 @@
   });
 
   // --------------------------------------------------------------------------
-  // 3. UPGRADED TOAST NOTIFICATION SYSTEM (INCLUDING PERSISTENT CRITICAL ALERTS)
+  // 3. BOUNDED TOAST SYSTEM (MAX 3, 5s DEDUPE BADGE, HOVER PAUSE, AUTO-DISMISS)
   // --------------------------------------------------------------------------
+  const recentToasts = new Map();
   window.toast = function v5Toast(msg, optsOrErr) {
     const stack = document.getElementById("toastStack");
     if (!stack) return null;
@@ -389,17 +390,46 @@
       : { type: optsOrErr ? "error" : "success" };
     const type = opts.type || "info";
     const isCritical = type === "critical";
-    const duration = opts.duration !== undefined ? opts.duration : ((type === "loading" || isCritical) ? 0 : 3800);
+    const isAlertLike = type === "error" || type === "warning" || isCritical;
+    const defaultDuration = type === "loading" ? 0 : (isAlertLike ? 5500 : 3500);
+    const duration = opts.duration !== undefined ? opts.duration : defaultDuration;
+    const textMsg = String(msg || "");
+    const dedupeKey = type + "|" + (opts.title || "") + "|" + textMsg;
+    const now = Date.now();
 
-    // Keep persistent critical alerts while capping normal stack at 4
-    const nonCritical = Array.from(stack.children).filter((c) => !c.classList.contains("critical"));
-    while (nonCritical.length >= 4) {
-      const oldest = nonCritical.shift();
-      if (oldest) oldest.remove();
+    // Clean expired dedupe entries
+    for (const [k, rec] of recentToasts.entries()) {
+      if (!rec.el.isConnected || now - rec.lastAt > 5000) recentToasts.delete(k);
+    }
+
+    // Deduplicate identical messages fired within 5 seconds
+    const existing = recentToasts.get(dedupeKey);
+    if (existing && existing.el.isConnected && (now - existing.lastAt) < 5000) {
+      existing.count += 1;
+      existing.lastAt = now;
+      let badge = existing.el.querySelector(".toast-count");
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "toast-count";
+        const msgEl = existing.el.querySelector(".toast-msg");
+        if (msgEl) msgEl.appendChild(badge);
+      }
+      badge.textContent = "×" + existing.count;
+      existing.resetTimer();
+      return { dismiss: existing.dismiss, el: existing.el };
+    }
+
+    // Strict max visible cap of 3: evict oldest toast cleanly when a 4th arrives
+    while (stack.children.length >= 3) {
+      const oldest = stack.firstElementChild;
+      if (!oldest) break;
+      if (oldest._rrKey) recentToasts.delete(oldest._rrKey);
+      oldest.remove();
     }
 
     const el = document.createElement("div");
     el.className = "toast " + type + (type === "error" ? " err" : "");
+    el._rrKey = dedupeKey;
     el.setAttribute("role", (type === "error" || isCritical) ? "alert" : "status");
 
     const ic = type === "loading"
@@ -413,17 +443,51 @@
 
     el.innerHTML =
       '<div class="toast-ic">' + ic + "</div>" +
-      '<div class="toast-body">' + titleHtml + '<div class="toast-msg">' + window.esc(msg) + "</div>" + actionHtml + "</div>" +
+      '<div class="toast-body">' + titleHtml + '<div class="toast-msg">' + window.esc(textMsg) + "</div>" + actionHtml + "</div>" +
       '<button type="button" class="toast-close" aria-label="Dismiss notification">✕</button>' +
       (duration > 0 ? '<div class="toast-bar" style="animation-duration:' + duration + 'ms;"></div>' : "");
 
     let timer = null;
+    let remaining = duration;
+    let startedAt = now;
     const dismiss = () => {
       if (timer) { clearTimeout(timer); timer = null; }
+      recentToasts.delete(dedupeKey);
       if (el.classList.contains("closing")) return;
       el.classList.add("closing");
       setTimeout(() => el.remove(), 190);
     };
+    const startTimer = (ms) => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (ms > 0) {
+        startedAt = Date.now();
+        timer = setTimeout(dismiss, ms);
+      }
+    };
+    const resetTimer = () => {
+      remaining = duration;
+      const bar = el.querySelector(".toast-bar");
+      if (bar && duration > 0) {
+        bar.style.animation = "none";
+        void bar.offsetWidth;
+        bar.style.animation = "";
+        bar.style.animationDuration = duration + "ms";
+      }
+      startTimer(duration);
+    };
+
+    el.addEventListener("mouseenter", () => {
+      if (timer) {
+        remaining = Math.max(400, remaining - (Date.now() - startedAt));
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
+    el.addEventListener("mouseleave", () => {
+      if (duration > 0 && !el.classList.contains("closing")) {
+        startTimer(remaining);
+      }
+    });
 
     el.querySelector(".toast-close").addEventListener("click", dismiss);
     if (opts.action && typeof opts.action.onClick === "function") {
@@ -431,7 +495,8 @@
       if (actBtn) actBtn.addEventListener("click", () => { opts.action.onClick(); dismiss(); });
     }
     stack.appendChild(el);
-    if (duration > 0) timer = setTimeout(dismiss, duration);
+    recentToasts.set(dedupeKey, { el, count: 1, lastAt: now, dismiss, resetTimer });
+    if (duration > 0) startTimer(duration);
     return { dismiss, el };
   };
 
@@ -1573,7 +1638,7 @@
         "</div>" +
         '<div class="flex gap-6 wrap mb-14">' +
           '<span class="badge ' + (n.online ? "b-green" : "b-red") + '">' + (n.online ? "ONLINE" : "OFFLINE") + "</span>" +
-          '<span class="badge b-cyan">' + window.esc(String(n.runtimeType || prof.platformType || "edge").toUpperCase()) + "</span>" +
+          (typeof window.renderNodePlatformBadge === "function" ? window.renderNodePlatformBadge(n) : ('<span class="badge b-cyan">' + window.esc(String(n.runtimeType || prof.platformType || "edge").toUpperCase()) + "</span>")) +
           '<span class="badge b-purple">Agent v' + window.esc(n.agentVersion || "?") + "</span>" +
           (fo.activeTargetNodeId ? ('<span class="badge b-amber">FAILOVER -> ' + window.esc(fo.activeTargetNodeId) + "</span>") : "") +
         "</div>" +
@@ -1667,10 +1732,14 @@
       const tempStr = tempVal != null ? (tempVal + "°C") : "N/A";
       const hbStr = n.lastHeartbeatAt ? new Date(n.lastHeartbeatAt).toLocaleTimeString() : "--";
 
+      const originBadge = typeof window.renderNodePlatformBadge === "function"
+        ? window.renderNodePlatformBadge(n)
+        : ('<span class="badge b-cyan">' + typeLabel + "</span>");
+
       return '<div class="card card-interactive ' + (active ? "card-active" : "") + '" data-action="select-node" data-node="' + window.esc(n.nodeId) + '">' +
         '<div class="card-title">' +
           '<span class="flex items-center gap-6"><span class="dot ' + (n.online ? "" : "red") + '"></span>' + (n.online ? "ONLINE" : "OFFLINE") + "</span>" +
-          '<span class="flex gap-6"><span class="badge b-cyan">' + typeLabel + '</span><span class="badge ' + (active ? "b-green" : "b-purple") + '">' + (active ? "ACTIVE" : "SELECT") + "</span></span>" +
+          '<span class="flex gap-6">' + originBadge + '<span class="badge ' + (active ? "b-green" : "b-purple") + '">' + (active ? "ACTIVE" : "SELECT") + "</span></span>" +
         "</div>" +
         '<div style="font-size:15.5px;font-weight:750;margin-bottom:2px;">' + window.esc(n.nodeName) + "</div>" +
         '<div class="mono muted" style="font-size:11.5px;">' + window.esc((n.profile && n.profile.deviceName) || n.deviceId) + " · " + window.esc(n.nodeId) + (n.activeWorkflowRunId ? (' · <span class="badge b-purple">' + window.esc(n.activeWorkflowRunId) + "</span>") : "") + "</div>" +

@@ -45,10 +45,13 @@
 
   function fmtIst(iso) {
     try {
-      return new Intl.DateTimeFormat("en-IN", {
-        timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric",
-        hour: "2-digit", minute: "2-digit", hour12: true
-      }).format(new Date(iso)) + " IST";
+      if (window.RRI18n && typeof window.RRI18n.formatDate === "function") {
+        return window.RRI18n.formatDate(iso);
+      }
+      return new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short"
+      }).format(new Date(iso));
     } catch (e) { return String(iso || ""); }
   }
 

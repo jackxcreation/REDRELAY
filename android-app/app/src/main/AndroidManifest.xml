@@ -70,6 +70,17 @@
                 android:value="Local embedded RESP2 Redis host and persistent encrypted reverse WebSocket relay tunnel for developer infrastructure management." />
         </service>
 
+        <service
+            android:name=".mesh.RegionalRelayService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User opt-in stateless zero-knowledge regional edge relay forwarding end-to-end encrypted AES-256-GCM frames." />
+        </service>
+
         <receiver
             android:name=".service.BootCompletedReceiver"
             android:enabled="true"

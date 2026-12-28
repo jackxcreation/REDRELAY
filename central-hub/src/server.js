@@ -2,13 +2,14 @@
 
 require("dotenv").config();
 const crypto = require("crypto");
+const fs = require("fs");
 const http = require("http");
 const zlib = require("zlib");
 const path = require("path");
 const { performance } = require("perf_hooks");
 const express = require("express");
 const mongoose = require("mongoose");
-const { SponsorTip, User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun, HubInstanceLease, IdempotencyRecord } = require("./models");
+const { SponsorTip, User, Session, Node, DatabaseRecord, ApiToken, SystemConfig, AuditLog, ErrorLog, PairingSession, Alert, CloudCredential, NodeSnapshot, GithubWorkflowRun, HubInstanceLease, IdempotencyRecord, MobileAppDevice, ExternalBackupTarget } = require("./models");
 const { buildConnectionUri, maskConnectionUri, recordAuditLog, recordErrorLog, saveSystemConfig, syncDatabaseRecord } = require("./db-logger");
 const {
   sha256, hmacTokenHash, getCandidateTokenHashes, randomHex, safeEqual, hashPasswordAsync, verifyPasswordAsync,
@@ -42,17 +43,24 @@ const { attachUserStorageRoutes } = require("./user-storage");
 const { attachTelegramBotRoutes } = require("./telegram-bot-orchestrator");
 const { ddosShieldMiddleware } = require("./ddos-shield");
 const { detectNodeClientOrigin, loadMobileGlobalPolicyOnStartup, initMobileAppWs, attachMobileAppRoutes } = require("./mobile-app-orchestrator");
-const { attachLabRoutes, initLabBridge, stopLabBridge } = require("./lab-orchestrator");
+const { attachLabRoutes, initLabBridge, stopLabBridge, bridgeState: labBridgeState } = require("./lab-orchestrator");
+const { createPublicLabTelemetryService } = require("./public-lab-telemetry");
 const { attachAdminVaultRoutes, isSuperAdminUser, isGlobalIpBanned, getPlatformSettings, loadPlatformSettingsOnStartup, revokeVaultCookieForRequest, effectiveQuotas, effectiveQuotaLimit, IMPERSONATION_COOKIE_NAME, resolveImpersonation, setImpersonationCookie, isMutationAllowedUnderImpersonation, isSensitiveGetUnderImpersonation, impersonationStatusPayload } = require("./admin-vault-orchestrator");
+const runtimeConfig = require("./runtime-config");
+const { isFounderEligible, attachAdminCommandCenterRoutes } = require("./admin-command-center");
+const { attachMeshRoutes } = require("./relay-registry");
+const { attachFederationRoutes } = require("./federation");
+const { attachExternalBackupRoutes } = require("./backup-orchestrator");
+const { attachAdminAppControlRoutes, compareSemver } = require("./admin-app-control");
 const { rehydrateBridgesOnStartup, hasDegradedBridges, activateBridge, flushBridgeToTargetNode, isBridging } = require("./bridge-buffer");
 const { primaryHubLease } = require("./hub-lease");
 const {
-  activeNodes, directPeerService, syncBackupConfigToOwnerNodes, listClientConnections, disconnectClientConnection,
+  activeNodes, directPeerService, relayRegistry, federationManager, syncBackupConfigToOwnerNodes, listClientConnections, disconnectClientConnection,
   resolveGatewayBearer, revokeTokenSessions, revokeNodeClientSessions,
   invalidateAuthCache, checkTokenRateLimit, checkKeyPrefixScope, isIpAllowedForToken, evaluateNodeIpFirewall,
-  issueWsTicket, getLatencyStats, clearNodeAlertMetrics, gracefulShutdownRelay,
+  issueWsTicket, getLatencyStats, clearNodeAlertMetrics, gracefulShutdownRelay, getPublicHubTelemetry,
   isGatewayIpBlocked, recordGatewayAuthFail, checkCommandRangeSafety, executeCommandWithConsistency, renderPrometheusMetrics,
-  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, listLogicalNodesRoutedTo, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop,
+  attachWebSockets, sendToNode, disconnectNode, registerOwnerSse, setNodeFailoverRoute, getNodeFailoverRoute, repointClientSocketsInPlace, broadcastToOwner, listLogicalNodesRoutedTo, isExplicitNodeAuthorizedForPrincipal, getActiveNodeForOwner, resolveEffectiveNodeId, setRelayBootReady, isRelayBootReady, stopCloudPingLoop, registerLifecycleHooks, sendAgentControlFrame,
   validateRenderKeepAliveUrl, registerCloudKeepAlive, unregisterCloudKeepAlive, pingRenderNodeNow, getCloudPingState,
   MAX_GATEWAY_PIPELINE_COMMANDS, parseStrictDbIndex, clampGatewayTimeoutMs, validateAgentSettingsPatch, isValidRedisCommandArray, isReadonlyForbidden
 } = require("./relay");
@@ -61,7 +69,7 @@ const PORT = Number(process.env.PORT || 3000);
 const MONGODB_URI = process.env.MONGODB_URI || "";
 const COOKIE_NAME = "rr_sid";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const HUB_VERSION = "3.0.0";
+const HUB_VERSION = "3.4.0";
 
 let isShuttingDown = false;
 let activationInProgress = false;
@@ -82,6 +90,7 @@ const largeJsonBody = express.json({ limit: "6mb" });
 app.use((req, res, next) => (req.path.endsWith("/db-import") || req.path === "/api/support/tickets") ? largeJsonBody(req, res, next) : express.json({ limit: "256kb" })(req, res, next));
 // Prototype-pollution guard: strip __proto__/constructor/prototype keys from
 // every JSON body (depth/node capped so the walk itself cannot be abused).
+let publicLabTelemetry = null;
 app.use((req, res, next) => {
   const strip = (v, depth, budget) => {
     if (!v || typeof v !== "object" || depth > 12 || budget.n-- <= 0) return;
@@ -93,6 +102,13 @@ app.use((req, res, next) => {
   };
   if (req.body && typeof req.body === "object") strip(req.body, 0, { n: 20000 });
   next();
+});
+const adminCmdCenter = attachAdminCommandCenterRoutes(app, {
+  User, Node, ApiToken, AuditLog, SystemConfig,
+  resolveSessionUser,
+  activeNodes, directPeerService, relayRegistry,
+  listClientConnections, disconnectClientConnection, disconnectNode,
+  revokeTokenSessions, recordAuditLog, extractClientIp
 });
 
 // --- Phase 2B: gzip for static assets + API JSON/text (no new deps) --------
@@ -246,6 +262,15 @@ app.use((req, res, next) => {
   const cid = String(req.headers["x-correlation-id"] || ("cid_" + randomHex(6))).slice(0, 64);
   req.correlationId = cid;
   res.setHeader("X-Correlation-Id", cid);
+  const tReqStart = performance.now();
+  res.on("finish", () => {
+    if (!publicLabTelemetry) return;
+    try {
+      const reqLen = Number(req.headers["content-length"] || 0) || 0;
+      const resLen = Number(res.getHeader("content-length") || 0) || 0;
+      publicLabTelemetry.recordHttpRequest(req.path, res.statusCode, performance.now() - tReqStart, reqLen, resLen);
+    } catch {}
+  });
   const reqIp = extractClientIp(req);
   if (isGlobalIpBanned(reqIp) && !req.path.startsWith("/health")) {
     return res.status(403).json({ ok: false, error: "Access denied by platform firewall." });
@@ -793,7 +818,7 @@ app.get("/api/auth/me", async (req, res) => {
     const pm = (effectiveUser.profileMeta && typeof effectiveUser.profileMeta === "object") ? effectiveUser.profileMeta : {};
     const pr = (effectiveUser.preferences && typeof effectiveUser.preferences === "object") ? effectiveUser.preferences : {};
     const ga = (effectiveUser.githubAuth && typeof effectiveUser.githubAuth === "object") ? effectiveUser.githubAuth : {};
-    res.json({ ok: true, authenticated: true, impersonation: impersonating ? req.impersonation : { active: false }, user: { id: String(effectiveUser._id), username: effectiveUser.username, email: effectiveUser.email, isAdmin: impersonating ? false : isSupportAdmin(effectiveUser), githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
+    res.json({ ok: true, authenticated: true, impersonation: impersonating ? req.impersonation : { active: false }, user: { id: String(effectiveUser._id), username: effectiveUser.username, email: effectiveUser.email, isAdmin: impersonating ? false : isSupportAdmin(effectiveUser), ...(impersonating ? {} : (isFounderEligible(effectiveUser) ? { isFounderEligible: true } : {})), githubAuth: { connected: Boolean(ga.connected), username: ga.username || "", avatarUrl: ga.avatarUrl || "" }, profileMeta: { displayName: pm.displayName || "", avatarStyle: pm.avatarStyle || "crimson", avatarEmblem: pm.avatarEmblem || "initials" }, preferences: { theme: pr.theme || "dark", accent: pr.accent || "coral", glassFx: pr.glassFx || "full" } } });
   } catch (err) { safeError(res, err); }
 });
 
@@ -1112,6 +1137,20 @@ app.post("/api/auth/delete-account", requireAuth, async (req, res) => {
   } catch (err) { safeError(res, err, "Account deletion failed"); }
 });
 
+const SUPPORTED_LANGUAGES = Object.freeze(["en", "hi", "es", "fr", "de", "pt", "ar", "ja", "ko", "zh", "ru", "id", "tr", "sw"]);
+
+function isValidTimeZone(tz) {
+  if (typeof tz !== "string" || !tz.trim()) return false;
+  if (tz.trim().toLowerCase() === "auto") return true;
+  if (tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz.trim() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function sanitizeUserPreferences(raw, existing) {
   const base = Object.assign({
     defaultConsistency: "strong",
@@ -1124,13 +1163,23 @@ function sanitizeUserPreferences(raw, existing) {
     tabAnimations: true,
     compactDensity: false,
     autoStreamSse: true,
-    showOnboarding: true
+    showOnboarding: true,
+    language: "en",
+    timezone: "auto"
   }, existing && typeof existing === "object" ? existing : {});
   const src = (raw && typeof raw === "object") ? raw : {};
   if (src.defaultConsistency === "strong" || src.defaultConsistency === "eventual") base.defaultConsistency = src.defaultConsistency;
   if (src.theme === "dark" || src.theme === "light") base.theme = src.theme;
   if (["coral", "cyan", "emerald", "violet", "amber"].includes(src.accent)) base.accent = src.accent;
   if (src.glassFx === "full" || src.glassFx === "lite") base.glassFx = src.glassFx;
+  if (typeof src.language === "string") {
+    const lang = src.language.trim().toLowerCase().split("-")[0];
+    if (SUPPORTED_LANGUAGES.includes(lang)) base.language = lang;
+  }
+  if (typeof src.timezone === "string" && isValidTimeZone(src.timezone)) {
+    const tz = src.timezone.trim();
+    base.timezone = tz.toLowerCase() === "auto" ? "auto" : tz;
+  }
   for (const bk of ["cardTilt", "pointerSpotlight", "buttonRipple", "tabAnimations", "compactDensity", "autoStreamSse", "showOnboarding"]) {
     if (typeof src[bk] === "boolean") base[bk] = src[bk];
   }
@@ -1153,7 +1202,17 @@ app.post("/api/user/preferences", requireAuth, async (req, res) => {
     const u = await User.findById(req.user._id).select("preferences").lean();
     const merged = sanitizeUserPreferences(req.body || {}, u && u.preferences);
     await User.updateOne({ _id: req.user._id }, { $set: { preferences: merged } });
-    recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "user_preferences_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Updated workspace preferences (theme=" + merged.theme + ", accent=" + merged.accent + ", fx=" + merged.glassFx + ")" });
+    recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "user_preferences_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Updated workspace preferences (theme=" + merged.theme + ", accent=" + merged.accent + ", fx=" + merged.glassFx + ", lang=" + merged.language + ", tz=" + merged.timezone + ")" });
+    res.json({ ok: true, preferences: merged });
+  } catch (err) { safeError(res, err); }
+});
+
+app.patch("/api/auth/preferences", requireAuth, async (req, res) => {
+  try {
+    const u = await User.findById(req.user._id).select("preferences").lean();
+    const merged = sanitizeUserPreferences(req.body || {}, u && u.preferences);
+    await User.updateOne({ _id: req.user._id }, { $set: { preferences: merged } });
+    recordAuditLog({ ownerId: req.user._id, category: "CONFIG", action: "user_preferences_updated", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Updated auth preferences (lang=" + merged.language + ", tz=" + merged.timezone + ")" });
     res.json({ ok: true, preferences: merged });
   } catch (err) { safeError(res, err); }
 });
@@ -1590,15 +1649,24 @@ app.get("/api/nodes", requireAuth, async (req, res) => {
     const base = getBaseUrl(req);
     const openAlertCounts = await Alert.aggregate([{ $match: { ownerId: req.user._id, status: "open" } }, { $group: { _id: "$nodeId", count: { $sum: 1 } } }]).catch(() => []);
     const alertMap = new Map(openAlertCounts.map((x) => [x._id, x.count]));
+    const latestApkVer = String(runtimeConfig.get("androidLatestVersion") || HUB_VERSION);
     const list = docs.map((n) => {
       const live = n.runtimeType === "github" ? getActiveNodeForOwner(n.nodeId, req.user._id) : activeNodes.get(n.nodeId);
       const isOnline = Boolean(live && String(live.ownerId) === String(req.user._id) && live.ws.readyState === 1);
       const livePing = getCloudPingState(n.nodeId);
       const effNodeId = n.runtimeType === "github" ? resolveEffectiveNodeId(n.nodeId, req.user._id) : n.nodeId;
+      const effRuntime = (isOnline && live.runtimeType) || n.runtimeType || (n.profile && n.profile.platformType) || "termux";
+      const effOrigin = (effRuntime === "android_app") ? "android_app" : detectNodeClientOrigin(n);
+      const effAppVer = (isOnline && live.appVersion) || n.appVersion || ((effOrigin === "android_app") ? ((isOnline && live.agentVersion) || n.agentVersion) : "");
+      const effMeta = (isOnline && live.deviceMeta) || n.deviceMeta || null;
       return {
         nodeId: n.nodeId, nodeName: n.nodeName, deviceId: n.deviceId, online: isOnline,
-        runtimeType: n.runtimeType || (n.profile && n.profile.platformType) || "termux",
-        clientOrigin: detectNodeClientOrigin(n),
+        runtimeType: effRuntime,
+        clientOrigin: effOrigin,
+        appVersion: effAppVer,
+        appVersionCode: (isOnline && live.appVersionCode) || n.appVersionCode || 0,
+        outdatedApk: effOrigin === "android_app" && Boolean(effAppVer) && compareSemver(effAppVer, latestApkVer) < 0,
+        deviceMeta: effMeta,
         activeWorkflowRunId: (n.cloudMeta && n.cloudMeta.activeWorkflowRunId) || null,
         cloudMeta: n.cloudMeta ? Object.assign({}, n.cloudMeta, livePing ? { livePing } : {}) : null,
         group: n.group || "default", tags: Array.isArray(n.tags) ? n.tags : [], maintenance: Boolean(n.maintenance),
@@ -1647,6 +1715,20 @@ app.post("/api/nodes/:nodeId/e2e-probe", requireAuth, loadOwnedNode, async (req,
       hub_agent_rtt_ms: rtts.length ? { avg: avg(rtts), p50: pct(rtts, 0.5), p95: pct(rtts, 0.95), p99: pct(rtts, 0.99), max: rtts[rtts.length - 1] } : null,
       redis_ms: redisTimes.length ? { avg: avg(redisTimes), p50: pct(redisTimes, 0.5), p95: pct(redisTimes, 0.95) } : null
     });
+  } catch (err) { safeError(res, err); }
+});
+
+app.get("/api/apps/connections", requireAuth, async (req, res) => {
+  try {
+    const filterNodeId = String(req.query.nodeId || "").trim();
+    const q = { ownerId: req.user._id, revoked: false };
+    if (filterNodeId) q.nodeId = filterNodeId;
+    const nodes = await Node.find(q).select("nodeId").lean();
+    const connections = [];
+    for (const n of nodes) {
+      connections.push(...listClientConnections(n.nodeId, req.user._id));
+    }
+    res.json({ ok: true, connections });
   } catch (err) { safeError(res, err); }
 });
 
@@ -1860,7 +1942,7 @@ app.delete("/api/nodes/:nodeId", requireAuth, loadOwnedNode, async (req, res) =>
 app.post("/api/nodes/:nodeId/admin", requireAuth, loadOwnedNode, async (req, res) => {
   try {
     const op = String(req.body.op || "").trim(); if (!op) return res.status(400).json({ ok: false, error: "op required" });
-    const timeout = (op === "benchmark" || op === "db_export" || op === "db_import" || op === "backup_create") ? 30000 : 12000;
+    const timeout = (op === "benchmark" || op === "db_export" || op === "db_import" || op === "backup_create" || op === "snapshot_export" || op === "snapshot_restore") ? 30000 : 12000;
     const data = await sendToNode(req.nodeDoc.nodeId, req.user._id, { type: "admin_op", correlationId: req.correlationId, op, payload: req.body.payload || {} }, timeout);
     if (op === "config_set") {
       const rawCfg = req.body.payload && typeof req.body.payload === "object" ? req.body.payload : {};
@@ -1959,12 +2041,15 @@ app.post("/api/nodes/:nodeId/tokens", requireAuth, loadOwnedNode, async (req, re
       tokenHash: hash, tokenPrefix: maskSecretHint(rawToken), uriHint, defaultDb,
       ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, name, allowedDbs: finalDbs, role,
       keyPrefix: String(req.body.keyPrefix || "").trim().slice(0, 40),
+      relayPolicy: ["auto", "official_only", "strict_two_hop"].includes(req.body.relayPolicy) ? req.body.relayPolicy : "auto",
+      allowedContinents: Array.isArray(req.body.allowedContinents) ? req.body.allowedContinents.map((x) => String(x || "").trim().toUpperCase()).filter((x) => ["AF", "AS", "EU", "NA", "SA", "OC"].includes(x)) : [],
+      allowedCountries: Array.isArray(req.body.allowedCountries) ? req.body.allowedCountries.map((x) => String(x || "").trim().toUpperCase()).filter((x) => /^[A-Z]{2}$/.test(x)).slice(0, 64) : [],
       rateLimitPerMin: clampTokenRateForUser(req.user, req.body.rateLimitPerMin)
     });
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_created", level: "info", actor: req.user.username, ip: extractClientIp(req), correlationId: req.correlationId, message: "Created unified REDRELAY_URI token '" + name + "' for DBs [" + finalDbs.join(",") + "]" });
     res.json({
       ok: true, rawToken, connectionUri, envLine: "REDRELAY_URI=" + connectionUri,
-      token: { id: String(created._id), name: created.name, tokenPrefix: created.tokenPrefix, uriHint, defaultDb, allowedDbs: created.allowedDbs, role: created.role, keyPrefix: created.keyPrefix, rateLimitPerMin: created.rateLimitPerMin }
+      token: { id: String(created._id), name: created.name, tokenPrefix: created.tokenPrefix, uriHint, defaultDb, allowedDbs: created.allowedDbs, role: created.role, keyPrefix: created.keyPrefix, relayPolicy: created.relayPolicy, allowedContinents: created.allowedContinents, allowedCountries: created.allowedCountries, rateLimitPerMin: created.rateLimitPerMin }
     });
   } catch (err) { safeError(res, err); }
 });
@@ -1997,7 +2082,14 @@ app.delete("/api/nodes/:nodeId/tokens/:tokenId", requireAuth, loadOwnedNode, asy
     const tok = await ApiToken.findOneAndDelete({ _id: req.params.tokenId, nodeId: req.nodeDoc.nodeId, ownerId: req.user._id }).lean();
     if (!tok) return res.status(404).json({ ok: false, error: "Token not found" });
     recordAuditLog({ ownerId: req.user._id, nodeId: req.nodeDoc.nodeId, category: "TOKEN", action: "token_revoked", level: "warn", actor: req.user.username, ip: extractClientIp(req), message: "Revoked & deleted token '" + tok.name + "'" });
-    res.json({ ok: true, closedSockets: revokeTokenSessions(tok.tokenHash, "Token revoked") });
+    const tid = String(tok._id);
+    const closedSockets = revokeTokenSessions(tok.tokenHash, "Token revoked");
+    for (const rep of directPeerService.findReportedSessionsByTokenId(tid)) {
+      directPeerService.removeReportedSession(rep.nodeId, tid, { byToken: true });
+      const rec = activeNodes.get(rep.nodeId);
+      if (rec) sendToNode(rec.nodeId, req.user._id, { type: "direct_peer_revoke", tokenId: tid, reason: "Token revoked" }).catch(() => {});
+    }
+    res.json({ ok: true, closedSockets });
   } catch (err) { safeError(res, err); }
 });
 
@@ -2769,6 +2861,8 @@ attachReliabilityRoutes(app, { requireAuth, loadOwnedNode, safeError, extractCli
 attachCliRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
 attachBrowserRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
 attachTokensRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp, isHashAlreadyTaken });
+attachMeshRoutes(app, { relayRegistry, resolveGatewayBearer, resolveSessionUser, requireAuth, activeNodes, getActiveNodeForOwner });
+attachFederationRoutes(app, { federation: federationManager, requireAdminVault: adminCmdCenter.requireVaultAuth, getBaseUrl, pushAudit: adminCmdCenter.pushAdminAudit });
 attachDbAppsRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, extractClientIp });
 attachDbRegistryRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, hitRateLimit });
 attachFleetRoutes(app, { requireAuth, loadOwnedNode, safeError, extractClientIp });
@@ -2777,10 +2871,45 @@ attachOverviewRoutes(app, { requireAuth, loadOwnedNode, safeError, getBaseUrl, e
 attachProfileRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp });
 attachSupportRoutes(app, { requireAuth, safeError, getBaseUrl, extractClientIp, hitRateLimit });
 attachUserStorageRoutes(app, { requireAuth, safeError, extractClientIp, onBackupConfigUpdated: (ownerId) => syncBackupConfigToOwnerNodes(ownerId) });
+const externalBackupService = attachExternalBackupRoutes(app, { requireAuth, safeError, extractClientIp, getBaseUrl, sendToNode, activeNodes });
 attachAdminVaultRoutes(app, { resolveSessionUser, extractClientIp, hitRateLimit, rateBuckets, hubReadiness, HUB_VERSION });
 attachTelegramBotRoutes(app, { extractClientIp, hitRateLimit, safeError, migrateOrFailoverNode, inspectStandbyCandidates });
+const adminAppControlService = attachAdminAppControlRoutes(app, {
+  requireVaultAuth: adminCmdCenter.requireVaultAuth,
+  pushAdminAudit: adminCmdCenter.pushAdminAudit,
+  activeNodes,
+  disconnectNode,
+  sendAgentControlFrame,
+  MobileAppDevice,
+  Node,
+  SystemConfig
+});
+registerLifecycleHooks({
+  onAgentHelloBlockCheck: (_rec, helloMsg) => {
+    const devId = helloMsg && helloMsg.deviceId;
+    if (devId && adminAppControlService.isDeviceBlocked(devId)) {
+      return { blocked: true, reason: "Device blocked by administrator" };
+    }
+    return { blocked: false };
+  }
+});
 attachMobileAppRoutes(app, { requireAuth, getBaseUrl, safeError });
 attachLabRoutes(app, { requireAuth, resolveSessionUser, isSupportAdmin, safeError });
+publicLabTelemetry = createPublicLabTelemetryService({
+  mongoose,
+  User,
+  Node,
+  ExternalBackupTarget,
+  getPublicHubTelemetry,
+  getRelayTelemetryStats: () => relayRegistry.getPublicTelemetryStats(),
+  getFederationStatus: () => federationManager.getFederationStatus(),
+  getLabBridgeState: () => labBridgeState,
+  getRuntimeConfig: () => runtimeConfig,
+  isShuttingDownFn: () => isShuttingDown,
+  extractClientIp,
+  hubVersion: HUB_VERSION
+});
+publicLabTelemetry.attachRoutes(app);
 
 // Inbound 1-Click Official RedRelay Telegram Bot Link Webhook (called by Telegram Server)
 app.post("/api/webhooks/telegram-link", async (req, res) => {
@@ -2908,6 +3037,7 @@ app.get("/api/release/verify", requireAuth, async (req, res) => {
 });
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
+const PUBLIC_V2_DIR = path.join(__dirname, "..", "public-v2");
 
 function sanitizeNextPath(raw) {
   if (typeof raw !== "string") return "/console";
@@ -2917,7 +3047,8 @@ function sanitizeNextPath(raw) {
   try {
     const parsed = new URL(trimmed, "http://redrelay.local");
     if (parsed.origin !== "http://redrelay.local") return "/console";
-    const allowed = ["/", "/console", "/dashboard", "/pair"];
+    const hasV2 = fs.existsSync(path.join(PUBLIC_V2_DIR, "index.html"));
+    const allowed = hasV2 ? ["/", "/console", "/console-v2", "/dashboard", "/pair"] : ["/", "/console", "/dashboard", "/pair"];
     if (!allowed.includes(parsed.pathname)) return "/console";
     return parsed.pathname + parsed.search;
   } catch {
@@ -2985,6 +3116,36 @@ app.get("/", (req, res) => {
   return res.sendFile(path.join(PUBLIC_DIR, "landing.html"));
 });
 
+if (fs.existsSync(path.join(PUBLIC_V2_DIR, "index.html"))) {
+  app.use("/v2-assets", express.static(PUBLIC_V2_DIR, {
+    index: false,
+    etag: true,
+    setHeaders(res, filePath) {
+      const normalized = String(filePath || "").replace(/\\/g, "/");
+      if (normalized.includes("/assets/") || normalized.endsWith("/favicon.svg")) {
+        res.setHeader("Cache-Control", "public, max-age=604800");
+      } else if (/\.html$/i.test(normalized)) {
+        res.setHeader("Cache-Control", "no-cache");
+      } else if (/\.(?:js|css)$/i.test(normalized)) {
+        res.setHeader("Cache-Control", "no-cache");
+      }
+    }
+  }));
+}
+
+app.get("/console-v2", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store, private");
+  const { dbReady, session } = await resolveSessionUserSafe(req);
+  if (dbReady && !session) {
+    return res.redirect(302, "/login?next=%2Fconsole-v2");
+  }
+  const v2Index = path.join(PUBLIC_V2_DIR, "index.html");
+  if (!fs.existsSync(v2Index)) {
+    return res.redirect(302, "/console");
+  }
+  return res.sendFile(v2Index);
+});
+
 app.get(["/pair", "/dashboard", "/console"], async (req, res) => {
   res.setHeader("Cache-Control", "no-store, private");
   const { dbReady, session } = await resolveSessionUserSafe(req);
@@ -3014,6 +3175,8 @@ async function gracefulShutdown(sig) {
   stopPlatformGuard();
   stopDbRegistryScheduler();
   stopLabBridge();
+  if (typeof publicLabTelemetry !== "undefined" && publicLabTelemetry) publicLabTelemetry.stop();
+  federationManager.shutdown();
   await gracefulShutdownRelay();
   await primaryHubLease.release().catch(() => {});
   await mongoose.disconnect().catch(() => {});
@@ -3076,8 +3239,17 @@ async function start() {
       await rehydrateIpFirewallsOnStartup().catch(() => {});
       await loadPlatformSettingsOnStartup().catch(() => {});
       await loadMobileGlobalPolicyOnStartup().catch(() => {});
+      await adminAppControlService.loadBlockedDevicesFromDb().catch(() => {});
+      await relayRegistry.loadFromDb().catch(() => {});
+      await federationManager.initIdentity().catch(() => {});
+      if (runtimeConfig.get("federationEnabled")) {
+        federationManager.syncPeersFromDirectory().catch(() => {});
+      } else {
+        federationManager.maybePrintStartupBanner();
+      }
       await initGithubOrchestrator();
       hubReadiness.githubInitialized = true;
+      externalBackupService.initScheduler({ sendToNodeFn: sendToNode, activeNodesMap: activeNodes });
       initPlatformGuard();
       hubReadiness.primaryActivated = true;
       setRelayBootReady(true);
@@ -3089,6 +3261,7 @@ async function start() {
       stopGithubOrchestrator();
       stopCloudPingLoop();
       stopPlatformGuard();
+      externalBackupService.stopScheduler();
       throw actErr;
     } finally {
       activationInProgress = false;
@@ -3105,6 +3278,7 @@ async function start() {
     stopGithubOrchestrator();
     stopCloudPingLoop();
       stopPlatformGuard();
+    externalBackupService.stopScheduler();
     for (const [nid] of activeNodes.entries()) {
       disconnectNode(nid, 1001, "Hub lease lost");
     }
@@ -3136,6 +3310,7 @@ async function start() {
 
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
   console.log("[Hub] MongoDB Atlas connected.");
+  await runtimeConfig.loadFromDb(SystemConfig);
 
   const leaseRes = await primaryHubLease.acquire();
   if (!leaseRes.acquired) {
@@ -3155,4 +3330,4 @@ async function start() {
 }
 
 if (require.main === module) start().catch((err) => { console.error("[Hub Fatal]", err.message); process.exit(1); });
-module.exports = { app, server, start, sanitizeNextPath, sanitizeUserPreferences, shouldGzip, acceptsGzip, parseStrictDbIndex, validateAgentSettingsPatch, clampGatewayTimeoutMs, MAX_GATEWAY_PIPELINE_COMMANDS, cleanSponsorHttpsUrl };
+module.exports = { app, server, start, publicLabTelemetry, sanitizeNextPath, sanitizeUserPreferences, shouldGzip, acceptsGzip, parseStrictDbIndex, validateAgentSettingsPatch, clampGatewayTimeoutMs, MAX_GATEWAY_PIPELINE_COMMANDS, cleanSponsorHttpsUrl };

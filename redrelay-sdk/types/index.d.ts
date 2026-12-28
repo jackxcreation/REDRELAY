@@ -22,6 +22,21 @@ export interface RedRelayClientOptions {
   directPeerServer?: RedRelayPeerServer;
   /** Timeout (ms) waiting for Direct Mode registration + authenticated ready ACK before falling back to Hub Relay. Default: 3000. */
   directHandshakeTimeoutMs?: number;
+  /** Enable Zero-Trust Multi-Region Edge Relay Mesh (X25519 + Ed25519 + AES-256-GCM). Default: false. */
+  mesh?: boolean;
+  /** Token/client relay privacy policy. Default: "auto". */
+  relayPolicy?: "auto" | "official_only" | "strict_two_hop";
+  region?: string;
+  country?: string;
+  state?: string;
+  lanIp?: string;
+  ipv6?: string;
+  /** Jittered retry backoff on Hub 429 Token rate limit errors. Default: true. */
+  retryOnRateLimit?: boolean;
+  /** Max jittered retries for 429 Token rate limit errors. Default: 3. */
+  maxRateLimitRetries?: number;
+  /** Silence single-line transport selection log on connect. Default: false. */
+  silentMeshLog?: boolean;
 }
 export interface ParsedRedRelayUri {
   url: string;
@@ -96,8 +111,9 @@ export const DIRECT_PEER_PATH: "/redrelay-peer";
 export class RedRelayClient {
   lastNotice: RedRelayHubNotice | null;
   transportMode: "hub" | "direct";
+  readonly activeTransportTier: "TIER1_LAN" | "TIER2_WEBRTC_P2P" | "TIER3_REGIONAL_RELAY" | "TIER4_HUB_WSS" | "DIRECT_WSS";
   constructor(opts?: string | RedRelayClientOptions);
-  on(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage" | "direct_ready" | "direct_fallback", listener: (...args: any[]) => void): this;
+  on(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage" | "direct_ready" | "direct_fallback" | "mesh_fallback" | "mesh_migrated" | "mesh_revoked", listener: (...args: any[]) => void): this;
   off(event: "notice" | "revoked" | "disconnected" | "pubsub" | "message" | "pmessage" | "direct_ready" | "direct_fallback", listener: (...args: any[]) => void): this;
   connect(): Promise<this>;
   connectWithTicket(): Promise<this>;
@@ -126,6 +142,25 @@ export class RedRelayClient {
   decr(key: string, opts?: ExecOptions): Promise<number>;
   exists(...keys: string[]): Promise<number>;
   exists(...args: [...keys: string[], opts: ExecOptions]): Promise<number>;
+  hget(key: string, field: string, opts?: ExecOptions): Promise<string | null>;
+  hset(key: string, field: string | Record<string, string | number>, val?: string | number | ExecOptions, opts?: ExecOptions): Promise<number>;
+  hgetall(key: string, opts?: ExecOptions): Promise<Record<string, string>>;
+  hdel(key: string, ...fields: any[]): Promise<number>;
+  lpush(key: string, ...vals: any[]): Promise<number>;
+  rpush(key: string, ...vals: any[]): Promise<number>;
+  lpop(key: string, opts?: ExecOptions): Promise<string | null>;
+  rpop(key: string, opts?: ExecOptions): Promise<string | null>;
+  lrange(key: string, start: number, stop: number, opts?: ExecOptions): Promise<string[]>;
+  sadd(key: string, ...members: any[]): Promise<number>;
+  srem(key: string, ...members: any[]): Promise<number>;
+  smembers(key: string, opts?: ExecOptions): Promise<string[]>;
+  zadd(key: string, score: number, member: string | number, opts?: ExecOptions): Promise<number>;
+  zrange(key: string, start: number, stop: number, opts?: ExecOptions): Promise<string[]>;
+  keys(pattern?: string, opts?: ExecOptions): Promise<string[]>;
+  scan(cursor?: number | string, matchPattern?: string | null, count?: number | null, opts?: ExecOptions): Promise<[string, string[]]>;
+  dbsize(opts?: ExecOptions): Promise<number>;
+  flushdb(opts?: ExecOptions): Promise<string>;
+  info(section?: string | null, opts?: ExecOptions): Promise<string>;
   publish(channel: string, message: string, opts?: ExecOptions): Promise<number>;
   subscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;
   unsubscribe(...channels: string[]): Promise<{ channels: string[]; count: number }>;

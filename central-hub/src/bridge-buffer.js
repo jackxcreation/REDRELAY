@@ -6,6 +6,7 @@ const { performance } = require("perf_hooks");
 const { decryptSecret, assertSafeMongoUri, randomHex } = require("./utils/crypto");
 const { Node, NodeSnapshot, NodeSnapshotChunk, BridgeState, BridgeOpLog, BridgeDeadLetter, BridgeAppliedOp, DistributedLock } = require("./models");
 const { sendToNode } = require("./relay");
+const runtimeConfig = require("./runtime-config");
 
 const MAX_BRIDGE_KEYS = Number(process.env.MAX_BRIDGE_KEYS || 10000);
 const MAX_BRIDGE_OPS = Number(process.env.MAX_BRIDGE_OPS || 20000);
@@ -256,14 +257,17 @@ async function appendBridgeOp(ctx, logicalNodeId, db, cmdArr, key, expiresAt) {
     if (ctx.storageDegraded) {
       throw Object.assign(new Error("BRIDGE_STORAGE_DEGRADED: reconciliation required before accepting new writes"), { statusCode: 503, code: "BRIDGE_STORAGE_DEGRADED" });
     }
-    if ((ctx.pendingCount || 0) + 1 > MAX_BRIDGE_OPS) {
-      throw Object.assign(new Error("Bridge operation queue full (" + MAX_BRIDGE_OPS + " ops)"), { statusCode: 429 });
+    const maxOps = Number(runtimeConfig.get("maxBridgeOps")) || MAX_BRIDGE_OPS;
+    const maxBytes = Number(runtimeConfig.get("maxBridgeBytes")) || MAX_BRIDGE_BYTES;
+    const maxAgeMs = Number(runtimeConfig.get("maxBridgeQueueAgeMs")) || MAX_BRIDGE_QUEUE_AGE_MS;
+    if ((ctx.pendingCount || 0) + 1 > maxOps) {
+      throw Object.assign(new Error("Bridge operation queue full (" + maxOps + " ops)"), { statusCode: 429 });
     }
-    if ((ctx.pendingBytes || 0) + encodedBytes > MAX_BRIDGE_BYTES) {
-      throw Object.assign(new Error("Bridge byte quota exceeded (" + MAX_BRIDGE_BYTES + " B)"), { statusCode: 429 });
+    if ((ctx.pendingBytes || 0) + encodedBytes > maxBytes) {
+      throw Object.assign(new Error("Bridge byte quota exceeded (" + maxBytes + " B)"), { statusCode: 429 });
     }
     const oldestMs = ctx.startedAtMs || Date.now();
-    if (Date.now() - oldestMs > MAX_BRIDGE_QUEUE_AGE_MS && (ctx.pendingCount || 0) > 0) {
+    if (Date.now() - oldestMs > maxAgeMs && (ctx.pendingCount || 0) > 0) {
       throw Object.assign(new Error("Bridge queue exceeded max age — waiting for healthy target node"), { statusCode: 503 });
     }
     if (ctx.durable && !hasPrimaryMongo()) {

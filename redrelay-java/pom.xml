@@ -6,11 +6,11 @@
 
   <groupId>io.github.jackxcreation</groupId>
   <artifactId>redrelay</artifactId>
-  <version>0.1.0-beta</version>
+  <version>3.4.0</version>
   <packaging>jar</packaging>
 
   <name>RedRelay Java SDK</name>
-  <description>Java client for RedRelay, a Redis-compatible hub. Java 11+, standard library only, no external dependencies. BETA.</description>
+  <description>Java 17+ SDK for RedRelay Edge Redis Cloud with Zero-Trust RRM1 E2EE Mesh &amp; 4-Tier Transport.</description>
   <url>https://github.com/jackxcreation/REDRELAY</url>
 
   <licenses>
@@ -23,10 +23,10 @@
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <maven.compiler.release>11</maven.compiler.release>
+    <maven.compiler.release>17</maven.compiler.release>
   </properties>
 
-  <!-- Zero external dependencies: java.net.http + internal minimal JSON. -->
+  <!-- Zero required dependencies: Java 17 JCE (X25519, Ed25519, AES-GCM, HKDF) + java.net.http.WebSocket. -->
 
   <build>
     <plugins>
@@ -35,7 +35,7 @@
         <artifactId>maven-compiler-plugin</artifactId>
         <version>3.13.0</version>
         <configuration>
-          <release>11</release>
+          <release>17</release>
         </configuration>
       </plugin>
       <plugin>

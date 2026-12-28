@@ -1,16 +1,30 @@
 [package]
 name = "redrelay"
-version = "0.1.0-beta"
+version = "3.4.0"
 edition = "2021"
-description = "BETA Rust SDK for RedRelay - Redis over the RedRelay Central Hub HTTP protocol"
+description = "Rust SDK for RedRelay - Zero-Trust RRM1 Multi-Region Mesh & HTTP/WSS client"
 readme = "README.md"
 license = "Apache-2.0"
-keywords = ["redis", "redrelay", "cache", "database"]
+keywords = ["redis", "redrelay", "cache", "database", "mesh"]
 categories = ["database", "api-bindings"]
 
-# Direct dependencies only: ureq (HTTP + TLS + JSON) and serde_json.
-# ureq pulls in its own transitive dependencies for HTTP/TLS; there is
-# no async runtime and no other direct dependency.
+[features]
+default = []
+webrtc = ["dep:webrtc"]
+
 [dependencies]
 ureq = { version = "2.10", features = ["json", "tls"] }
 serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+ed25519-dalek = "2.1"
+aes-gcm = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+webrtc = { version = "0.11", optional = true }

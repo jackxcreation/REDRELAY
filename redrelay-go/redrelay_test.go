@@ -222,7 +222,7 @@ func TestCmdWireFormat(t *testing.T) {
 	checks := map[string]string{
 		"Authorization":          "Bearer test-token",
 		"Content-Type":           "application/json",
-		"User-Agent":             "redrelay-go/0.1.0-beta",
+		"User-Agent":             "redrelay-go/3.4.0",
 		"X-App-Name":             "wiretest",
 		"X-Redrelay-Consistency": "fast",
 	}

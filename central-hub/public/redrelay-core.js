@@ -56,12 +56,37 @@ const TITLES = {
   settings: "Settings, Privacy & Security",
   guide: "Setup & Architecture Guides",
   profile: "Operator Profile & Connected Accounts",
-  support: "Contact, Support & Inbox"
+  support: "Contact, Support & Inbox",
+  admin: "Founder Admin Vault"
 };
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
+
+function renderNodePlatformBadge(n) {
+  if (!n) return "";
+  const dm = (n.deviceMeta && typeof n.deviceMeta === "object") ? n.deviceMeta : {};
+  const prof = (n.profile && typeof n.profile === "object") ? n.profile : {};
+  const rt = String(n.runtimeType || "").toLowerCase();
+  const isApk = rt === "android_app" || n.clientOrigin === "android_app" || prof.appPackage === "com.redrelay.android" || prof.clientSource === "android_app";
+  if (isApk) {
+    const ver = n.appVersion || dm.appVersion || n.agentVersion || "3.4.0";
+    const model = dm.deviceModel || prof.deviceName || "Android";
+    const ram = dm.ramGb ? (dm.ramGb + " GB RAM") : "";
+    const tier = dm.capabilityTier ? String(dm.capabilityTier).toUpperCase() : "";
+    const tip = [model, ram, tier, dm.androidApi ? ("API " + dm.androidApi) : ""].filter(Boolean).join(" · ");
+    const outDot = n.outdatedApk ? ' <span title="Update available" style="color:var(--amber);">●</span>' : "";
+    return '<span class="badge b-green" title="' + esc(tip) + '">APK v' + esc(ver) + outDot + "</span>";
+  }
+  if (rt === "render" || n.clientOrigin === "render_cloud") return '<span class="badge b-cyan">RENDER</span>';
+  if (rt === "github" || n.clientOrigin === "github_runner") return '<span class="badge b-purple">GITHUB</span>';
+  if (rt === "docker") return '<span class="badge b-cyan">DOCKER</span>';
+  if (rt === "termux" || n.clientOrigin === "termux_cli") return '<span class="badge b-cyan">TERMUX</span>';
+  if (rt === "pc" || prof.platformType === "pc" || n.clientOrigin === "pc_cli") return '<span class="badge b-cyan">CLI</span>';
+  return '<span class="badge b-cyan">' + esc(String(rt || "CLI").toUpperCase()) + "</span>";
+}
+window.renderNodePlatformBadge = renderNodePlatformBadge;
 
 function fmtBytes(b) {
   const n = Number(b || 0);
@@ -81,11 +106,16 @@ function fmtUptime(sec) {
 }
 
 function toast(msg, isErr) {
+  const stack = $("toastStack");
+  if (!stack) return;
+  while (stack.children.length >= 3) {
+    if (stack.firstElementChild) stack.firstElementChild.remove();
+  }
   const div = document.createElement("div");
   div.className = "toast" + (isErr ? " err" : "");
   div.textContent = msg;
-  $("toastStack").appendChild(div);
-  setTimeout(() => div.remove(), 3400);
+  stack.appendChild(div);
+  setTimeout(() => div.remove(), isErr ? 5500 : 3500);
 }
 
 async function copyText(txt) {
@@ -362,6 +392,13 @@ async function showConsole(selectNodeId) {
   $("pairView").classList.add("hidden");
   $("consoleView").classList.remove("hidden");
   $("sideUser").textContent = state.user ? state.user.username : "admin";
+  if ($("navAdminBtn")) {
+    $("navAdminBtn").classList.toggle("hidden", !(state.user && state.user.isFounderEligible));
+  }
+  const qpBoot = new URLSearchParams(window.location.search || "");
+  if (qpBoot.get("supabase_oauth") || window.location.hash === "#backups") {
+    state.tab = "backups";
+  }
   await loadNodes(selectNodeId);
   switchTab(state.tab);
 }
@@ -393,7 +430,7 @@ async function loadNodes(preferredId) {
 
     if (!state.nodes.length) {
       sel.innerHTML = '<option value="">No phones linked</option>';
-      $("emptyBanner").classList.toggle("hidden", state.tab === "overview" || state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile" || state.tab === "support");
+      $("emptyBanner").classList.toggle("hidden", state.tab === "overview" || state.tab === "guide" || state.tab === "github" || state.tab === "settings" || state.tab === "render" || state.tab === "logs" || state.tab === "profile" || state.tab === "support" || state.tab === "admin" || state.tab === "backups");
       state.activeNodeId = null;
       populateDbSelects({});
       renderTopbarAndViews();
@@ -496,7 +533,7 @@ function startSse() {
         const a = JSON.parse(ev.data);
         if (a && a.title) {
           toast(a.message || a.title, a.severity === "critical"
-            ? { type: "critical", title: a.title, duration: 0, action: { label: "Open Alerts", onClick: () => switchTab("alerts") } }
+            ? { type: "critical", title: a.title, duration: 5500, action: { label: "Open Alerts", onClick: () => switchTab("alerts") } }
             : { type: "warning", title: a.title, duration: 5500 });
           if (typeof window.onOverviewLiveAlert === "function") window.onOverviewLiveAlert(a);
         }
@@ -578,6 +615,7 @@ function findGroupForTab(tab) {
   if (tab === "dbs" || tab === "apps") return "connect";
   if (tab === "alerts" || tab === "backups" || tab === "logs") return "reliability";
   if (tab === "devices") return "devices";
+  if (tab === "admin") return "admin";
   return "settings";
 }
 
@@ -607,7 +645,7 @@ function switchTab(tab) {
   $("pageTitle").textContent = TITLES[tab] || "Console";
   Object.keys(TITLES).forEach((t) => { if ($("tab-" + t)) $("tab-" + t).classList.toggle("hidden", t !== tab); });
   if ($("emptyBanner")) {
-    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile" || tab === "support");
+    $("emptyBanner").classList.toggle("hidden", state.nodes.length > 0 || tab === "overview" || tab === "guide" || tab === "github" || tab === "settings" || tab === "render" || tab === "logs" || tab === "profile" || tab === "support" || tab === "admin" || tab === "backups");
   }
   $("sidebar").classList.remove("open");
   if (typeof window.ensureRedRelayTabAssets === "function"
@@ -641,17 +679,9 @@ function loadTab(tab) {
 
 function loadTabNow(tab) {
   renderTopbarAndViews();
-  // 0-node tabs first
-  if (tab === "guide" && typeof window.renderSetupGuidesTab === "function") { window.renderSetupGuidesTab(); return; }
-  if (tab === "profile" && typeof window.loadProfileHubTab === "function") { window.loadProfileHubTab(); return; }
-  if (tab === "support" && typeof window.loadSupportHubTab === "function") { window.loadSupportHubTab(); return; }
-  if (tab === "github" && typeof window.loadGithubWorkflowsTab === "function") { window.loadGithubWorkflowsTab(); return; }
-  if (tab === "render" && typeof window.loadRenderCloudTab === "function") { window.loadRenderCloudTab(); return; }
-  if (tab === "logs") { loadLogs(); return; }
-  if (tab === "settings" && !state.activeNodeId) { loadSettings(); return; }
+  if (tab === "guide" && window.renderSetupGuidesTab) { window.renderSetupGuidesTab(); return; }
   if (tab === "overview" && !state.activeNodeId) { refreshOverviewLive(); return; }
-  if (tab === "devices" && !state.activeNodeId) { renderDevicesGrid(); return; }
-  if (tab==="dbs"&&!state.activeNodeId){loadDbsAndTokens();return;}
+  if (runZeroNodeTab(tab)) return;
   if (!state.activeNodeId) return;
   if (tab === "overview") refreshOverviewLive();
   else if (tab === "perf") loadPerfCenter();
@@ -664,6 +694,20 @@ function loadTabNow(tab) {
   else if (tab === "cli" && typeof window.loadCliStudioTab === "function") window.loadCliStudioTab();
   else if (tab === "logs") loadLogs();
   else if (tab === "settings") loadSettings();
+}
+
+function runZeroNodeTab(tab) {
+  if (tab === "profile" && window.loadProfileHubTab) { window.loadProfileHubTab(); return true; }
+  if (tab === "support" && window.loadSupportHubTab) { window.loadSupportHubTab(); return true; }
+  if (tab === "github" && window.loadGithubWorkflowsTab) { window.loadGithubWorkflowsTab(); return true; }
+  if (tab === "render" && window.loadRenderCloudTab) { window.loadRenderCloudTab(); return true; }
+  if (tab === "admin" && window.loadAdminVaultTab) { window.loadAdminVaultTab(); return true; }
+  if (tab === "logs") { loadLogs(); return true; }
+  if (tab === "settings" && !state.activeNodeId) { loadSettings(); return true; }
+  if (tab === "devices" && !state.activeNodeId) { renderDevicesGrid(); return true; }
+  if (tab === "dbs" && !state.activeNodeId) { loadDbsAndTokens(); return true; }
+  if (tab === "backups" && !state.activeNodeId) { loadBackupsCenter(); return true; }
+  return false;
 }
 
 document.querySelectorAll("#navMenu button").forEach((btn) => {
@@ -920,8 +964,8 @@ function renderDevicesGrid() {
     const red = n.redis || {};
     const active = n.nodeId === state.activeNodeId;
     return '<div class="card ' + (active ? "card-active" : "") + '" style="cursor:pointer;" data-action="select-node" data-node="' + esc(n.nodeId) + '">' +
-      '<div class="card-title"><span>' + (n.online ? "🟢 ONLINE" : "🔴 OFFLINE") + '</span><span class="badge ' + (active ? "b-green" : "b-cyan") + '">' + (active ? "ACTIVE" : "SWITCH") + "</span></div>" +
-      '<div style="font-size:16px;font-weight:800;margin-bottom:4px;">' + (n.runtimeType === "render" ? "☁️ " : "") + esc(n.nodeName) + (n.runtimeType === "render" ? ' <span class="badge b-cyan">RENDER</span>' : "") + "</div>" +
+      '<div class="card-title"><span>' + (n.online ? "🟢 ONLINE" : "🔴 OFFLINE") + '</span><span class="flex gap-4">' + renderNodePlatformBadge(n) + '<span class="badge ' + (active ? "b-green" : "b-cyan") + '">' + (active ? "ACTIVE" : "SWITCH") + "</span></span></div>" +
+      '<div style="font-size:16px;font-weight:800;margin-bottom:4px;">' + (n.runtimeType === "render" ? "☁️ " : "") + esc(n.nodeName) + "</div>" +
       '<div class="mono muted mb-10" style="font-size:11.5px;">' + esc(n.profile.deviceName || n.deviceId) + " · " + esc(n.nodeId) + "</div>" +
       '<div class="flex gap-6 wrap">' +
         '<span class="badge b-green">🔋 ' + (bat.percentage != null ? bat.percentage + "%" : "N/A") + (bat.charging ? " ⚡" : "") + "</span>" +
@@ -1123,7 +1167,10 @@ $("newTokenForm").addEventListener("submit", async (e) => {
         customToken: $("ntCustomTok").value.trim(),
         keyPrefix: $("ntKeyPrefix") ? $("ntKeyPrefix").value.trim() : "",
         rateLimitPerMin: $("ntRateLimit") ? Number($("ntRateLimit").value || 600) : 600,
-        role: $("ntRole").value
+        role: $("ntRole").value,
+        relayPolicy: $("ntRelayPolicy") ? $("ntRelayPolicy").value : "auto",
+        allowedContinents: $("ntContinents") ? $("ntContinents").value.trim() : "",
+        allowedCountries: $("ntCountries") ? $("ntCountries").value.trim() : ""
       }
     });
     closeModal("newTokenModal");
@@ -1954,17 +2001,18 @@ async function loadAppsCenter() {
     const r = await api("/api/nodes/" + encodeURIComponent(state.activeNodeId) + "/connections");
     const list = r.connections || [];
     $("appsCountBadge").textContent = list.length;
-    $("appsTableBody").innerHTML = list.length ? list.map((c) =>
-      "<tr>" +
-        '<td><strong>' + esc(c.app) + '</strong><div class="mono muted" style="font-size:11px;">' + esc(c.sdkVersion) + " · " + esc(c.ip) + "</div></td>" +
+    $("appsTableBody").innerHTML = list.length ? list.map((c) => {
+      const transportBadge = c.transport === "direct" ? ' <span class="badge b-green">DIRECT</span>' : "";
+      return "<tr>" +
+        '<td><strong>' + esc(c.app) + '</strong>' + transportBadge + '<div class="mono muted" style="font-size:11px;">' + esc(c.sdkVersion) + " · " + esc(c.ip) + "</div></td>" +
         '<td class="mono">' + esc(c.tokenName) + ' <span class="badge b-purple">' + esc(c.role) + "</span></td>" +
         '<td class="mono">DB ' + c.db + "</td>" +
         '<td class="mono">' + fmtUptime(c.uptimeSec) + '<div class="muted" style="font-size:11px;">' + new Date(c.lastActivityAt).toLocaleTimeString() + "</div></td>" +
         '<td class="mono">' + c.reqCount + " (" + c.getCount + "/" + c.setCount + ")</td>" +
         '<td class="mono">' + (c.p95Ms !== null ? c.p95Ms + "ms" : "--") + " / " + c.errorRatePct + "%</td>" +
         '<td><button type="button" class="btn btn-danger btn-xs" data-action="disc-app-conn" data-conn="' + esc(c.connId) + '">Disconnect</button></td>' +
-      "</tr>"
-    ).join("") : '<tr><td colspan="7" class="muted">No active SDK/WS applications connected right now.</td></tr>';
+      "</tr>";
+    }).join("") : '<tr><td colspan="7" class="muted">No active SDK/WS applications connected right now.</td></tr>';
   } catch (e) { toast(e.message, true); }
 }
 $("refreshAppsBtn").addEventListener("click", loadAppsCenter);
@@ -2012,6 +2060,9 @@ $("alertCfgForm").addEventListener("submit", async (e) => {
 });
 
 async function loadBackupsCenter() {
+  if (typeof window.loadExternalBackupsPanel === "function") {
+    window.loadExternalBackupsPanel();
+  }
   if (!state.activeNodeId) return;
   try {
     const r = await api("/api/nodes/" + encodeURIComponent(state.activeNodeId) + "/backups");

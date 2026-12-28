@@ -24,11 +24,17 @@ body:
     attributes:
       label: Relevant package or area
       options:
-        - redrelay (Edge Agent and CLI)
-        - redrelay-sdk (Node.js and Edge SDK)
+        - redrelay (Edge Agent, CLI & Blind Regional Relay)
+        - redrelay-sdk (Node.js / Edge SDK)
         - redrelay-py (Python SDK)
-        - central-hub (Hub Gateway and Console)
+        - redrelay-go (Go SDK)
+        - redrelay-rust (Rust SDK)
+        - redrelay-java (Java SDK)
+        - central-hub (Hub Gateway, Console & Federation Control Plane)
         - android-app (Android Native App)
+        - WebRTC P2P / LAN Direct / RRM1 Zero-Trust Mesh
+        - Regional Relay / Global Federation
+        - 14-Language i18n & Localization
         - Documentation / Developer Experience
         - Cross-package / Architecture
         - Other

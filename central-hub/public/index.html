@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/redrelay-overview.css" />
 <link rel="stylesheet" href="/redrelay-polish.css" />
 <link rel="stylesheet" href="/redrelay-v55-fx.css" />
+<link rel="stylesheet" href="/i18n.css" />
 <!-- RR_FAVICON_START -->
 <meta name="robots" content="noindex, nofollow" />
 <meta name="theme-color" content="#ff405e" />
@@ -137,6 +138,7 @@
       <button type="button" role="tab" aria-selected="false" data-tab="alerts" data-group="reliability">Reliability &amp; Logs</button>
       <button type="button" role="tab" aria-selected="false" data-tab="devices" data-group="devices">Devices &amp; Telemetry</button>
       <button type="button" role="tab" aria-selected="false" data-tab="settings" data-group="settings">Settings &amp; Security</button>
+      <button type="button" role="tab" aria-selected="false" data-tab="admin" data-group="admin" id="navAdminBtn" class="hidden">Founder Admin Vault</button>
     </nav>
 
     <div class="side-foot">
@@ -417,6 +419,7 @@
 
     <!-- ==================== TAB 1E: BACKUP & RESTORE CENTER ==================== -->
     <section id="tab-backups" class="hidden">
+      <div id="rrExtBackupsMount"></div>
       <div class="card mb-14">
         <div class="flex justify-between items-center wrap gap-8 mb-10">
           <div>
@@ -946,6 +949,9 @@
 
     <!-- Contact, Support & Founder Admin Inbox -->
     <section id="tab-support" class="hidden"></section>
+
+    <!-- Founder Admin Command Center -->
+    <section id="tab-admin" class="hidden"></section>
   </main>
 </div>
 
@@ -1014,6 +1020,11 @@
         <div class="field" style="width:140px;"><label>Rate Limit / min</label><input id="ntRateLimit" type="number" value="600" min="10" max="10000" /></div>
       </div>
       <div class="field"><label>Role</label><select id="ntRole"><option value="readwrite">Read + Write</option><option value="readonly">Read Only</option></select></div>
+      <div class="grid grid-3" style="gap:8px;">
+        <div class="field"><label>Relay Policy</label><select id="ntRelayPolicy"><option value="auto">Auto (LAN/P2P/Relay)</option><option value="official_only">Official Relays Only</option><option value="strict_two_hop">Strict 2-Hop Blind</option></select></div>
+        <div class="field"><label>Allowed Continents (Geo-Fence)</label><input id="ntContinents" placeholder="e.g. EU, NA" /></div>
+        <div class="field"><label>Allowed Countries (ISO-2)</label><input id="ntCountries" placeholder="e.g. US, DE" /></div>
+      </div>
       <button class="btn btn-block" type="submit">Save / Generate Token</button>
     </form>
   </div>
@@ -1193,6 +1204,7 @@ await redis.set("hello", "world", "EX", 3600);</div>
     <span data-rr-tab="alerts" data-lazy-src="/redrelay-reliability.js"></span>
     <span data-rr-tab="backups" data-lazy-href="/redrelay-reliability.css"></span>
     <span data-rr-tab="backups" data-lazy-src="/redrelay-reliability.js"></span>
+    <span data-rr-tab="backups" data-lazy-src="/redrelay-backups.js"></span>
     <span data-rr-tab="cli" data-lazy-href="/redrelay-cli.css"></span>
     <span data-rr-tab="cli" data-lazy-src="/redrelay-cli.js"></span>
     <span data-rr-tab="browser" data-lazy-href="/redrelay-browser.css"></span>
@@ -1222,7 +1234,10 @@ await redis.set("hello", "world", "EX", 3600);</div>
     <span data-rr-tab="sponsor" data-lazy-href="/redrelay-sponsor.css"></span>
     <span data-rr-tab="sponsor" data-lazy-src="/redrelay-qr.js"></span>
     <span data-rr-tab="sponsor" data-lazy-src="/redrelay-sponsor.js"></span>
+    <span data-rr-tab="admin" data-lazy-src="/redrelay-admin.js"></span>
   </div>
+  <script src="/i18n.js" defer></script>
+  <script src="/i18n-boot.js" defer></script>
   <script src="/redrelay-core.js" defer></script>
   <script src="/redrelay-loader.js" defer></script>
   <script src="/redrelay-v5.js" defer></script>

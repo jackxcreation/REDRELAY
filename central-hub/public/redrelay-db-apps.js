@@ -574,6 +574,7 @@
           "</div>";
       } else {
         mount.innerHTML = '<div class="rr-apps-grid">' + conns.map((c) => {
+          const isDirect = c.transport === "direct";
           const cleanIp = String(c.ip || "").replace(/^::ffff:/i, "");
           const ipBadgeCls = c.ipClass === "public" ? "b-cyan" : c.ipClass === "private" ? "b-purple" : "b-green";
           return '<div class="rr-app-card">' +
@@ -581,10 +582,11 @@
               '<div class="flex items-center gap-8">' +
                 signalBarsHtml(c.wsPingMs) +
                 '<strong style="font-size:15px;">' + esc(c.app) + "</strong>" +
+                (isDirect ? '<span class="badge b-green">DIRECT</span>' : "") +
                 '<span class="badge b-purple">' + esc(c.sdkVersion || "ws") + "</span>" +
               "</div>" +
               '<div class="flex gap-4">' +
-                '<span class="badge b-green mono">' + (c.wsPingMs != null ? (c.wsPingMs + "ms") : "PING --") + "</span>" +
+                '<span class="badge b-green mono">' + (isDirect ? "DIRECT WSS" : (c.wsPingMs != null ? (c.wsPingMs + "ms") : "PING --")) + "</span>" +
                 '<span class="badge b-cyan mono">DB ' + c.db + "</span>" +
               "</div>" +
             "</div>" +
@@ -600,10 +602,10 @@
               (c.lastCmd ? ('<span class="badge b-cyan">Last: ' + esc(c.lastCmd) + "</span>") : "") +
             "</div>" +
             '<div class="flex justify-between items-center wrap gap-6 mt-4">' +
-              '<span class="muted text-xs mono">Pings: ' + (c.pingCount || 0) + " · Avg: " + (c.avgWsPingMs != null ? c.avgWsPingMs + "ms" : "--") + "</span>" +
+              '<span class="muted text-xs mono">' + (isDirect ? "Zero-hop peer session" : ("Pings: " + (c.pingCount || 0) + " · Avg: " + (c.avgWsPingMs != null ? c.avgWsPingMs + "ms" : "--"))) + "</span>" +
               '<div class="flex gap-4 wrap">' +
-                '<button type="button" class="btn btn-cyan btn-xs" data-ap-ping="' + esc(c.connId) + '">' + IC.bolt + " Ping</button>" +
-                (cleanIp ? ('<button type="button" class="btn btn-amber btn-xs" data-ap-block-ip="' + esc(cleanIp) + '">' + IC.ban + " Block IP</button>") : "") +
+                (!isDirect ? ('<button type="button" class="btn btn-cyan btn-xs" data-ap-ping="' + esc(c.connId) + '">' + IC.bolt + " Ping</button>") : "") +
+                (cleanIp && !isDirect ? ('<button type="button" class="btn btn-amber btn-xs" data-ap-block-ip="' + esc(cleanIp) + '">' + IC.ban + " Block IP</button>") : "") +
                 '<button type="button" class="btn btn-danger btn-xs" data-ap-kick="' + esc(c.connId) + '">Kick</button>' +
               "</div>" +
             "</div>" +

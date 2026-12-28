@@ -1,14 +1,14 @@
-// RedRelay Java SDK (BETA) - Gradle build, Java 11+, zero external dependencies.
+// RedRelay Java SDK - Gradle build, Java 17+, zero external dependencies.
 plugins {
     id 'java-library'
 }
 
 group = 'io.github.jackxcreation'
-version = '0.1.0-beta'
+version = '3.4.0'
 
 java {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
 }
 
 repositories {

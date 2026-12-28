@@ -20,10 +20,9 @@ android {
         applicationId = "com.redrelay.android"
         minSdk = 26
         targetSdk = 36
-        // versionCode scheme: major*10000 + minor*100 + patch (4.0.0 -> 40000).
-        // Bump on every Play upload; never reuse a code.
-        versionCode = 40000
-        versionName = "4.0.0"
+        // versionCode scheme: bumped monotonically on every release; never reuse a code.
+        versionCode = 40001
+        versionName = "3.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -92,6 +91,7 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.79")
+    implementation("io.github.webrtc-sdk:android:137.7151.05")
 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:core:1.5.0")

@@ -20,12 +20,15 @@ RedRelay is licensed under the Apache License 2.0 (`LICENSE` and `NOTICE`). Unde
 3. Keep changes focused and avoid unrelated modifications.
 4. Follow the existing project architecture and coding style.
 5. Add or update tests where appropriate.
-6. Run the relevant checks for the packages you modified:
+6. Run the relevant checks for the packages you modified (Node 22 LTS recommended):
    - `redrelay`: `npm test`
    - `redrelay-sdk`: `npm test`
-   - `central-hub`: `npm test`
-   - `redrelay-py`: `python -m unittest discover -s tests -v`
-   - `android-app`: `./gradlew :app:testDebugUnitTest`
+   - `central-hub`: `npm test` (checks `RRM1` security, federation, 14-language i18n parity, and version parity)
+   - `redrelay-py`: `python -m unittest discover -s tests -v` (or `pytest`)
+   - `redrelay-go`: `go vet ./... && go test -race ./...`
+   - `redrelay-rust`: `cargo test`
+   - `redrelay-java`: `mvn -B -q test-compile && java -cp target/classes:target/test-classes com.redrelay.UriTest && java -cp target/classes:target/test-classes com.redrelay.ConformanceTest`
+   - `android-app`: `./gradlew :app:testDebugUnitTest assembleDebug`
 7. Submit a pull request against the official repository.
 
 ## Branch Naming

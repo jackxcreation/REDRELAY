@@ -1,5 +1,8 @@
 package com.redrelay.android.ui.screens
 
+import com.redrelay.android.core.LocaleAndTimeHelper
+import com.redrelay.android.R
+import androidx.compose.ui.res.stringResource
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -80,6 +83,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.google.gson.GsonBuilder
@@ -197,6 +201,9 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
     var tokDesc by remember { mutableStateOf("") }
     var tokTags by remember { mutableStateOf("") }
     var tokCustom by remember { mutableStateOf("") }
+    var tokRelayPolicy by remember { mutableStateOf("auto") }
+    var tokAllowedContinents by remember { mutableStateOf("") }
+    var tokAllowedCountries by remember { mutableStateOf("") }
     var showAdvancedTokenFields by remember { mutableStateOf(false) }
 
     var editingToken by remember { mutableStateOf<Map<*, *>?>(null) }
@@ -667,6 +674,18 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                 Spacer(Modifier.height(6.dp))
                                 RRTextInput(tokTags, { tokTags = it }, "Tags (comma separated, opt)")
                                 Spacer(Modifier.height(6.dp))
+                                Text("Mesh Relay Policy", style = MaterialTheme.typography.labelMedium)
+                                RRFilterBar(
+                                    options = listOf("auto" to "Auto", "official_only" to "Official Only", "strict_two_hop" to "2-Hop Blind").map { FilterChipOption(it.first, it.second) },
+                                    selected = tokRelayPolicy,
+                                    onSelect = { tokRelayPolicy = it }
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    RRTextInput(tokAllowedContinents, { tokAllowedContinents = it }, "Continents (EU,NA)", modifier = Modifier.weight(1f))
+                                    RRTextInput(tokAllowedCountries, { tokAllowedCountries = it }, "Countries (US,DE)", modifier = Modifier.weight(1f))
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 RRTextInput(tokCustom, { tokCustom = it }, "Custom jrt_ Secret (opt)")
                             }
                             Spacer(Modifier.height(10.dp))
@@ -685,7 +704,10 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                             allowedIps = tokAllowedIps.trim(),
                                             description = tokDesc.trim(),
                                             tags = tokTags.trim(),
-                                            customToken = tokCustom.trim()
+                                            customToken = tokCustom.trim(),
+                                            relayPolicy = tokRelayPolicy,
+                                            allowedContinents = tokAllowedContinents.trim(),
+                                            allowedCountries = tokAllowedCountries.trim()
                                         )
                                     }.onSuccess { res ->
                                         revealedUri = res["envLine"]?.toString() ?: res["connectionUri"]?.toString()
@@ -793,6 +815,19 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
 
                 TokensTab.APPS -> {
                     item {
+                        val directSessions by app.hubUplink.directPeerManager.sessions.collectAsState()
+                        com.redrelay.android.ui.design.ConnectedDirectAppsCard(
+                            sessions = directSessions,
+                            onKick = { s ->
+                                val ok = app.hubUplink.directPeerManager.kickSession(s.sessionId, "Kicked from Android UI")
+                                if (ok) {
+                                    msg = "Disconnected ${s.appName}"
+                                    scope.launch { refreshAll() }
+                                }
+                            }
+                        )
+                    }
+                    item {
                         RRFlatSection(title = "SDK Client Operations") {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 RRButtonSecondary("Ping All", onClick = {
@@ -822,25 +857,31 @@ fun TokensAndAppsScreen(uiState: RedRelayUiState, onBack: () -> Unit) {
                                 appsList.forEachIndexed { idx, c ->
                                     if (idx > 0) RRDivider()
                                     val cid = c["connId"]?.toString().orEmpty()
+                                    val isDirect = c["transport"]?.toString() == "direct"
                                     val appLabel = (c["app"] ?: c["appName"])?.toString()?.ifBlank { cid } ?: cid
                                     val ip = c["ip"]?.toString().orEmpty()
                                     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Column(modifier = Modifier.weight(1f)) {
-                                                Text(appLabel, style = MaterialTheme.typography.titleSmall)
-                                                Text("Token: ${c["tokenName"] ?: "--"} • IP: ${ip.ifBlank { "--" }}", style = MaterialTheme.typography.labelMedium)
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(appLabel, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                    if (isDirect) StatusPill("DIRECT", RrColors.Success)
+                                                }
+                                                Text("Token: ${c["tokenName"] ?: "--"} • IP: ${ip.ifBlank { "--" }}", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             StatusPill("DB ${c["db"] ?: 0}", RrColors.Info)
                                         }
                                         Text(
-                                            "Reqs: ${c["requests"] ?: 0} • Errors: ${c["errors"] ?: 0} • P95: ${c["p95Ms"] ?: "--"}ms • Bytes: ${c["bytesOut"] ?: 0}",
+                                            "Reqs: ${c["reqCount"] ?: c["requests"] ?: 0} • Errors: ${c["errors"] ?: 0} • P95: ${c["p95Ms"] ?: "--"}ms • Bytes: ${c["bytesOut"] ?: 0}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = RrColors.TextSecondary
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            RRButtonSecondary("Ping", onClick = { scope.launch { runCatching { app.hubApi.pingAppConnection(node.nodeId, cid) }.onSuccess { msg = "Pinged $appLabel" } } }, modifier = Modifier.weight(1f))
+                                            if (!isDirect) {
+                                                RRButtonSecondary("Ping", onClick = { scope.launch { runCatching { app.hubApi.pingAppConnection(node.nodeId, cid) }.onSuccess { msg = "Pinged $appLabel" } } }, modifier = Modifier.weight(1f))
+                                            }
                                             RRButtonSecondary("Kick", contentColor = RrColors.Warning, onClick = { scope.launch { runCatching { app.hubApi.disconnectAppConnection(node.nodeId, cid) }.onSuccess { refreshAll() } } }, modifier = Modifier.weight(1f))
-                                            if (ip.isNotBlank()) {
+                                            if (ip.isNotBlank() && !isDirect) {
                                                 RRButtonSecondary("Block IP", contentColor = RrColors.Danger, onClick = {
                                                     scope.launch { runCatching { app.hubApi.updateIpFirewall(node.nodeId, "block_ip", ip) }.onSuccess { msg = "Blocked $ip"; refreshAll() } }
                                                 }, modifier = Modifier.weight(1f))
@@ -3462,11 +3503,17 @@ fun SettingsScreen(
 
     val settingsListState = rememberLazyListState()
     val settingsScrolled by remember(settingsListState) { derivedStateOf { settingsListState.firstVisibleItemIndex > 0 || settingsListState.firstVisibleItemScrollOffset > 8 } }
+    var showFounderVault by remember { mutableStateOf(false) }
+
+    if (showFounderVault && uiState.user?.isFounderEligible == true) {
+        AdminVaultScreen(onBack = { showFounderVault = false })
+        return
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         RRTopAppBar(
-            title = "Settings & Privacy",
-            subtitle = "Operating mode, Redis limits & BYO MongoDB",
+            title = stringResource(R.string.settings_title),
+            subtitle = stringResource(R.string.settings_subtitle),
             elevatedOnScroll = settingsScrolled,
             onBack = onBack
         )
@@ -3480,9 +3527,109 @@ fun SettingsScreen(
             if (err != null) item { RRAlertBanner(err!!, AlertBannerSeverity.DANGER, onRetry = { scope.launch { loadSettings() } }, onDismiss = { err = null }) }
             if (msg != null) item { RRAlertBanner(msg!!, AlertBannerSeverity.SUCCESS, onDismiss = { msg = null }) }
 
+            // Global Language, Timezone & Detected Region Card
+            item {
+                var selectedLang by remember { mutableStateOf(LocaleAndTimeHelper.getSavedLanguage(context)) }
+                var selectedTz by remember { mutableStateOf(LocaleAndTimeHelper.getSavedTimezone(context)) }
+                val autoLabel = stringResource(R.string.timezone_auto)
+                val tzOptions = remember(autoLabel) { LocaleAndTimeHelper.listTimezones(autoLabel) }
+                val regionText = remember(selectedTz) {
+                    val tzRegion = java.time.ZoneId.systemDefault().id
+                    tzRegion
+                }
+                RRElevatedPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lang_region_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = RrColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StatusPill(
+                                stringResource(R.string.region_badge, regionText.substringBefore("/"), "Auto"),
+                                RrColors.Success
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.lang_region_sub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RrColors.TextSecondary
+                        )
+                        Text(
+                            text = stringResource(R.string.language_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RrColors.TextSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LocaleAndTimeHelper.SUPPORTED_LANGUAGES.forEach { lang ->
+                                RRChip(
+                                    lang.nativeName,
+                                    selectedLang == lang.code,
+                                    {
+                                        selectedLang = lang.code
+                                        LocaleAndTimeHelper.setLanguage(context, lang.code, recreateActivity = true)
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.timezone_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RrColors.TextSecondary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            tzOptions.take(8).forEach { opt ->
+                                RRChip(
+                                    if (opt.id == "auto") autoLabel else opt.id.substringAfter("/").replace('_', ' '),
+                                    selectedTz == opt.id,
+                                    {
+                                        selectedTz = opt.id
+                                        LocaleAndTimeHelper.setTimezone(context, opt.id)
+                                        msg = opt.label
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Auto-Tuned Hardware Profile Badge
             item {
                 com.redrelay.android.ui.design.DeviceTierBadge(profile = app.deviceProfile)
+            }
+
+            // Stealth Founder Admin Vault (shown ONLY when server marks isFounderEligible == true)
+            if (uiState.user?.isFounderEligible == true) {
+                item {
+                    RRFlatSection(
+                        title = "Founder Vault",
+                        subtitle = "Live runtime config, quotas, kill switch & audit trail"
+                    ) {
+                        RRButtonPrimary(
+                            text = "Open Founder Vault",
+                            onClick = { showFounderVault = true },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             // 0. Appearance

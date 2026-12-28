@@ -1214,17 +1214,27 @@ tr.selected-row td { background: var(--brand-soft); }
 }
 .cmdk-item:hover, .cmdk-item.kb-active { background: var(--brand-soft); color: var(--text); }
 
-/* RedRelay Notification Toast Stack */
+/* RedRelay Notification Toast Stack (capped, non-blocking wrapper, RTL-aware) */
 .toast-stack {
   position: fixed; bottom: 20px; right: 20px; z-index: 950;
-  display: flex; flex-direction: column; gap: 9px; width: min(384px, calc(100vw - 24px));
+  display: flex; flex-direction: column; gap: 9px;
+  max-width: 360px; width: min(360px, calc(100vw - 24px));
+  pointer-events: none;
 }
+html[dir="rtl"] .toast-stack { right: auto; left: 20px; }
 .toast {
   position: relative; overflow: hidden; background: var(--bg-elevated);
   border: 1px solid var(--border-strong); color: var(--text);
   padding: 13px 14px 15px; border-radius: 13px; font-size: 13px;
   box-shadow: var(--shadow-lg); animation: rrToastIn 230ms var(--ease);
   display: flex; align-items: flex-start; gap: 11px;
+  pointer-events: auto;
+}
+.toast-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  margin-inline-start: 6px; padding: 1px 6px; border-radius: 999px;
+  font-size: 11px; font-weight: 700;
+  background: rgba(255, 255, 255, 0.14); color: var(--text);
 }
 .toast.closing { animation: rrToastOut 180ms ease forwards; }
 .toast:hover .toast-bar { animation-play-state: paused; }

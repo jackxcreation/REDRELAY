@@ -73,7 +73,7 @@
           "name": "Does RedRelay require a static IP or router port forwarding?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Your Android phone, PC, or cloud container opens an outbound TLS WebSocket (port 443) to Central Hub. It works behind Jio/Airtel 4G/5G CGNAT, home Wi-Fi, and firewalls."
+            "text": "No. Your Android phone, PC, or cloud container opens an outbound TLS WebSocket (port 443) to Central Hub. It works behind mobile 4G/5G CGNAT worldwide, home Wi-Fi, and firewalls."
           }
         },
         {
