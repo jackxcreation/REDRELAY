@@ -7,6 +7,7 @@ const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const EXPECTED_VERSION = "3.4.0";
+const ALLOWED_SDK_PATCH_VERSIONS = ["3.4.0", "3.4.1"];
 
 function read(relPath) {
   return fs.readFileSync(path.join(ROOT, relPath), "utf8");
@@ -16,11 +17,13 @@ function readJson(relPath) {
   return JSON.parse(read(relPath));
 }
 
-test("Monorepo version parity: all packages, SDKs, Android, README, and llms.txt match 3.4.0", () => {
-  // Node.js manifests
+test("Monorepo version parity: all packages, SDKs, Android, README, and llms.txt match 3.4.x", () => {
+  // Node.js manifests (redrelay-sdk allows 3.4.1 published patch release)
   assert.equal(readJson("central-hub/package.json").version, EXPECTED_VERSION, "central-hub/package.json");
   assert.equal(readJson("redrelay/package.json").version, EXPECTED_VERSION, "redrelay/package.json");
-  assert.equal(readJson("redrelay-sdk/package.json").version, EXPECTED_VERSION, "redrelay-sdk/package.json");
+  const sdkVersion = readJson("redrelay-sdk/package.json").version;
+  assert.ok(ALLOWED_SDK_PATCH_VERSIONS.includes(sdkVersion), `redrelay-sdk/package.json (${sdkVersion})`);
+  assert.match(read("redrelay-sdk/README.md"), new RegExp(`v${sdkVersion.replace(/\./g, "\\.")}`), "redrelay-sdk/README.md");
 
   // Python SDK
   assert.match(read("redrelay-py/pyproject.toml"), new RegExp(`^version\\s*=\\s*"${EXPECTED_VERSION}"`, "m"));

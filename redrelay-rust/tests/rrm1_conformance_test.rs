@@ -249,6 +249,42 @@ fn conformance_aes_gcm_and_webrtc_chunking() {
     }
 }
 
+fn read_full_http_request(stream: &mut std::net::TcpStream) -> String {
+    let mut raw = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: usize = 0;
+    loop {
+        let Ok(n) = stream.read(&mut tmp) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&tmp[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                header_end = Some(end);
+                let hdrs = String::from_utf8_lossy(&raw[..end]);
+                for line in hdrs.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            if raw.len() >= end + content_len {
+                break;
+            }
+        }
+    }
+    String::from_utf8_lossy(&raw).to_string()
+}
+
 #[test]
 fn rate_limit_429_backoff_and_backpressure_sync() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -259,9 +295,7 @@ fn rate_limit_429_backoff_and_backpressure_sync() {
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let mut stream = stream;
-            let mut buf = [0u8; 4096];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let req = read_full_http_request(&mut stream);
             let count = hits_srv.fetch_add(1, Ordering::SeqCst) + 1;
             let (status, body) = if req.contains("RATE_TEST") && count == 1 {
                 ("429 Too Many Requests", r#"{"ok":false,"error":"Token rate limit exceeded","code":"RATE_LIMIT"}"#)
